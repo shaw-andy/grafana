@@ -90,8 +90,8 @@ func TestSyncOrg_FromRulerAPI(t *testing.T) {
 		assert.Equal(t, 2, rules["cpu-alerts"])
 		assert.Equal(t, 1, rules["mem-alerts"])
 		// Each namespace lands in its own subfolder under the sync root.
-		assert.Equal(t, "folder-cpu", folders["cpu-alerts"])
-		assert.Equal(t, "folder-mem", folders["mem-alerts"])
+		assert.Equal(t, testNamespaceUID(t, "ds1", "cpu"), folders["cpu-alerts"])
+		assert.Equal(t, testNamespaceUID(t, "ds1", "mem"), folders["mem-alerts"])
 	})
 
 	t.Run("a group dropped upstream is pruned on the next fetch", func(t *testing.T) {
@@ -100,28 +100,30 @@ func TestSyncOrg_FromRulerAPI(t *testing.T) {
 		cfg := RulerConfig{
 			"cpu": {{Name: "cpu-alerts", Rules: []apimodels.PrometheusRule{{Alert: "HighCPU", Expr: "up == 0"}}}},
 		}
+		cpu := testNamespaceUID(t, "ds1", "cpu")
 		proxy := &fakeDatasourceProxy{status: http.StatusOK, body: rulerAPIResponse(t, cfg)}
 		rs := &fakeRuleService{existing: []models.AlertRuleGroupWithFolderFullpath{
-			ownedGroup("folder-cpu", "cpu-alerts"),
-			ownedGroup("folder-cpu", "stale-alerts"),
+			ownedGroup(cpu, "cpu-alerts"),
+			ownedGroup(cpu, "stale-alerts"),
 		}}
-		s := newPipelineSyncer(proxy, rs, fakeNamespaceStore{children: []*folder.FolderReference{{UID: "folder-cpu", Title: "cpu"}}})
+		s := newPipelineSyncer(proxy, rs, fakeNamespaceStore{children: []*folder.FolderReference{{UID: cpu, Title: "cpu"}}})
 
 		s.SyncOrg(ctx, 1)
 
 		require.Len(t, rs.deleted, 1, "only the dropped group is pruned")
-		assert.Equal(t, []string{"folder-cpu"}, rs.deleted[0].NamespaceUIDs)
+		assert.Equal(t, []string{cpu}, rs.deleted[0].NamespaceUIDs)
 		assert.Equal(t, []string{"stale-alerts"}, rs.deleted[0].RuleGroups)
 	})
 
 	t.Run("an empty ruler prunes everything it previously synced", func(t *testing.T) {
 		// Mimir returns 200 {} when it has no rule groups; sync mirrors that by
 		// removing the rules it had synced (sync converges to the source).
+		cpu := testNamespaceUID(t, "ds1", "cpu")
 		proxy := &fakeDatasourceProxy{status: http.StatusOK, body: []byte("{}")}
 		rs := &fakeRuleService{existing: []models.AlertRuleGroupWithFolderFullpath{
-			ownedGroup("folder-cpu", "cpu-alerts"),
+			ownedGroup(cpu, "cpu-alerts"),
 		}}
-		s := newPipelineSyncer(proxy, rs, fakeNamespaceStore{children: []*folder.FolderReference{{UID: "folder-cpu", Title: "cpu"}}})
+		s := newPipelineSyncer(proxy, rs, fakeNamespaceStore{children: []*folder.FolderReference{{UID: cpu, Title: "cpu"}}})
 
 		s.SyncOrg(ctx, 1)
 

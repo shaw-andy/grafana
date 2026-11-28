@@ -14,7 +14,6 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
-	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/folder"
 	apimodels "github.com/grafana/grafana/pkg/services/ngalert/api/tooling/definitions"
@@ -77,31 +76,40 @@ func (f *fakeRuleService) GetAlertGroupsWithFolderFullpath(_ context.Context, _ 
 	return out, nil
 }
 
-// fakeNamespaceStore returns a folder whose UID is the title prefixed, so root
-// and namespace folders get distinct, deterministic UIDs. children configures
-// the folders returned by GetNamespaceChildren (the sync's namespace subfolders).
+// fakeNamespaceStore returns the folder with the UID it is asked for. roots
+// configures the root-level folders and children the folders returned for any
+// other parent (the sync's namespace subfolders).
 type fakeNamespaceStore struct {
+	roots    []*folder.FolderReference
 	children []*folder.FolderReference
-	// byTitle resolves GetNamespaceByTitle; a missing title yields ErrFolderNotFound.
-	byTitle map[string]*folder.FolderReference
-	// created is the "newly created" flag GetOrCreateNamespaceByTitle returns,
-	// which drives the admin-only permission set on the sync root folder.
+	// created is the "newly created" flag GetOrCreateNamespaceByUID returns:
+	// a new root is restricted, an existing folder is locked down.
 	created bool
 }
 
-func (f fakeNamespaceStore) GetOrCreateNamespaceByTitle(_ context.Context, title string, _ int64, _ identity.Requester, _ string) (*folder.FolderReference, bool, error) {
-	return &folder.FolderReference{UID: "folder-" + title, Title: title}, f.created, nil
+func (f fakeNamespaceStore) GetOrCreateNamespaceByUID(_ context.Context, uid, title string, _ int64, _ identity.Requester, parentUID string) (*folder.FolderReference, bool, error) {
+	return &folder.FolderReference{UID: uid, Title: title, ParentUID: parentUID}, f.created, nil
 }
 
-func (f fakeNamespaceStore) GetNamespaceByTitle(_ context.Context, title string, _ int64, _ identity.Requester, _ string) (*folder.FolderReference, error) {
-	if fr, ok := f.byTitle[title]; ok {
-		return fr, nil
+func (f fakeNamespaceStore) GetNamespaceChildren(_ context.Context, uid string, _ int64, _ identity.Requester) ([]*folder.FolderReference, error) {
+	if uid == "" {
+		return f.roots, nil
 	}
-	return nil, dashboards.ErrFolderNotFound
+	return f.children, nil
 }
 
-func (f fakeNamespaceStore) GetNamespaceChildren(_ context.Context, _ string, _ int64, _ identity.Requester) ([]*folder.FolderReference, error) {
-	return f.children, nil
+func testRootUID(t *testing.T, dsUID string) string {
+	t.Helper()
+	uid, err := rootFolderUID(1, dsUID)
+	require.NoError(t, err)
+	return uid
+}
+
+func testNamespaceUID(t *testing.T, dsUID, namespace string) string {
+	t.Helper()
+	uid, err := namespaceFolderUID(1, testRootUID(t, dsUID), namespace)
+	require.NoError(t, err)
+	return uid
 }
 
 type fakeDatasourceGetter struct {
@@ -114,19 +122,54 @@ func (f fakeDatasourceGetter) GetDataSource(_ context.Context, q *datasources.Ge
 }
 
 // recordingFolderPermissions captures the SetPermissions calls the syncer makes
-// to lock its folder to admin-only access. It embeds the interface so only the
-// one method the syncer actually uses needs implementing.
+// to lock its folders to admin-only access, and serves grants per folder UID.
+// A grant's level ("View", "Edit", "Admin") is its only action. It embeds the
+// interface so only the methods the syncer actually uses need implementing.
 type recordingFolderPermissions struct {
 	accesscontrol.FolderPermissionsService
-	got map[string][]accesscontrol.SetResourcePermissionCommand
+	got    map[string][]accesscontrol.SetResourcePermissionCommand
+	grants map[string][]accesscontrol.ResourcePermission
+	// ignoreSets leaves grants unchanged, like a write that did not take effect.
+	ignoreSets bool
+	setErr     error
 }
 
 func (f *recordingFolderPermissions) SetPermissions(_ context.Context, _ int64, resourceID string, cmds ...accesscontrol.SetResourcePermissionCommand) ([]accesscontrol.ResourcePermission, error) {
+	if f.setErr != nil {
+		return nil, f.setErr
+	}
 	if f.got == nil {
 		f.got = map[string][]accesscontrol.SetResourcePermissionCommand{}
 	}
 	f.got[resourceID] = cmds
+	if f.ignoreSets {
+		return nil, nil
+	}
+	for _, cmd := range cmds {
+		for i, p := range f.grants[resourceID] {
+			if p.UserID == cmd.UserID && p.TeamID == cmd.TeamID && p.BuiltInRole == cmd.BuiltinRole {
+				f.grants[resourceID][i].Actions = []string{cmd.Permission}
+			}
+		}
+	}
 	return nil, nil
+}
+
+func (f *recordingFolderPermissions) GetPermissions(_ context.Context, _ identity.Requester, resourceID string) ([]accesscontrol.ResourcePermission, error) {
+	return f.grants[resourceID], nil
+}
+
+func (f *recordingFolderPermissions) MapActions(p accesscontrol.ResourcePermission) string {
+	if len(p.Actions) == 0 {
+		return ""
+	}
+	return p.Actions[0]
+}
+
+func managedGrant(level string, mod func(*accesscontrol.ResourcePermission)) accesscontrol.ResourcePermission {
+	p := accesscontrol.ResourcePermission{Actions: []string{level}, IsManaged: true}
+	mod(&p)
+	return p
 }
 
 // newTestSyncer wires a fresh, empty fakeConfigClient as the client generator
@@ -245,25 +288,26 @@ func TestSyncOrg_UnsupportedDatasourceType(t *testing.T) {
 }
 
 func TestSyncOrg_PruneScopedByFolder(t *testing.T) {
+	ns1 := testNamespaceUID(t, "ds1", "ns1")
 	rs := &fakeRuleService{
 		existing: []models.AlertRuleGroupWithFolderFullpath{
 			// Under a sync folder but NOT in upstream (ns1/g1 is upstream) → pruned.
-			ownedGroup("folder-ns1", "stale-group"),
+			ownedGroup(ns1, "stale-group"),
 			// Under a folder outside the sync subtree → filtered out, NOT pruned.
 			ownedGroup("folder-other", "other-group"),
 			// Still present upstream (ns1/g1) → must NOT be pruned.
-			ownedGroup("folder-ns1", "g1"),
+			ownedGroup(ns1, "g1"),
 		},
 	}
 	s := newTestSyncer(t, &fakeFetcher{cfg: upstreamGroup("g1", "A"), hash: 7}, rs)
 	s.settings.ExternalRulerUID = "ds1"
 	// The sync's namespace subfolders (children of the root sync folder).
-	s.namespaceStore = fakeNamespaceStore{children: []*folder.FolderReference{{UID: "folder-ns1", Title: "ns1"}}}
+	s.namespaceStore = fakeNamespaceStore{children: []*folder.FolderReference{{UID: ns1, Title: "ns1"}}}
 
 	s.SyncOrg(context.Background(), 1)
 
 	require.Len(t, rs.deleted, 1, "exactly one stale, in-folder group pruned")
-	assert.Equal(t, []string{"folder-ns1"}, rs.deleted[0].NamespaceUIDs)
+	assert.Equal(t, []string{ns1}, rs.deleted[0].NamespaceUIDs)
 	assert.Equal(t, []string{"stale-group"}, rs.deleted[0].RuleGroups)
 	// Delete is scoped to converted-Prometheus rules only.
 	require.NotNil(t, rs.deleted[0].HasPrometheusRuleDefinition)
@@ -309,8 +353,10 @@ func TestSyncOrg_RecoversPanic(t *testing.T) {
 
 func TestIsManagedFolder(t *testing.T) {
 	ctx := context.Background()
-	root := &folder.FolderReference{UID: "root-uid", Title: rootFolderTitle("ds1")}
-	child := &folder.FolderReference{UID: "child-uid", Title: "ns1", ParentUID: "root-uid"}
+	rootUID := testRootUID(t, "ds1")
+	root := &folder.FolderReference{UID: rootUID, Title: rootFolderTitle("ds1")}
+	child := &folder.FolderReference{UID: "child-uid", Title: "ns1", ParentUID: rootUID}
+	sameTitle := &folder.FolderReference{UID: "0sync", Title: rootFolderTitle("ds1")}
 
 	newSyncer := func(ns fakeNamespaceStore, uid string) *ExternalRulerSyncer {
 		cs := newFakeConfigClient()
@@ -322,26 +368,32 @@ func TestIsManagedFolder(t *testing.T) {
 		}
 	}
 	rootResolvable := fakeNamespaceStore{
-		byTitle:  map[string]*folder.FolderReference{rootFolderTitle("ds1"): root},
+		roots:    []*folder.FolderReference{sameTitle, root},
 		children: []*folder.FolderReference{child},
 	}
 
 	t.Run("unconfigured -> not managed", func(t *testing.T) {
-		managed, err := newSyncer(rootResolvable, "").IsManagedFolder(ctx, 1, "root-uid")
+		managed, err := newSyncer(rootResolvable, "").IsManagedFolder(ctx, 1, rootUID)
 		require.NoError(t, err)
 		assert.False(t, managed)
 	})
 
 	t.Run("root folder does not exist yet -> not managed", func(t *testing.T) {
-		managed, err := newSyncer(fakeNamespaceStore{}, "ds1").IsManagedFolder(ctx, 1, "root-uid")
+		managed, err := newSyncer(fakeNamespaceStore{roots: []*folder.FolderReference{sameTitle}, children: []*folder.FolderReference{child}}, "ds1").IsManagedFolder(ctx, 1, rootUID)
 		require.NoError(t, err)
 		assert.False(t, managed)
 	})
 
 	t.Run("the root folder itself is managed", func(t *testing.T) {
-		managed, err := newSyncer(rootResolvable, "ds1").IsManagedFolder(ctx, 1, "root-uid")
+		managed, err := newSyncer(rootResolvable, "ds1").IsManagedFolder(ctx, 1, rootUID)
 		require.NoError(t, err)
 		assert.True(t, managed)
+	})
+
+	t.Run("a root folder with the sync title but another UID is not managed", func(t *testing.T) {
+		managed, err := newSyncer(rootResolvable, "ds1").IsManagedFolder(ctx, 1, sameTitle.UID)
+		require.NoError(t, err)
+		assert.False(t, managed)
 	})
 
 	t.Run("a namespace subfolder is managed", func(t *testing.T) {
@@ -457,7 +509,7 @@ func TestSyncOrg_RestrictsNewFolderToAdmins(t *testing.T) {
 
 	s.SyncOrg(context.Background(), 1)
 
-	root := "folder-" + rootFolderTitle("ds1")
+	root := testRootUID(t, "ds1")
 	require.Contains(t, perms.got, root, "permissions set on the newly-created sync root folder")
 	byRole := map[string]string{}
 	for _, c := range perms.got[root] {
@@ -468,16 +520,91 @@ func TestSyncOrg_RestrictsNewFolderToAdmins(t *testing.T) {
 	assert.Equal(t, "View", byRole["Viewer"])
 }
 
-func TestSyncOrg_DoesNotResetPermissionsOnExistingFolder(t *testing.T) {
-	perms := &recordingFolderPermissions{}
-	s := newTestSyncer(t, &fakeFetcher{cfg: upstreamGroup("g1", "A"), hash: 1}, &fakeRuleService{})
+func TestSyncOrg_NoRulesWrittenWhenNewRootCannotBeRestricted(t *testing.T) {
+	rs := &fakeRuleService{}
+	s := newTestSyncer(t, &fakeFetcher{cfg: upstreamGroup("g1", "A"), hash: 1}, rs)
+	s.settings.ExternalRulerUID = "ds1"
+	s.namespaceStore = fakeNamespaceStore{created: true}
+	s.folderPermissions = &recordingFolderPermissions{setErr: errors.New("permission store down")}
+
+	s.SyncOrg(context.Background(), 1)
+
+	assert.Nil(t, rs.replaced, "rules must not land in a root Editors can still delete")
+}
+
+func TestSyncOrg_LeavesLockedExistingFolderAlone(t *testing.T) {
+	root := testRootUID(t, "ds1")
+	perms := &recordingFolderPermissions{grants: map[string][]accesscontrol.ResourcePermission{
+		root: {
+			managedGrant("View", func(p *accesscontrol.ResourcePermission) { p.BuiltInRole = "Editor" }),
+			managedGrant("View", func(p *accesscontrol.ResourcePermission) { p.BuiltInRole = "Viewer" }),
+			managedGrant("Admin", func(p *accesscontrol.ResourcePermission) { p.BuiltInRole = "Admin" }),
+		},
+	}}
+	rs := &fakeRuleService{}
+	s := newTestSyncer(t, &fakeFetcher{cfg: upstreamGroup("g1", "A"), hash: 1}, rs)
 	s.settings.ExternalRulerUID = "ds1"
 	s.namespaceStore = fakeNamespaceStore{} // created == false
 	s.folderPermissions = perms
 
 	s.SyncOrg(context.Background(), 1)
 
-	assert.Empty(t, perms.got, "permissions are only set when the folder is first created")
+	require.Len(t, rs.replaced, 1)
+	assert.Empty(t, perms.got, "an already admin-only folder is not rewritten")
+}
+
+func TestSyncOrg_LocksDownExistingFolders(t *testing.T) {
+	root := testRootUID(t, "ds1")
+	ns1 := testNamespaceUID(t, "ds1", "ns1")
+	perms := &recordingFolderPermissions{grants: map[string][]accesscontrol.ResourcePermission{
+		// A root a user created ahead of the sync at its predictable UID.
+		root: {
+			managedGrant("Admin", func(p *accesscontrol.ResourcePermission) { p.UserID = 42 }),
+			managedGrant("Edit", func(p *accesscontrol.ResourcePermission) { p.BuiltInRole = "Editor" }),
+			managedGrant("View", func(p *accesscontrol.ResourcePermission) { p.BuiltInRole = "Viewer" }),
+			managedGrant("Admin", func(p *accesscontrol.ResourcePermission) { p.BuiltInRole = "Admin" }),
+		},
+		ns1: {
+			managedGrant("Admin", func(p *accesscontrol.ResourcePermission) { p.TeamID = 7 }),
+			managedGrant("Admin", func(p *accesscontrol.ResourcePermission) { p.UserID = 42; p.IsInherited = true }),
+		},
+	}}
+	rs := &fakeRuleService{}
+	s := newTestSyncer(t, &fakeFetcher{cfg: upstreamGroup("g1", "A"), hash: 1}, rs)
+	s.settings.ExternalRulerUID = "ds1"
+	s.namespaceStore = fakeNamespaceStore{} // created == false
+	s.folderPermissions = perms
+
+	s.SyncOrg(context.Background(), 1)
+
+	require.Len(t, rs.replaced, 1)
+	assert.ElementsMatch(t, []accesscontrol.SetResourcePermissionCommand{
+		{UserID: 42, Permission: "View"},
+		{BuiltinRole: "Editor", Permission: "View"},
+	}, perms.got[root])
+	assert.ElementsMatch(t, []accesscontrol.SetResourcePermissionCommand{
+		{TeamID: 7, Permission: "View"},
+	}, perms.got[ns1], "only grants on the subfolder itself are changed")
+}
+
+func TestSyncOrg_NoRulesWrittenWhileFolderStaysElevated(t *testing.T) {
+	root := testRootUID(t, "ds1")
+	perms := &recordingFolderPermissions{
+		grants: map[string][]accesscontrol.ResourcePermission{
+			root: {managedGrant("Admin", func(p *accesscontrol.ResourcePermission) { p.UserID = 42 })},
+		},
+		ignoreSets: true,
+	}
+	rs := &fakeRuleService{}
+	s := newTestSyncer(t, &fakeFetcher{cfg: upstreamGroup("g1", "A"), hash: 1}, rs)
+	s.settings.ExternalRulerUID = "ds1"
+	s.namespaceStore = fakeNamespaceStore{} // created == false
+	s.folderPermissions = perms
+
+	s.SyncOrg(context.Background(), 1)
+
+	require.Contains(t, perms.got, root, "the lockdown was attempted")
+	assert.Nil(t, rs.replaced, "rules must not land in a folder a non-admin still administers")
 }
 
 func TestSyncOrg_FromConfigAPI(t *testing.T) {
@@ -540,8 +667,8 @@ func TestSyncOrg_PersistedHashSkipsReapplyAcrossRestarts(t *testing.T) {
 	s := newTestSyncerWithConfigClient(t, cs, fetch, rs)
 	// The root folder persists across the simulated restart below (only the
 	// in-memory cache resets) — must exist for dedup to engage at all.
-	rootFolder := fakeNamespaceStore{byTitle: map[string]*folder.FolderReference{
-		rootFolderTitle("ds1"): {UID: "folder-" + rootFolderTitle("ds1"), Title: rootFolderTitle("ds1")},
+	rootFolder := fakeNamespaceStore{roots: []*folder.FolderReference{
+		{UID: testRootUID(t, "ds1"), Title: rootFolderTitle("ds1")},
 	}}
 	s.namespaceStore = rootFolder
 

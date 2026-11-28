@@ -95,6 +95,73 @@ func TestGetOrCreateNamespaceByTitle(t *testing.T) {
 	// note: most tests are in /pkg/tests/api/alerting/api_namespace_test.go
 }
 
+type recordingCreateFolderService struct {
+	*foldertest.FakeService
+	created   []*folder.CreateFolderCommand
+	createErr error
+}
+
+func (s *recordingCreateFolderService) Create(_ context.Context, cmd *folder.CreateFolderCommand) (*folder.Folder, error) {
+	s.created = append(s.created, cmd)
+	if s.createErr != nil {
+		return nil, s.createErr
+	}
+	f := &folder.Folder{UID: cmd.UID, Title: cmd.Title, OrgID: cmd.OrgID, ParentUID: cmd.ParentUID}
+	s.AddFolder(f)
+	return f, nil
+}
+
+func TestGetOrCreateNamespaceByUID(t *testing.T) {
+	const orgID int64 = 1
+	const title = "Sync root"
+	ctx := context.Background()
+
+	t.Run("does not return a same-title folder with another UID", func(t *testing.T) {
+		svc := &recordingCreateFolderService{FakeService: foldertest.NewFakeService()}
+		svc.AddFolder(&folder.Folder{UID: "0sync", Title: title, OrgID: orgID})
+		store := DBstore{FolderService: svc}
+
+		f, created, err := store.GetOrCreateNamespaceByUID(ctx, "sync-root", title, orgID, nil, "")
+		require.NoError(t, err)
+		require.True(t, created)
+		require.Equal(t, "sync-root", f.UID)
+		require.Len(t, svc.created, 1)
+		require.Equal(t, "sync-root", svc.created[0].UID)
+		require.Equal(t, title, svc.created[0].Title)
+	})
+
+	t.Run("returns the existing folder with the UID", func(t *testing.T) {
+		svc := &recordingCreateFolderService{FakeService: foldertest.NewFakeService()}
+		svc.AddFolder(&folder.Folder{UID: "0sync", Title: title, OrgID: orgID})
+		svc.AddFolder(&folder.Folder{UID: "sync-root", Title: "renamed", OrgID: orgID})
+		store := DBstore{FolderService: svc}
+
+		f, created, err := store.GetOrCreateNamespaceByUID(ctx, "sync-root", title, orgID, nil, "")
+		require.NoError(t, err)
+		require.False(t, created)
+		require.Equal(t, "sync-root", f.UID)
+		require.Empty(t, svc.created)
+	})
+
+	t.Run("fails when the UID is taken outside the parent", func(t *testing.T) {
+		svc := &recordingCreateFolderService{FakeService: foldertest.NewFakeService(), createErr: folder.ErrNameExists.Errorf("a folder with that uid already exists")}
+		svc.AddFolder(&folder.Folder{UID: "sync-root", Title: title, OrgID: orgID, ParentUID: "elsewhere"})
+		store := DBstore{FolderService: svc}
+
+		_, created, err := store.GetOrCreateNamespaceByUID(ctx, "sync-root", title, orgID, nil, "")
+		require.Error(t, err)
+		require.False(t, created)
+	})
+
+	t.Run("rejects an empty uid or title", func(t *testing.T) {
+		store := DBstore{}
+		_, _, err := store.GetOrCreateNamespaceByUID(ctx, "", title, orgID, nil, "")
+		require.ErrorContains(t, err, "uid is empty")
+		_, _, err = store.GetOrCreateNamespaceByUID(ctx, "sync-root", "", orgID, nil, "")
+		require.ErrorContains(t, err, "title is empty")
+	})
+}
+
 func TestGenerateAlertingFolderUID(t *testing.T) {
 	const orgID int64 = 1
 

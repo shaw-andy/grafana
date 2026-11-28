@@ -153,6 +153,66 @@ func (st DBstore) GetOrCreateNamespaceByTitle(ctx context.Context, title string,
 	return f, created, nil
 }
 
+// GetOrCreateNamespaceByUID returns the direct child of parentUID that has the given UID,
+// creating it with that UID and title if no folder has it yet. Unlike
+// GetOrCreateNamespaceByTitle it never returns a folder with a different UID, so a
+// same-title folder created by someone else cannot stand in for it.
+func (st DBstore) GetOrCreateNamespaceByUID(ctx context.Context, uid, title string, orgID int64, user identity.Requester, parentUID string) (*folder.FolderReference, bool, error) {
+	if len(uid) == 0 {
+		return nil, false, fmt.Errorf("uid is empty")
+	}
+	if len(title) == 0 {
+		return nil, false, fmt.Errorf("title is empty")
+	}
+
+	f, err := st.getNamespaceChildByUID(ctx, uid, orgID, user, parentUID)
+	if err == nil {
+		return f, false, nil
+	}
+	if !errors.Is(err, dashboards.ErrFolderNotFound) {
+		return nil, false, err
+	}
+
+	newFolder, err := st.FolderService.Create(ctx, &folder.CreateFolderCommand{
+		UID:          uid,
+		OrgID:        orgID,
+		Title:        title,
+		SignedInUser: user,
+		ParentUID:    parentUID,
+	})
+	if err != nil {
+		// Another request may have created it between the lookup and the create.
+		existing, lookupErr := st.getNamespaceChildByUID(ctx, uid, orgID, user, parentUID)
+		if lookupErr == nil {
+			return existing, false, nil
+		}
+		return nil, false, fmt.Errorf("failed to get or create folder %q: %w", uid, errors.Join(
+			fmt.Errorf("create folder: %w", err),
+			fmt.Errorf("lookup folder: %w", lookupErr),
+		))
+	}
+	return newFolder.ToFolderReference(), true, nil
+}
+
+func (st DBstore) getNamespaceChildByUID(ctx context.Context, uid string, orgID int64, user identity.Requester, parentUID string) (*folder.FolderReference, error) {
+	children, err := st.GetNamespaceChildren(ctx, parentUID, orgID, user)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range children {
+		if f.UID == uid {
+			return f, nil
+		}
+	}
+	return nil, dashboards.ErrFolderNotFound
+}
+
+// AlertingFolderUID returns the deterministic UID GetOrCreateNamespaceByTitle gives a
+// folder it creates with this title under parentUID.
+func AlertingFolderUID(title string, parentUID string, orgID int64) (string, error) {
+	return generateAlertingFolderUID(title, parentUID, orgID)
+}
+
 // generateAlertingFolderUID creates a deterministic UID for folders
 // based on the title and parent UID to avoid race conditions when multiple
 // identical folders are created concurrently
