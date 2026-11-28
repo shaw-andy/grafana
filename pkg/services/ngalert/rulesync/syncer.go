@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -17,24 +18,35 @@ import (
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
-	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/datasourceproxy"
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/folder"
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/prom"
 	"github.com/grafana/grafana/pkg/services/ngalert/provisioning"
+	"github.com/grafana/grafana/pkg/services/ngalert/store"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/setting"
 )
 
 // rootFolderTitle is the title of the dedicated folder the syncer lands imported
 // namespaces under, isolating them from user-managed folders. One folder per
-// ruler datasource UID so distinct rulers never collide. prune and
-// IsManagedFolder key on the folder UID, not this title, so a pre-existing user
-// folder with the same title is harmless.
+// ruler datasource UID so distinct rulers never collide. The folder is only ever
+// resolved by rootFolderUID: any user who can create a root folder can also give
+// it this title.
 func rootFolderTitle(dsUID string) string {
 	return fmt.Sprintf("[Alerting] External Ruler Sync (%s)", dsUID)
+}
+
+// rootFolderUID is the UID of the sync root folder for the datasource. It is the
+// UID the syncer has always created the folder with, so existing roots are kept.
+func rootFolderUID(orgID int64, dsUID string) (string, error) {
+	return store.AlertingFolderUID(rootFolderTitle(dsUID), "", orgID)
+}
+
+// namespaceFolderUID is the UID of the namespace subfolder under the sync root.
+func namespaceFolderUID(orgID int64, rootUID, namespace string) (string, error) {
+	return store.AlertingFolderUID(namespace, rootUID, orgID)
 }
 
 const versionMessage = "external ruler sync"
@@ -71,8 +83,7 @@ type ruleService interface {
 
 // namespaceStore creates/looks up the folders the imported rules live in.
 type namespaceStore interface {
-	GetOrCreateNamespaceByTitle(ctx context.Context, title string, orgID int64, user identity.Requester, parentUID string) (*folder.FolderReference, bool, error)
-	GetNamespaceByTitle(ctx context.Context, title string, orgID int64, user identity.Requester, parentUID string) (*folder.FolderReference, error)
+	GetOrCreateNamespaceByUID(ctx context.Context, uid, title string, orgID int64, user identity.Requester, parentUID string) (*folder.FolderReference, bool, error)
 	GetNamespaceChildren(ctx context.Context, uid string, orgID int64, user identity.Requester) ([]*folder.FolderReference, error)
 }
 
@@ -314,7 +325,7 @@ func (s *ExternalRulerSyncer) IsConfiguredForOrg(ctx context.Context, orgID int6
 
 // IsManagedFolder reports whether folderUID is inside the org's sync-managed
 // folder subtree — the dedicated root folder (resolved by its deterministic
-// title) or one of its namespace subfolders. The convert API uses it to fold the
+// UID) or one of its namespace subfolders. The convert API uses it to fold the
 // 409 gate down to just the folders the sync worker owns, so manual imports into
 // unrelated folders are still allowed. If the root folder doesn't exist yet
 // nothing is managed, so this returns false (allow).
@@ -326,19 +337,23 @@ func (s *ExternalRulerSyncer) IsManagedFolder(ctx context.Context, orgID int64, 
 	if rc.uid == "" {
 		return false, nil
 	}
-	svcCtx, user := identity.WithServiceIdentity(ctx, orgID)
-	root, err := s.namespaceStore.GetNamespaceByTitle(svcCtx, rootFolderTitle(rc.uid), orgID, user, "")
+	rootUID, err := rootFolderUID(orgID, rc.uid)
 	if err != nil {
-		if errors.Is(err, dashboards.ErrFolderNotFound) {
-			return false, nil
-		}
+		return false, fmt.Errorf("compute sync root folder uid: %w", err)
+	}
+	svcCtx, user := identity.WithServiceIdentity(ctx, orgID)
+	roots, err := s.namespaceStore.GetNamespaceChildren(svcCtx, "", orgID, user)
+	if err != nil {
 		return false, fmt.Errorf("look up sync root folder: %w", err)
 	}
-	if folderUID == root.UID {
+	if !slices.ContainsFunc(roots, func(f *folder.FolderReference) bool { return f.UID == rootUID }) {
+		return false, nil
+	}
+	if folderUID == rootUID {
 		return true, nil
 	}
 	// Namespaces are the only subfolders and never nest, so direct children suffice.
-	children, err := s.namespaceStore.GetNamespaceChildren(svcCtx, root.UID, orgID, user)
+	children, err := s.namespaceStore.GetNamespaceChildren(svcCtx, rootUID, orgID, user)
 	if err != nil {
 		return false, fmt.Errorf("list sync folder children: %w", err)
 	}
@@ -461,20 +476,43 @@ type groupKey struct {
 // them, and prunes previously-synced groups that vanished upstream. Returns a
 // classified *SyncError on failure.
 func (s *ExternalRulerSyncer) apply(ctx context.Context, user identity.Requester, orgID int64, ds *datasources.DataSource, cfg RulerConfig) *SyncError {
-	root, created, err := s.namespaceStore.GetOrCreateNamespaceByTitle(ctx, rootFolderTitle(ds.UID), orgID, user, "")
+	rootUID, err := rootFolderUID(orgID, ds.UID)
+	if err != nil {
+		return &SyncError{Reason: ReasonSave, Cause: fmt.Errorf("compute root folder uid: %w", err)}
+	}
+	root, created, err := s.namespaceStore.GetOrCreateNamespaceByUID(ctx, rootUID, rootFolderTitle(ds.UID), orgID, user, "")
 	if err != nil {
 		return &SyncError{Reason: ReasonSave, Cause: fmt.Errorf("get-or-create root folder: %w", err)}
 	}
 	if created {
-		s.restrictFolderToAdmins(ctx, orgID, root.UID)
+		err = s.restrictFolderToAdmins(ctx, orgID, root.UID)
+	} else {
+		// The UID is predictable, so the folder may have been created by a user
+		// who still administers it.
+		err = s.lockDownFolder(ctx, user, orgID, root.UID)
+	}
+	if err != nil {
+		return &SyncError{Reason: ReasonSave, Cause: fmt.Errorf("restrict root folder %q: %w", root.UID, err)}
 	}
 
 	groups := make([]*models.AlertRuleGroup, 0)
 	desired := make(map[groupKey]struct{})
 	for namespace, promGroups := range cfg {
-		nsFolder, _, err := s.namespaceStore.GetOrCreateNamespaceByTitle(ctx, namespace, orgID, user, root.UID)
+		nsUID, err := namespaceFolderUID(orgID, root.UID, namespace)
+		if err != nil {
+			return &SyncError{Reason: ReasonSave, Cause: fmt.Errorf("compute namespace folder uid %q: %w", namespace, err)}
+		}
+		nsFolder, nsCreated, err := s.namespaceStore.GetOrCreateNamespaceByUID(ctx, nsUID, namespace, orgID, user, root.UID)
 		if err != nil {
 			return &SyncError{Reason: ReasonSave, Cause: fmt.Errorf("get-or-create namespace folder %q: %w", namespace, err)}
+		}
+		// A new subfolder only inherits the restricted root. An existing one may
+		// carry its own grants, e.g. from a user who created it while they
+		// administered a pre-created root.
+		if !nsCreated {
+			if err := s.lockDownFolder(ctx, user, orgID, nsFolder.UID); err != nil {
+				return &SyncError{Reason: ReasonSave, Cause: fmt.Errorf("restrict namespace folder %q: %w", nsFolder.UID, err)}
+			}
 		}
 		for _, promGroup := range promGroups {
 			// ds is passed as both query and recording-rules target: this sync has
@@ -516,15 +554,86 @@ func (s *ExternalRulerSyncer) apply(ctx context.Context, user identity.Requester
 // modification: editors and viewers get view-only, so operators can see the
 // synced rules but not change what the sync owns. Admins keep full access, the
 // sync itself runs as a service identity so it is unaffected, and namespace
-// subfolders inherit these permissions. Best-effort: a permissions failure is
-// logged, not fatal, so it never blocks the rule sync.
-func (s *ExternalRulerSyncer) restrictFolderToAdmins(ctx context.Context, orgID int64, folderUID string) {
+// subfolders inherit these permissions. A failure is returned so no rules are
+// written into a folder Editors can still delete; the next sync locks the
+// existing folder down through lockDownFolder.
+func (s *ExternalRulerSyncer) restrictFolderToAdmins(ctx context.Context, orgID int64, folderUID string) error {
 	if _, err := s.folderPermissions.SetPermissions(ctx, orgID, folderUID,
-		accesscontrol.SetResourcePermissionCommand{BuiltinRole: string(org.RoleEditor), Permission: "View"},
-		accesscontrol.SetResourcePermissionCommand{BuiltinRole: string(org.RoleViewer), Permission: "View"},
+		accesscontrol.SetResourcePermissionCommand{BuiltinRole: string(org.RoleEditor), Permission: folderViewPermission},
+		accesscontrol.SetResourcePermissionCommand{BuiltinRole: string(org.RoleViewer), Permission: folderViewPermission},
 	); err != nil {
-		s.logger.Warn("Failed to restrict external ruler sync folder to admin-only access", "org_id", orgID, "folder_uid", folderUID, "error", err)
+		return fmt.Errorf("restrict external ruler sync folder to admin-only access: %w", err)
 	}
+	return nil
+}
+
+const folderViewPermission = "View"
+
+// lockDownFolder makes an existing sync folder admin-only before rules are
+// written to it: every grant on the folder itself that gives a user, team or
+// basic role other than Admin more than View is lowered to View. The grants are
+// read back afterwards and the sync fails if any are still elevated, so rules
+// are never written into a folder a non-admin can delete or re-permission.
+func (s *ExternalRulerSyncer) lockDownFolder(ctx context.Context, user identity.Requester, orgID int64, folderUID string) error {
+	elevated, err := s.elevatedFolderGrants(ctx, user, folderUID)
+	if err != nil {
+		return err
+	}
+	if len(elevated) == 0 {
+		return nil
+	}
+	cmds := make([]accesscontrol.SetResourcePermissionCommand, 0, len(elevated))
+	for _, p := range elevated {
+		cmd := accesscontrol.SetResourcePermissionCommand{Permission: folderViewPermission}
+		switch {
+		case p.UserID != 0:
+			cmd.UserID = p.UserID
+		case p.TeamID != 0:
+			cmd.TeamID = p.TeamID
+		case p.BuiltInRole != "":
+			cmd.BuiltinRole = p.BuiltInRole
+		default:
+			return fmt.Errorf("folder %q has a grant with no user, team or role that cannot be restricted", folderUID)
+		}
+		s.logger.Warn("Restricting non-admin access to an external ruler sync folder", "org_id", orgID, "folder_uid", folderUID,
+			"user_id", p.UserID, "team_id", p.TeamID, "builtin_role", p.BuiltInRole, "permission", s.folderPermissions.MapActions(p))
+		cmds = append(cmds, cmd)
+	}
+	if _, err := s.folderPermissions.SetPermissions(ctx, orgID, folderUID, cmds...); err != nil {
+		return fmt.Errorf("restrict external ruler sync folder to admin-only access: %w", err)
+	}
+	remaining, err := s.elevatedFolderGrants(ctx, user, folderUID)
+	if err != nil {
+		return err
+	}
+	if len(remaining) > 0 {
+		return fmt.Errorf("folder %q still grants non-admins more than view access", folderUID)
+	}
+	return nil
+}
+
+// elevatedFolderGrants returns the managed grants on folderUID itself that give
+// anyone other than an Admin more than View. Inherited grants belong to the
+// parent, which is restricted on its own.
+func (s *ExternalRulerSyncer) elevatedFolderGrants(ctx context.Context, user identity.Requester, folderUID string) ([]accesscontrol.ResourcePermission, error) {
+	perms, err := s.folderPermissions.GetPermissions(ctx, user, folderUID)
+	if err != nil {
+		return nil, fmt.Errorf("read permissions of folder %q: %w", folderUID, err)
+	}
+	var elevated []accesscontrol.ResourcePermission
+	for _, p := range perms {
+		if !p.IsManaged || p.IsInherited {
+			continue
+		}
+		if p.BuiltInRole == string(org.RoleAdmin) || p.BuiltInRole == accesscontrol.RoleGrafanaAdmin {
+			continue
+		}
+		if s.folderPermissions.MapActions(p) == folderViewPermission {
+			continue
+		}
+		elevated = append(elevated, p)
+	}
+	return elevated, nil
 }
 
 // prune deletes converted-Prometheus rule groups that live under the sync's
