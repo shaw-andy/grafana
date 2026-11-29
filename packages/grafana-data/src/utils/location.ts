@@ -1,6 +1,6 @@
 import { type Location } from 'history';
 
-import { textUtil } from '../text/sanitize';
+import { blankDisguisedOtherHostUrl, textUtil } from '../text/sanitize';
 import { type ScopedVars } from '../types/ScopedVars';
 import { type GrafanaConfig } from '../types/config';
 import { type RawTimeRange } from '../types/time';
@@ -64,10 +64,11 @@ const stripBaseFromUrl = (urlOrPath: string): string => {
  * @internal
  */
 const assureBaseUrl = (url: string): string => {
-  if (url.startsWith('/')) {
-    return `${grafanaConfig.appSubUrl}${stripBaseFromUrl(url)}`;
+  const safeUrl = blankDisguisedOtherHostUrl(url);
+  if (safeUrl.startsWith('/')) {
+    return `${grafanaConfig.appSubUrl}${stripBaseFromUrl(safeUrl)}`;
   }
-  return url;
+  return safeUrl;
 };
 
 /**
@@ -150,7 +151,7 @@ export const locationUtil = {
   },
   getUrlForPartial,
   processUrl: (url: string) => {
-    return grafanaConfig.disableSanitizeHtml ? url : textUtil.sanitizeUrl(url);
+    return grafanaConfig.disableSanitizeHtml ? blankDisguisedOtherHostUrl(url) : textUtil.sanitizeUrl(url);
   },
   /**
    * Process a redirect URI by merging its query parameters with current location's query parameters.

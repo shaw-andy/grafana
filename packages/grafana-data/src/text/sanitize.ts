@@ -113,9 +113,45 @@ function sanitizeSVGContent(unsanitizedString: string): string {
   return DOMPurify.sanitize(unsanitizedString, { USE_PROFILES: { svg: true, svgFilters: true } });
 }
 
+const BLANK_URL = 'about:blank';
+
+// Browsers remove tabs and newlines from a URL, trim leading control characters and spaces, and read
+// a backslash as a slash, so "/\host" or a slash, tab, slash and host all load "//host" on another host.
+function resolvesToOtherHostInDisguise(writtenUrl: string, resolvedUrl: string): boolean {
+  return /^(\\|\/\\)/.test(resolvedUrl) || (resolvedUrl.startsWith('//') && !writtenUrl.trimStart().startsWith('//'));
+}
+
+/**
+ * Returns about:blank for a URL that starts with a backslash, or that only becomes protocol-relative
+ * ("//host") once the browser drops whitespace or reads a backslash as a slash. Otherwise returns the URL.
+ * A URL written plainly as "//host" is kept, since it names its host as openly as "https://host".
+ */
+export function blankDisguisedOtherHostUrl(url: string): string {
+  return resolvesToOtherHostInDisguise(url, browserResolveUrl(url)) ? BLANK_URL : url;
+}
+
+/**
+ * Returns about:blank when a link template written as a path on this server, such as "/${var}",
+ * resolves to another host once its variables are interpolated. Otherwise behaves like blankDisguisedOtherHostUrl.
+ */
+export function blankInterpolatedPathLeavingHost(template: string, interpolatedUrl: string): string {
+  const isPathTemplate = /^\/[^\\/]/.test(template.trimStart());
+  if (isPathTemplate && /^[\\/]{2}/.test(browserResolveUrl(interpolatedUrl))) {
+    return BLANK_URL;
+  }
+  return blankDisguisedOtherHostUrl(interpolatedUrl);
+}
+
+function browserResolveUrl(url: string): string {
+  return url.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+/, '');
+}
+
 // Return a sanitized URL, free from XSS attacks, such as javascript:alert(1)
 export function sanitizeUrl(url: string): string {
-  return braintreeSanitizeUrl(url);
+  // The braintree sanitizer decodes entities, strips control characters and then returns any value
+  // starting with "/" untouched, so the other-host check runs on its output.
+  const sanitizedUrl = braintreeSanitizeUrl(url);
+  return resolvesToOtherHostInDisguise(url, sanitizedUrl) ? BLANK_URL : sanitizedUrl;
 }
 
 // Returns true if the string contains ANSI color codes.
