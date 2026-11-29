@@ -49,7 +49,8 @@ func (t *GrafanaTokenAuthenticator) AuthenticateToken(ctx context.Context, token
 		return nil, apierrors.NewUnauthorized("token verifier is not configured")
 	}
 	claims, err := t.verifier.Verify(ctx, token)
-	if err != nil || claims == nil {
+	// The verifier skips the expiry check when exp is absent.
+	if err != nil || claims == nil || claims.Expiry == nil {
 		return nil, apierrors.NewUnauthorized("invalid access token")
 	}
 	subjectType, _, err := types.ParseTypeID(claims.Subject)

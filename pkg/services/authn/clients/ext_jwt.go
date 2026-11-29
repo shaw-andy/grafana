@@ -88,12 +88,19 @@ func (s *ExtendedJWT) Authenticate(ctx context.Context, r *authn.Request) (*auth
 	if err != nil {
 		return nil, errExtJWTInvalid.Errorf("failed to verify access token: %w", err)
 	}
+	// The verifier skips the expiry check when exp is absent.
+	if accessTokenClaims.Expiry == nil {
+		return nil, errExtJWTInvalid.Errorf("failed to verify access token: missing exp claim")
+	}
 
 	idToken := s.retrieveAuthorizationToken(r.HTTPRequest)
 	if idToken != "" {
 		idTokenClaims, err := s.idTokenVerifier.Verify(ctx, idToken)
 		if err != nil {
 			return nil, errExtJWTInvalid.Errorf("failed to verify id token: %w", err)
+		}
+		if idTokenClaims.Expiry == nil {
+			return nil, errExtJWTInvalid.Errorf("failed to verify id token: missing exp claim")
 		}
 
 		return s.authenticateAsUserViaIDToken(*idTokenClaims, *accessTokenClaims, jwtToken)
