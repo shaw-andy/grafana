@@ -4,6 +4,48 @@ import { type GrafanaConfig } from '../types/config';
 
 import { locationUtil } from './location';
 
+describe('locationUtil slash-backslash open redirect', () => {
+  const attacker = 'phish.example';
+  const slashBackslash = `/${'\\'}${attacker}`;
+
+  beforeEach(() => {
+    locationUtil.initialize({
+      config: { appSubUrl: '' } as GrafanaConfig,
+      getVariablesUrlParams: jest.fn(),
+      getTimeRangeForUrl: jest.fn(),
+    });
+  });
+
+  test('does not treat a slash-backslash address as a same-origin path', () => {
+    expect(locationUtil.assureBaseUrl(slashBackslash)).toBe('about:blank');
+  });
+
+  test('rejects a slash-backslash address before prefixing the application subpath', () => {
+    locationUtil.initialize({
+      config: { appSubUrl: '/grafana' } as GrafanaConfig,
+      getVariablesUrlParams: jest.fn(),
+      getTimeRangeForUrl: jest.fn(),
+    });
+
+    expect(locationUtil.assureBaseUrl(slashBackslash)).toBe('about:blank');
+  });
+
+  test('processUrl returns a blank page when sanitization is enabled', () => {
+    expect(locationUtil.processUrl(slashBackslash)).toBe('about:blank');
+  });
+
+  test('assureBaseUrl still rejects a slash-backslash address when html sanitization is disabled', () => {
+    locationUtil.initialize({
+      config: { appSubUrl: '', disableSanitizeHtml: true } as GrafanaConfig,
+      getVariablesUrlParams: jest.fn(),
+      getTimeRangeForUrl: jest.fn(),
+    });
+
+    expect(locationUtil.assureBaseUrl(slashBackslash)).toBe('about:blank');
+    expect(locationUtil.processUrl('/d/abc')).toBe('/d/abc');
+  });
+});
+
 describe('locationUtil', () => {
   const win: typeof globalThis = window;
   const { location } = win;
