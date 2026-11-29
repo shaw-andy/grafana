@@ -740,7 +740,8 @@ func (s *Service) UploadSnapshot(ctx context.Context, orgID int64, signedInUser 
 		return fmt.Errorf("creating presigned upload url for snapshot %s: %w", snapshotUid, err)
 	}
 
-	s.log.Info("Uploading snapshot in local directory", "gmsSnapshotUID", snapshot.GMSSnapshotUID, "localDir", snapshot.LocalDir, "uploadURL", uploadUrl)
+	// The upload URL is a presigned credential, so it must never be logged.
+	s.log.Info("Uploading snapshot in local directory", "sessionUID", sessionUid, "snapshotUID", snapshotUid, "gmsSnapshotUID", snapshot.GMSSnapshotUID, "localDir", snapshot.LocalDir)
 
 	// Update status to "uploading" to ensure the frontend polls from now on
 	if err := s.updateSnapshotWithRetries(ctx, cloudmigration.UpdateSnapshotCmd{
