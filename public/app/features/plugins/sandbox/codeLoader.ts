@@ -55,7 +55,7 @@ export async function getPluginCode(meta: SandboxPluginMeta): Promise<string> {
     const response = await fetch(url);
 
     let pluginCode = await response.text();
-    if (!verifySRI(pluginCode, meta.moduleHash)) {
+    if (!(await verifySRI(pluginCode, meta.moduleHash))) {
       throw new Error('Invalid SRI for plugin module file');
     }
 
@@ -74,7 +74,7 @@ export async function getPluginCode(meta: SandboxPluginMeta): Promise<string> {
     const response = await fetch(pluginCodeUrl);
 
     let pluginCode = await response.text();
-    if (!verifySRI(pluginCode, meta.moduleHash)) {
+    if (!(await verifySRI(pluginCode, meta.moduleHash))) {
       throw new Error('Invalid SRI for plugin module file');
     }
 

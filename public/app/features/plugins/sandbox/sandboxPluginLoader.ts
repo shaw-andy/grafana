@@ -200,6 +200,7 @@ async function doImportPluginModuleInSandbox(meta: SandboxPluginMeta): Promise<S
         error: String(e),
       });
       reject(error);
+      return;
     }
 
     try {
