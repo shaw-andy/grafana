@@ -3,6 +3,7 @@ package jwt
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"time"
 
@@ -84,15 +85,15 @@ func (s *AuthService) validateClaims(claims map[string]any) error {
 				return fmt.Errorf("%q claim has invalid type %T, array or string expected", key, value)
 			}
 		case "exp":
-			if value == nil {
-				continue
-			}
-			if floatValue, ok := value.(float64); ok {
-				out := jwt.NumericDate(floatValue)
-				registeredClaims.Expiry = &out
-			} else {
+			floatValue, ok := value.(float64)
+			if !ok {
 				return fmt.Errorf("%q claim has invalid type %T, number expected", key, value)
 			}
+			if math.IsInf(floatValue, 0) || math.IsNaN(floatValue) {
+				return fmt.Errorf("%q claim must be a finite number", key)
+			}
+			out := jwt.NumericDate(floatValue)
+			registeredClaims.Expiry = &out
 		case "nbf":
 			if value == nil {
 				continue
@@ -114,6 +115,12 @@ func (s *AuthService) validateClaims(claims map[string]any) error {
 				return fmt.Errorf("%q claim has invalid type %T, number expected", key, value)
 			}
 		}
+	}
+
+	// jwt.Claims.Validate skips the expiry check when Expiry is nil, so a token
+	// without exp would never expire.
+	if registeredClaims.Expiry == nil {
+		return fmt.Errorf("%q claim is missing", "exp")
 	}
 
 	expectRegistered := s.expectRegistered
