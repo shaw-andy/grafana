@@ -2,6 +2,8 @@ package metrics
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/grafana/grafana-azure-sdk-go/v2/azcredentials"
+	"github.com/grafana/grafana-azure-sdk-go/v2/azusercontext"
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/tracing"
@@ -42,9 +45,9 @@ type AzureMonitorDatasource struct {
 	// served until expiresAt. Zero-value-ready.
 	subscriptionCache sync.Map
 
-	// subscriptionFlights coalesces concurrent lookups for the same cacheKey
-	// so that a burst of queries against the same subscription only performs
-	// one upstream HTTP call.
+	// subscriptionFlights coalesces concurrent lookups for the same flight key
+	// (see subscriptionFlightKey) so that a burst of queries against the same
+	// subscription only performs one upstream HTTP call per Azure identity.
 	subscriptionFlights singleflight.Group
 }
 
@@ -66,11 +69,49 @@ func subscriptionCacheKey(orgId, dsId int64, baseUrl, subscriptionId string) str
 	return fmt.Sprintf("%d|%d|%s|%s", orgId, dsId, baseUrl, subscriptionId)
 }
 
+// subscriptionFlightKey returns the singleflight key for a lookup, or false
+// when the caller must not be coalesced with anyone. In user-scoped modes the
+// Azure token is derived from the user on ctx, and the flight runs with the
+// first caller's client and context, so callers are only coalesced with
+// others presenting the same user identity. Without a user context there is
+// no identity to bind the result to.
+func subscriptionFlightKey(ctx context.Context, cacheKey string, userScoped bool) (string, bool) {
+	if !userScoped {
+		return cacheKey, true
+	}
+	currentUser, ok := azusercontext.GetCurrentUser(ctx)
+	if !ok {
+		return "", false
+	}
+	return cacheKey + "|" + userIdentityDigest(currentUser), true
+}
+
+// userIdentityDigest hashes every field of the user context that the Azure
+// SDK uses to select the user's token, so the raw ID tokens are not retained
+// in flight keys. Fields are length-prefixed to keep the encoding unambiguous.
+func userIdentityDigest(u azusercontext.CurrentUserContext) string {
+	h := sha256.New()
+	write := func(s string) {
+		_, _ = fmt.Fprintf(h, "%d:%s|", len(s), s)
+	}
+	if u.User == nil {
+		write("nouser")
+	} else {
+		write("user")
+		write(u.User.Login)
+		write(u.User.Email)
+	}
+	write(u.IdToken)
+	write(u.GrafanaIdToken)
+	write(u.AccessToken)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // isUserScopedAuth reports whether the datasource issues requests with an
 // identity that varies per Grafana user. In those modes persistent caching
 // is unsafe: a user who has lost access to a subscription would continue to
-// receive a cached display name until the TTL expires. Singleflight
-// coalescing within a single burst is still safe and still applied.
+// receive a cached display name until the TTL expires, and in-flight lookups
+// may only be coalesced between callers with the same user identity.
 func isUserScopedAuth(creds azcredentials.AzureCredentials) bool {
 	if creds == nil {
 		return false
@@ -380,18 +421,23 @@ func (e *AzureMonitorDatasource) retrieveSubscriptionDetails(cli *http.Client, c
 	// this datasource uses the same Azure identity. In user-scoped modes the
 	// request is authorised on behalf of the current Grafana user, so a
 	// cached display name could be served to a user who has since lost
-	// access. Singleflight coalescing of concurrent callers is still applied
-	// in both modes.
+	// access.
 	if !userScoped {
 		if entry, ok := e.loadSubscriptionCacheEntry(cacheKey); ok {
 			return entry.displayName, nil
 		}
 	}
 
-	// Coalesce concurrent misses for the same cacheKey. Callers that arrive
+	flightKey, coalesce := subscriptionFlightKey(ctx, cacheKey, userScoped)
+	if !coalesce {
+		return e.fetchSubscriptionDisplayName(cli, ctx, subscriptionId, baseUrl, dsId, orgId)
+	}
+
+	// Coalesce concurrent misses for the same flightKey. Callers that arrive
 	// while a fetch is in flight will share its result (and its error), which
-	// is acceptable for this short-lived lookup.
-	result, err, _ := e.subscriptionFlights.Do(cacheKey, func() (any, error) {
+	// is acceptable for this short-lived lookup because they share an Azure
+	// identity.
+	result, err, _ := e.subscriptionFlights.Do(flightKey, func() (any, error) {
 		if !userScoped {
 			// Re-check under the flight: another caller may have refreshed
 			// the entry between the fast-path miss and acquiring the flight
