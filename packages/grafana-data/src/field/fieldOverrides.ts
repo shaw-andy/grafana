@@ -9,6 +9,7 @@ import { compareArrayValues, compareDataFrameStructures } from '../dataframe/fra
 import { guessFieldTypeForField } from '../dataframe/guessFieldType';
 import { createDataFrame } from '../dataframe/processDataFrame';
 import { type PanelPlugin } from '../panel/PanelPlugin';
+import { blankDisguisedOtherHostUrl, blankInterpolatedPathLeavingHost } from '../text/sanitize';
 import { asHexString } from '../themes/colorManipulator';
 import { type GrafanaTheme2 } from '../themes/types';
 import { fieldMatchers } from '../transformations/matchers';
@@ -563,11 +564,11 @@ export const getLinksSupplier =
             });
 
       if (href) {
-        href = locationUtil.assureBaseUrl(href.replace(/\n/g, ''));
-        href = replaceVariables(href, dataLinkScopedVars, VariableFormatID.UriEncode);
+        const hrefTemplate = locationUtil.assureBaseUrl(blankDisguisedOtherHostUrl(href).replace(/\n/g, ''));
+        href = replaceVariables(hrefTemplate, dataLinkScopedVars, VariableFormatID.UriEncode);
 
         if (href?.length > 0) {
-          href = locationUtil.processUrl(href);
+          href = locationUtil.processUrl(blankInterpolatedPathLeavingHost(hrefTemplate, href));
         }
       }
 

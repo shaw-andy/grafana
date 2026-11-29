@@ -120,7 +120,7 @@ export { fieldIndexComparer } from '../field/fieldComparers';
 export { decoupleHideFromState } from '../field/decoupleHideFromState';
 export { findNumericFieldMinMax } from '../field/fieldOverrides';
 export { type PluginViewOptionsQuickToggles, type PanelPluginViewOptions } from '../panel/PanelPlugin';
-export { sanitize, sanitizeUrl } from '../text/sanitize';
+export { sanitize, sanitizeUrl, blankDisguisedOtherHostUrl, blankInterpolatedPathLeavingHost } from '../text/sanitize';
 
 export { NewThemeOptionsSchema } from '../themes/createTheme';
 export { createFieldsOrdererAuto } from '../transformations/transformers/order';
