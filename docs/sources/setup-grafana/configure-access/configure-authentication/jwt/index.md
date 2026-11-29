@@ -225,6 +225,7 @@ Configure the key set with exactly one of `key_file`, `key_value`, `jwk_set_file
 ## Validate claims
 
 By default, only `"exp"`, `"nbf"` and `"iat"` claims are validated.
+The `"exp"` claim is required: Grafana rejects tokens that don't have a numeric `"exp"` claim.
 
 Consider validating that other claims match your expectations by using the `expect_claims` configuration option.
 Token claims must match exactly the values set here.

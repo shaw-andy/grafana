@@ -45,6 +45,10 @@ type cachingScenarioFunc func(*testing.T, cachingScenarioContext)
 
 const subject = "foo-subj"
 
+func notExpired() *jwt.NumericDate {
+	return jwt.NewNumericDate(time.Now().Add(time.Hour))
+}
+
 func TestMain(m *testing.M) {
 	testsuite.Run(m)
 }
@@ -58,6 +62,7 @@ func TestIntegrationVerifyUsingPKIXPublicKeyFile(t *testing.T) {
 	scenario(t, "verifies a token", func(t *testing.T, sc scenarioContext) {
 		token := sign(t, key, jwt.Claims{
 			Subject: subject,
+			Expiry:  notExpired(),
 		}, nil)
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
@@ -67,6 +72,7 @@ func TestIntegrationVerifyUsingPKIXPublicKeyFile(t *testing.T) {
 	scenario(t, "rejects a token signed by unknown key", func(t *testing.T, sc scenarioContext) {
 		token := sign(t, unknownKey, jwt.Claims{
 			Subject: subject,
+			Expiry:  notExpired(),
 		}, nil)
 		_, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.Error(t, err)
@@ -76,6 +82,7 @@ func TestIntegrationVerifyUsingPKIXPublicKeyFile(t *testing.T) {
 	scenario(t, "verifies a token with a specified kid", func(t *testing.T, sc scenarioContext) {
 		token := sign(t, key, jwt.Claims{
 			Subject: subject,
+			Expiry:  notExpired(),
 		}, (&jose.SignerOptions{}).WithHeader("kid", publicKeyID))
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
@@ -107,21 +114,21 @@ func TestIntegrationVerifyUsingJWKSetFile(t *testing.T) {
 	}
 
 	scenario(t, "verifies a token signed with a key from the set", func(t *testing.T, sc scenarioContext) {
-		token := sign(t, &jwKeys[0], jwt.Claims{Subject: subject}, nil)
+		token := sign(t, &jwKeys[0], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
 		assert.Equal(t, verifiedClaims["sub"], subject)
 	}, configure)
 
 	scenario(t, "verifies a token signed with another key from the set", func(t *testing.T, sc scenarioContext) {
-		token := sign(t, &jwKeys[1], jwt.Claims{Subject: subject}, nil)
+		token := sign(t, &jwKeys[1], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
 		assert.Equal(t, verifiedClaims["sub"], subject)
 	}, configure)
 
 	scenario(t, "rejects a token signed with a key not from the set", func(t *testing.T, sc scenarioContext) {
-		token := sign(t, jwKeys[2], jwt.Claims{Subject: subject}, nil)
+		token := sign(t, jwKeys[2], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 		_, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.Error(t, err)
 	}, configure)
@@ -136,6 +143,7 @@ func TestIntegrationVerifyUsingPKIXPublicKeyValue(t *testing.T) {
 	scenario(t, "verifies a token", func(t *testing.T, sc scenarioContext) {
 		token := sign(t, key, jwt.Claims{
 			Subject: subject,
+			Expiry:  notExpired(),
 		}, nil)
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
@@ -145,6 +153,7 @@ func TestIntegrationVerifyUsingPKIXPublicKeyValue(t *testing.T) {
 	scenario(t, "rejects a token signed by unknown key", func(t *testing.T, sc scenarioContext) {
 		token := sign(t, unknownKey, jwt.Claims{
 			Subject: subject,
+			Expiry:  notExpired(),
 		}, nil)
 		_, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.Error(t, err)
@@ -154,6 +163,7 @@ func TestIntegrationVerifyUsingPKIXPublicKeyValue(t *testing.T) {
 	scenario(t, "verifies a token with a specified kid", func(t *testing.T, sc scenarioContext) {
 		token := sign(t, key, jwt.Claims{
 			Subject: subject,
+			Expiry:  notExpired(),
 		}, (&jose.SignerOptions{}).WithHeader("kid", publicKeyID))
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
@@ -184,21 +194,21 @@ func TestIntegrationVerifyUsingJWKSetValue(t *testing.T) {
 	}
 
 	scenario(t, "verifies a token signed with a key from the set", func(t *testing.T, sc scenarioContext) {
-		token := sign(t, &jwKeys[0], jwt.Claims{Subject: subject}, nil)
+		token := sign(t, &jwKeys[0], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
 		assert.Equal(t, verifiedClaims["sub"], subject)
 	}, configure)
 
 	scenario(t, "verifies a token signed with another key from the set", func(t *testing.T, sc scenarioContext) {
-		token := sign(t, &jwKeys[1], jwt.Claims{Subject: subject}, nil)
+		token := sign(t, &jwKeys[1], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
 		assert.Equal(t, verifiedClaims["sub"], subject)
 	}, configure)
 
 	scenario(t, "rejects a token signed with a key not from the set", func(t *testing.T, sc scenarioContext) {
-		token := sign(t, jwKeys[2], jwt.Claims{Subject: subject}, nil)
+		token := sign(t, jwKeys[2], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 		_, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.Error(t, err)
 	}, configure)
@@ -282,21 +292,21 @@ func TestIntegrationVerifyUsingJWKSetURL(t *testing.T) {
 	})
 
 	jwkHTTPScenario(t, "verifies a token signed with a key from the set", func(t *testing.T, sc scenarioContext) {
-		token := sign(t, &jwKeys[0], jwt.Claims{Subject: subject}, nil)
+		token := sign(t, &jwKeys[0], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
 		assert.Equal(t, verifiedClaims["sub"], subject)
 	})
 
 	jwkHTTPScenario(t, "verifies a token signed with another key from the set", func(t *testing.T, sc scenarioContext) {
-		token := sign(t, &jwKeys[1], jwt.Claims{Subject: subject}, nil)
+		token := sign(t, &jwKeys[1], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 		verifiedClaims, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.NoError(t, err)
 		assert.Equal(t, verifiedClaims["sub"], subject)
 	})
 
 	jwkHTTPScenario(t, "rejects a token signed with a key not from the set", func(t *testing.T, sc scenarioContext) {
-		token := sign(t, jwKeys[2], jwt.Claims{Subject: subject}, nil)
+		token := sign(t, jwKeys[2], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 		_, err := sc.authJWTSvc.Verify(sc.ctx, token)
 		require.Error(t, err)
 	})
@@ -498,7 +508,7 @@ func TestIntegrationCachingJWKHTTPResponse(t *testing.T) {
 
 	jwkCachingScenario(t, "caches the jwk response", func(t *testing.T, sc cachingScenarioContext) {
 		for i := range 5 {
-			token := sign(t, &jwKeys[0], jwt.Claims{Subject: subject}, nil)
+			token := sign(t, &jwKeys[0], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 			_, err := sc.authJWTSvc.Verify(sc.ctx, token)
 			require.NoError(t, err, "verify call %d", i+1)
 		}
@@ -509,8 +519,8 @@ func TestIntegrationCachingJWKHTTPResponse(t *testing.T) {
 	jwkCachingScenario(t, "respects TTL setting (while cached)", func(t *testing.T, sc cachingScenarioContext) {
 		var err error
 
-		token0 := sign(t, &jwKeys[0], jwt.Claims{Subject: subject}, nil)
-		token1 := sign(t, &jwKeys[1], jwt.Claims{Subject: subject}, nil)
+		token0 := sign(t, &jwKeys[0], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
+		token1 := sign(t, &jwKeys[1], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil)
 
 		_, err = sc.authJWTSvc.Verify(sc.ctx, token0)
 		require.NoError(t, err)
@@ -525,7 +535,7 @@ func TestIntegrationCachingJWKHTTPResponse(t *testing.T) {
 
 	jwkCachingScenario(t, "does not cache the response when TTL is zero", func(t *testing.T, sc cachingScenarioContext) {
 		for i := range 2 {
-			_, err := sc.authJWTSvc.Verify(sc.ctx, sign(t, &jwKeys[i], jwt.Claims{Subject: subject}, nil))
+			_, err := sc.authJWTSvc.Verify(sc.ctx, sign(t, &jwKeys[i], jwt.Claims{Subject: subject, Expiry: notExpired()}, nil))
 			require.NoError(t, err, "verify call %d", i+1)
 		}
 
@@ -551,8 +561,8 @@ func TestIntegrationClaimValidation(t *testing.T) {
 	key := rsaKeys[0]
 
 	scenario(t, "validates iss field for equality", func(t *testing.T, sc scenarioContext) {
-		tokenValid := sign(t, key, jwt.Claims{Issuer: "http://foo"}, nil)
-		tokenInvalid := sign(t, key, jwt.Claims{Issuer: "http://bar"}, nil)
+		tokenValid := sign(t, key, jwt.Claims{Issuer: "http://foo", Expiry: notExpired()}, nil)
+		tokenInvalid := sign(t, key, jwt.Claims{Issuer: "http://bar", Expiry: notExpired()}, nil)
 
 		_, err := sc.authJWTSvc.Verify(sc.ctx, tokenValid)
 		require.NoError(t, err)
@@ -566,8 +576,8 @@ func TestIntegrationClaimValidation(t *testing.T) {
 	scenario(t, "validates sub field for equality", func(t *testing.T, sc scenarioContext) {
 		var err error
 
-		tokenValid := sign(t, key, jwt.Claims{Subject: "foo"}, nil)
-		tokenInvalid := sign(t, key, jwt.Claims{Subject: "bar"}, nil)
+		tokenValid := sign(t, key, jwt.Claims{Subject: "foo", Expiry: notExpired()}, nil)
+		tokenInvalid := sign(t, key, jwt.Claims{Subject: "bar", Expiry: notExpired()}, nil)
 
 		_, err = sc.authJWTSvc.Verify(sc.ctx, tokenValid)
 		require.NoError(t, err)
@@ -581,19 +591,19 @@ func TestIntegrationClaimValidation(t *testing.T) {
 	scenario(t, "validates aud field for inclusion", func(t *testing.T, sc scenarioContext) {
 		var err error
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"bar", "foo"}}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"bar", "foo"}, Expiry: notExpired()}, nil))
 		require.NoError(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"foo", "bar", "baz"}}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"foo", "bar", "baz"}, Expiry: notExpired()}, nil))
 		require.NoError(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"foo"}}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"foo"}, Expiry: notExpired()}, nil))
 		require.NoError(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"bar", "baz"}}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"bar", "baz"}, Expiry: notExpired()}, nil))
 		require.NoError(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"baz"}}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Audience: []string{"baz"}, Expiry: notExpired()}, nil))
 		require.Error(t, err)
 	}, configurePKIXPublicKeyFile, func(t *testing.T, cfg *setting.Cfg) {
 		cfg.JWTAuth.ExpectClaims = `{"aud": ["foo", "bar"]}`
@@ -602,19 +612,19 @@ func TestIntegrationClaimValidation(t *testing.T) {
 	scenario(t, "validates non-registered (custom) claims for equality", func(t *testing.T, sc scenarioContext) {
 		var err error
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-str": "foo", "my-number": 123}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-str": "foo", "my-number": 123, "exp": notExpired()}, nil))
 		require.NoError(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-str": "bar", "my-number": 123}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-str": "bar", "my-number": 123, "exp": notExpired()}, nil))
 		require.Error(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-str": "foo", "my-number": 100}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-str": "foo", "my-number": 100, "exp": notExpired()}, nil))
 		require.Error(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-str": "foo"}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-str": "foo", "exp": notExpired()}, nil))
 		require.Error(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-number": 123}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, map[string]any{"my-number": 123, "exp": notExpired()}, nil))
 		require.Error(t, err)
 	}, configurePKIXPublicKeyFile, func(t *testing.T, cfg *setting.Cfg) {
 		cfg.JWTAuth.ExpectClaims = `{"my-str": "foo", "my-number": 123}`
@@ -623,7 +633,7 @@ func TestIntegrationClaimValidation(t *testing.T) {
 	scenario(t, "validates exp claim of the token", func(t *testing.T, sc scenarioContext) {
 		var err error
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Expiry: jwt.NewNumericDate(time.Now().Add(time.Hour))}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Expiry: notExpired()}, nil))
 		require.NoError(t, err)
 
 		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{Expiry: jwt.NewNumericDate(time.Now().Add(-time.Hour))}, nil))
@@ -633,20 +643,20 @@ func TestIntegrationClaimValidation(t *testing.T) {
 	scenario(t, "validates nbf claim of the token", func(t *testing.T, sc scenarioContext) {
 		var err error
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{NotBefore: jwt.NewNumericDate(time.Now().Add(-time.Hour))}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{NotBefore: jwt.NewNumericDate(time.Now().Add(-time.Hour)), Expiry: notExpired()}, nil))
 		require.NoError(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{NotBefore: jwt.NewNumericDate(time.Now().Add(time.Hour))}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{NotBefore: jwt.NewNumericDate(time.Now().Add(time.Hour)), Expiry: notExpired()}, nil))
 		require.Error(t, err)
 	}, configurePKIXPublicKeyFile)
 
 	scenario(t, "validates iat claim of the token", func(t *testing.T, sc scenarioContext) {
 		var err error
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{IssuedAt: jwt.NewNumericDate(time.Now().Add(-time.Hour))}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{IssuedAt: jwt.NewNumericDate(time.Now().Add(-time.Hour)), Expiry: notExpired()}, nil))
 		require.NoError(t, err)
 
-		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{IssuedAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}, nil))
+		_, err = sc.authJWTSvc.Verify(sc.ctx, sign(t, key, jwt.Claims{IssuedAt: jwt.NewNumericDate(time.Now().Add(time.Hour)), Expiry: notExpired()}, nil))
 		require.Error(t, err)
 	}, configurePKIXPublicKeyFile)
 }
@@ -715,6 +725,7 @@ func TestIntegrationBase64Paddings(t *testing.T) {
 	scenario(t, "verifies a token with base64 padding (non compliant rfc7515#section-2 but accepted)", func(t *testing.T, sc scenarioContext) {
 		token := sign(t, key, jwt.Claims{
 			Subject: subject,
+			Expiry:  notExpired(),
 		}, nil)
 		parts := strings.Split(token, ".")
 		tokenParts := make([]string, 0, len(parts))
