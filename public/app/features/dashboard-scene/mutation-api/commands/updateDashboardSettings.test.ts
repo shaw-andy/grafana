@@ -275,6 +275,22 @@ describe('UPDATE_DASHBOARD_SETTINGS', () => {
     });
   });
 
+  it('stores a blank page when a dashboard link url is a slash followed by a backslash', async () => {
+    const { scene } = buildTestScene();
+    const slashBackslash = `/${'\\'}phish.example/landing`;
+    const result = await updateDashboardSettingsCommand.handler(
+      { links: [{ title: 'Open', url: slashBackslash, type: 'link', targetBlank: true }] },
+      { scene }
+    );
+
+    expect(result.success).toBe(true);
+    expect(scene.setState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        links: [expect.objectContaining({ url: 'about:blank', targetBlank: true })],
+      })
+    );
+  });
+
   it('clears links with an empty array', async () => {
     const { scene } = buildTestScene({ links: [{ title: 'old', url: 'https://x' }] });
     const result = await updateDashboardSettingsCommand.handler({ links: [] }, { scene });

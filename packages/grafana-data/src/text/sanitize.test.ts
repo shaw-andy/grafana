@@ -55,6 +55,33 @@ describe('sanitizeUrl', () => {
     const str = sanitizeUrl(url);
     expect(str).toBe('about:blank');
   });
+
+  // A slash then a backslash still begins with "/", so a relative-URL allowlist keeps it.
+  // Browsers rewrite that prefix into a protocol-relative URL on another host.
+  describe('slash-backslash open redirect', () => {
+    const attacker = 'phish.example';
+    const slashBackslash = (rest = '') => `/${'\\'}${attacker}${rest}`;
+
+    it.each([
+      slashBackslash(),
+      slashBackslash('/path'),
+      slashBackslash('?x=1'),
+      ` ${slashBackslash()}`,
+      `/\n\\${attacker}`,
+      `/\t\\${attacker}`,
+      `\\${attacker}`,
+    ])('returns a blank page for %j', (url) => {
+      expect(sanitizeUrl(url)).toBe('about:blank');
+    });
+
+    it('keeps an ordinary same-origin path', () => {
+      expect(sanitizeUrl('/d/abc')).toBe('/d/abc');
+    });
+
+    it('keeps an explicit external url', () => {
+      expect(sanitizeUrl('https://phish.example/path')).toBe('https://phish.example/path');
+    });
+  });
 });
 
 describe('sanitizeIframe', () => {
