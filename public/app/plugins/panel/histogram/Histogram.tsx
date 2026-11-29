@@ -40,6 +40,42 @@ function incrRoundUp(num: number, incr: number) {
   return Math.ceil(num / incr) * incr;
 }
 
+// bucket widths come from query data, so the number of ticks an axis walk can produce must be bounded
+const MAX_X_SPLITS = 4096;
+
+function isPositiveFinite(num: number) {
+  return Number.isFinite(num) && num > 0;
+}
+
+// returns null when the walk would exceed MAX_X_SPLITS
+function walkSplits(first: number, last: number, incr: number, skip = 1) {
+  let stepCount = Math.floor(roundDecimals((last - first) / incr, 6));
+
+  if (Number.isNaN(stepCount) || stepCount < 0) {
+    return [];
+  }
+
+  if (!(skip >= 1)) {
+    skip = 1;
+  }
+
+  skip = Math.min(skip, stepCount + 1);
+
+  let splitCount = Math.floor(stepCount / skip) + 1;
+
+  if (!(splitCount <= MAX_X_SPLITS)) {
+    return null;
+  }
+
+  let splits = [];
+
+  for (let i = 0; i < splitCount; i++) {
+    splits.push(first + i * skip * incr);
+  }
+
+  return splits;
+}
+
 export interface HistogramProps extends Themeable2 {
   options: Options; // used for diff
   alignedFrame: DataFrame; // This could take HistogramFields
@@ -98,14 +134,14 @@ const prepConfig = (frame: DataFrame, theme: GrafanaTheme2) => {
     let firstSplit = incrRoundDn(xScaleMin ?? u.data[0][0], bucketSize);
     let lastSplit = incrRoundUp(xScaleMax ?? u.data[0][u.data[0].length - 1] + bucketSize, bucketSize);
 
-    let splits = [];
     let skip = Math.ceil(minSpace / bucketWidth);
 
-    for (let i = 0, s = firstSplit; s <= lastSplit; i++, s += bucketSize) {
-      !(i % skip) && splits.push(s);
-    }
-
-    return splits;
+    return (
+      walkSplits(firstSplit, lastSplit, bucketSize, skip) ??
+      // too many bucket-aligned ticks, so use uPlot's tick increment instead
+      (isPositiveFinite(foundIncr) ? walkSplits(incrRoundUp(scaleMin, foundIncr), scaleMax, foundIncr) : null) ??
+      []
+    );
   };
 
   builder.addScale({
@@ -121,6 +157,11 @@ const prepConfig = (frame: DataFrame, theme: GrafanaTheme2) => {
     direction: ScaleDirection.Right,
     range: useLogScale
       ? (u, wantedMin, wantedMax) => {
+          // uPlot's log splits step by powers of the base from the min, which never advance from 0
+          if (wantedMin == null || wantedMin === 0) {
+            wantedMin = isPositiveFinite(bucketSize) ? bucketSize / 2 : 1;
+          }
+
           return uPlot.rangeLog(wantedMin, (wantedMax ?? 1) * bucketFactor, 2, true);
         }
       : (u, wantedMin, wantedMax) => {
@@ -165,7 +206,7 @@ const prepConfig = (frame: DataFrame, theme: GrafanaTheme2) => {
     isTime: false,
     placement: AxisPlacement.Bottom,
     incrs: isOrdinalX ? [1] : useLogScale ? undefined : histogramBucketSizes,
-    splits: useLogScale || isOrdinalX ? undefined : xSplits,
+    splits: useLogScale || isOrdinalX || !isPositiveFinite(bucketSize) ? undefined : xSplits,
     values: isOrdinalX
       ? (u, splits) => splits
       : (u, splits) => {
