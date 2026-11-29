@@ -79,19 +79,12 @@ func (a *sqlAdapter) List(ctx context.Context, namespace string, opts ListOption
 		return nil, err
 	}
 
-	offset := int64(0)
-	if opts.Continue != "" {
-		token, err := decodeContinueToken(opts.Continue)
-		if err != nil {
-			return nil, err
-		}
-		if token.Limit != opts.Limit {
-			return nil, fmt.Errorf("continue token limit does not match the request limit")
-		}
-		offset = token.Offset
+	offset, limit, err := listPage(opts)
+	if err != nil {
+		return nil, err
 	}
 
-	queryLimit := opts.Limit + 1
+	queryLimit := limit + 1
 	query := &annotations.ItemQuery{
 		SignedInUser: user,
 		OrgID:        orgID,
@@ -115,9 +108,9 @@ func (a *sqlAdapter) List(ctx context.Context, namespace string, opts ListOption
 	}
 
 	// check if there's more items than the limit
-	moreThanLimit := int64(len(items)) > opts.Limit
+	moreThanLimit := int64(len(items)) > limit
 	if moreThanLimit {
-		items = items[:opts.Limit]
+		items = items[:limit]
 	}
 
 	result := make([]annotationV0.Annotation, 0, len(items))
@@ -127,7 +120,7 @@ func (a *sqlAdapter) List(ctx context.Context, namespace string, opts ListOption
 
 	list := &AnnotationList{Items: result}
 	if moreThanLimit {
-		list.Continue = encodeContinueToken(offset+opts.Limit, opts.Limit)
+		list.Continue = encodeContinueToken(offset+limit, limit)
 	}
 	return list, nil
 }

@@ -286,24 +286,11 @@ func (s *PostgreSQLStore) Delete(ctx context.Context, namespace, name string) er
 
 // List lists annotations based on the provided options
 func (s *PostgreSQLStore) List(ctx context.Context, namespace string, opts ListOptions) (*AnnotationList, error) {
-	// Decode continue token and validate limit
-	offset := int64(0)
-	if opts.Continue != "" {
-		token, err := decodeContinueToken(opts.Continue)
-		if err != nil {
-			return nil, err
-		}
-		if token.Limit != opts.Limit {
-			return nil, fmt.Errorf("continue token limit does not match the request limit")
-		}
-		offset = token.Offset
+	offset, limit, err := listPage(opts)
+	if err != nil {
+		return nil, err
 	}
 
-	// Build query
-	limit := opts.Limit
-	if limit == 0 {
-		limit = 100 // default limit
-	}
 	query, args := buildListQuery(namespace, opts, offset, limit)
 
 	// Execute query
