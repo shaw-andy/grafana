@@ -23,6 +23,28 @@ interface SimInfo {
   config: DataFrameJSON;
 }
 
+const SIM_TYPE_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+// The key is read from saved dashboards and Explore links, so each segment must stay a single
+// segment of the datasource resource path the backend expects: sim/<type>/<tick>hz[/<uid>].
+function getSimulationResourcePath(key: Partial<SimulationQuery['key']>): string | undefined {
+  const { type, tick, uid } = key;
+  if (typeof type !== 'string' || !SIM_TYPE_PATTERN.test(type)) {
+    return undefined;
+  }
+  if (typeof tick !== 'number' || !Number.isFinite(tick) || tick <= 0) {
+    return undefined;
+  }
+  let path = `sim/${encodeURIComponent(type)}/${encodeURIComponent(String(tick))}hz`;
+  if (uid !== undefined && uid !== '') {
+    if (typeof uid !== 'string' || uid === '.' || /[/\\]|\.\./.test(uid)) {
+      return undefined;
+    }
+    path += '/' + encodeURIComponent(uid);
+  }
+  return path;
+}
+
 export const SimulationQueryEditor = ({ onChange, query, ds }: EditorProps) => {
   const simQuery = query.sim ?? ({} as SimulationQuery);
   const simKey = simQuery.key ?? {};
@@ -50,11 +72,11 @@ export const SimulationQueryEditor = ({ onChange, query, ds }: EditorProps) => {
   }, [info.value, simKey?.type]);
 
   let config = useAsync(async () => {
-    let path = simKey.type + '/' + simKey.tick + 'hz';
-    if (simKey.uid) {
-      path += '/' + simKey.uid;
+    const path = getSimulationResourcePath(simKey);
+    if (!path) {
+      return undefined;
     }
-    let config = (await ds.getResource('sim/' + path))?.config;
+    let config = (await ds.getResource(path, undefined, { validatePath: true }))?.config;
     setCfgValue(config.value);
     return config;
   }, [simKey.type, simKey.tick, simKey.uid]);
@@ -86,11 +108,11 @@ export const SimulationQueryEditor = ({ onChange, query, ds }: EditorProps) => {
   };
 
   const onSchemaFormChange = (config: Config) => {
-    let path = simKey.type + '/' + simKey.tick + 'hz';
-    if (simKey.uid) {
-      path += '/' + simKey.uid;
+    const path = getSimulationResourcePath(simKey);
+    if (!path) {
+      return;
     }
-    ds.postResource<SimInfo>('sim/' + path, config).then((res) => {
+    ds.postResource<SimInfo>(path, config, { validatePath: true }).then((res) => {
       setCfgValue(res.config);
     });
   };
