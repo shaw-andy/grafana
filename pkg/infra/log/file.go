@@ -123,11 +123,9 @@ func (w *FileLogWriter) docheck(size int) {
 }
 
 func (w *FileLogWriter) createLogFile() (*os.File, error) {
-	// Open the log file
-	// We can ignore G304 here since we can't unconditionally lock these log files down to be readable only
-	// by the owner
+	// Logs can contain sensitive values, so new log files are readable by the owner only.
 	// nolint:gosec
-	return os.OpenFile(w.Filename, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0644)
+	return os.OpenFile(w.Filename, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
 }
 
 func (w *FileLogWriter) lineCounter() (int, error) {

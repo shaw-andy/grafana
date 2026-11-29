@@ -50,7 +50,8 @@ func (s3 *S3) PresignedURLUpload(ctx context.Context, presignedURL, key string, 
 
 		v := url.Query().Get(k)
 		if _, err := formField.Write([]byte(v)); err != nil {
-			return fmt.Errorf("writing value for form field: field=%s value=%s", k, v)
+			// The values are presigned URL signature fields; keep them out of the error, which gets logged.
+			return fmt.Errorf("writing value for form field: field=%s: %w", k, err)
 		}
 	}
 
