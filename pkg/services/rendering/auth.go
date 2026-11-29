@@ -157,6 +157,12 @@ func (j *jwtRenderKeyProvider) validate(_ context.Context, key string) (*RenderU
 		return nil, false
 	}
 
+	// jwt/v4 only checks exp when it is present.
+	if claims.ExpiresAt == nil {
+		j.log.Error("Could not get render user from JWT", "err", "missing exp claim")
+		return nil, false
+	}
+
 	return claims.RenderUser, claims.RenderUser != nil
 }
 
