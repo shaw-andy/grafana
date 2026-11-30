@@ -771,6 +771,7 @@ func TestK8sAdapter_ValidateAnnotation(t *testing.T) {
 	now := time.Now().UTC().UnixMilli()
 	second := time.Second.Milliseconds()
 	futureWindowMs := maxFutureWindow.Milliseconds()
+	pastWindowMs := maxPastWindowWithoutRetention.Milliseconds()
 	retentionMs := defaultTTL.Milliseconds()
 	veryOldMs := (10 * 365 * 24 * time.Hour).Milliseconds()
 
@@ -794,7 +795,9 @@ func TestK8sAdapter_ValidateAnnotation(t *testing.T) {
 		{name: "inside future bound", time: now + futureWindowMs - second, retentionTTL: defaultTTL},
 		{name: "too far in the future", time: now + futureWindowMs + second, retentionTTL: defaultTTL, expectErr: true, errContains: "time cannot be more than 1 week in the future"},
 		{name: "older than retention TTL", time: now - retentionMs - second, retentionTTL: defaultTTL, expectErr: true, errContains: "time cannot be older than retention TTL"},
-		{name: "very old time accepted with no retention", time: now - veryOldMs, retentionTTL: 0},
+		{name: "very old time rejected with no retention", time: now - veryOldMs, retentionTTL: 0, expectErr: true, errContains: "time cannot be more than 1 week in the past"},
+		{name: "inside past bound with no retention", time: now - pastWindowMs + second, retentionTTL: 0},
+		{name: "past bound enforced with no retention", time: now - pastWindowMs - second, retentionTTL: 0, expectErr: true, errContains: "time cannot be more than 1 week in the past"},
 		{name: "future bound enforced with no retention", time: now + futureWindowMs + second, retentionTTL: 0, expectErr: true, errContains: "time cannot be more than 1 week in the future"},
 		{name: "valid timeEnd after time", time: now, timeEnd: timeEnd(now + second), retentionTTL: defaultTTL},
 		{name: "timeEnd before time", time: now, timeEnd: timeEnd(now - second), retentionTTL: defaultTTL, expectErr: true, errContains: "timeEnd must be after time"},
