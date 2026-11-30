@@ -893,6 +893,10 @@ func (b *backend) create(ctx context.Context, event resource.WriteEvent) (int64,
 	}
 
 	rv, err := b.rvManager.ExecWithRV(ctx, event.Key, func(txnCtx context.Context, tx db.Tx) (string, error) {
+		if err := b.checkFolderParentChain(txnCtx, tx, event); err != nil {
+			return event.GUID, err
+		}
+
 		// 1. Insert into resource
 		if _, err := dbutil.Exec(txnCtx, tx, sqlResourceInsert, sqlResourceRequest{
 			SQLTemplate: sqltemplate.New(b.dialect),
@@ -944,6 +948,37 @@ func (b *backend) create(ctx context.Context, event resource.WriteEvent) (int64,
 	return rv, nil
 }
 
+// checkFolderParentChain rejects a folder create or move whose new parent chain
+// leads back to the folder. Each ancestor row is read with a row lock inside the
+// write transaction, so a concurrent move of one of those ancestors either
+// waits for this transaction or makes it wait and then sees the committed
+// parent.
+func (b *backend) checkFolderParentChain(ctx context.Context, tx db.Tx, event resource.WriteEvent) error {
+	parent, ok := resource.FolderParentChange(event)
+	if !ok {
+		return nil
+	}
+	return resource.CheckFolderParentChain(event.Key, parent, func(name string) (string, bool, error) {
+		res, err := dbutil.QueryRow(ctx, tx, sqlResourceFolderGet, sqlResourceFolderGetRequest{
+			SQLTemplate: sqltemplate.New(b.dialect),
+			Key: &resourcepb.ResourceKey{
+				Namespace: event.Key.Namespace,
+				Group:     event.Key.Group,
+				Resource:  event.Key.Resource,
+				Name:      name,
+			},
+			Response: &sqlResourceFolderGetResponse{},
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		return res.Folder, true, nil
+	})
+}
+
 // IsRowAlreadyExistsError checks if the error is the result of the row inserted already existing.
 func IsRowAlreadyExistsError(err error) bool {
 	if sqlite.IsUniqueConstraintViolation(err) {
@@ -979,6 +1014,10 @@ func (b *backend) update(ctx context.Context, event resource.WriteEvent) (int64,
 
 	// Use rvManager.ExecWithRV instead of direct transaction
 	rv, err := b.rvManager.ExecWithRV(ctx, event.Key, func(txnCtx context.Context, tx db.Tx) (string, error) {
+		if err := b.checkFolderParentChain(txnCtx, tx, event); err != nil {
+			return event.GUID, err
+		}
+
 		// 1. Update resource
 		res, err := dbutil.Exec(txnCtx, tx, sqlResourceUpdate, sqlResourceRequest{
 			SQLTemplate: sqltemplate.New(b.dialect),

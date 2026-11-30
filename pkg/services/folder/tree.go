@@ -117,18 +117,21 @@ func (t *FolderTree) insert(id int64, uid string, title string, parentUID *strin
 
 // Ancestors returns an iterator that yields all accessible ancestor folders of the given UID,
 // starting from the immediate parent and going up to the root.
+// Stored parent cycles are cut: each folder is yielded at most once.
 func (t *FolderTree) Ancestors(uid string) iter.Seq[FolderNode] {
-	current, ok := t.Index[uid]
+	start, ok := t.Index[uid]
 	if !ok {
 		return func(yield func(FolderNode) bool) {}
 	}
 
-	current = t.Nodes[current].Parent
 	return func(yield func(FolderNode) bool) {
+		visited := map[int]bool{start: true}
+		current := t.Nodes[start].Parent
 		for {
-			if current == -1 || !t.Nodes[current].Accessible || !yield(t.Nodes[current]) {
+			if current == -1 || visited[current] || !t.Nodes[current].Accessible || !yield(t.Nodes[current]) {
 				return
 			}
+			visited[current] = true
 			current = t.Nodes[current].Parent
 		}
 	}
@@ -136,16 +139,23 @@ func (t *FolderTree) Ancestors(uid string) iter.Seq[FolderNode] {
 
 // Children returns an iterator that yields all descendant folders of the given UID
 // using breadth-first traversal.
+// Stored parent cycles are cut: each folder is yielded at most once.
 func (t *FolderTree) Children(uid string) iter.Seq[FolderNode] {
-	current, ok := t.Index[uid]
+	start, ok := t.Index[uid]
 	if !ok {
 		return func(yield func(FolderNode) bool) {}
 	}
 
-	queue := t.Nodes[current].Children
 	return func(yield func(FolderNode) bool) {
+		visited := map[int]bool{start: true}
+		queue := append([]int(nil), t.Nodes[start].Children...)
 		for len(queue) > 0 {
-			current, queue = queue[0], queue[1:]
+			current := queue[0]
+			queue = queue[1:]
+			if visited[current] {
+				continue
+			}
+			visited[current] = true
 			if !yield(t.Nodes[current]) {
 				return
 			}

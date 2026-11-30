@@ -932,17 +932,83 @@ func (k *kvStorageBackend) acquireWriteLease(ctx context.Context, event WriteEve
 		name = event.Key.Group + "/" + event.Key.Resource + "/" + event.Key.Name
 	}
 
-	var acquireOpts []lease.AcquireOption
-	if k.leaseTTL > 0 {
-		acquireOpts = append(acquireOpts, lease.WithTTL(k.leaseTTL))
-	}
-	l, err := k.leaseManager.Acquire(ctx, name, acquireOpts...)
+	leaseCtx, release, err := k.acquireLease(ctx, name)
 	if err != nil {
 		if errors.Is(err, lease.ErrLeaseAlreadyHeld) {
 			k.metrics.recordConflict(event)
 			return nil, nil, conflictError(event, "concurrent modification on the same resource, please retry")
 		}
 		return nil, nil, fmt.Errorf("acquiring write lease: %w", err)
+	}
+	return leaseCtx, release, nil
+}
+
+const (
+	// The ':' cannot appear in a group name, so this prefix never matches a
+	// per-resource write lease.
+	folderTreeLeasePrefix     = folderGroup + ":tree/"
+	folderTreeLeaseMaxWait    = 5 * time.Second
+	folderTreeLeaseMinBackoff = 5 * time.Millisecond
+	folderTreeLeaseMaxBackoff = 100 * time.Millisecond
+)
+
+// acquireFolderTreeLease serializes every write that changes a folder's parent
+// within a namespace, so the parent chain read by checkFolderParentChain cannot
+// change before the write commits. Unlike the per-resource lease it waits for a
+// concurrent holder instead of failing immediately.
+func (k *kvStorageBackend) acquireFolderTreeLease(ctx context.Context, event WriteEvent) (context.Context, func(), error) {
+	name := folderTreeLeasePrefix + event.Key.Namespace
+	deadline := time.Now().Add(folderTreeLeaseMaxWait)
+	wait := folderTreeLeaseMinBackoff
+	for {
+		leaseCtx, release, err := k.acquireLease(ctx, name)
+		if err == nil {
+			return leaseCtx, release, nil
+		}
+		if !errors.Is(err, lease.ErrLeaseAlreadyHeld) {
+			return nil, nil, fmt.Errorf("acquiring folder tree lease: %w", err)
+		}
+		if time.Now().Add(wait).After(deadline) {
+			k.metrics.recordConflict(event)
+			return nil, nil, conflictError(event, "concurrent folder tree modification, please retry")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, folderTreeLeaseMaxBackoff)
+	}
+}
+
+func (k *kvStorageBackend) checkFolderParentChain(ctx context.Context, event WriteEvent, parent string) error {
+	return CheckFolderParentChain(event.Key, parent, func(name string) (string, bool, error) {
+		key, err := k.dataStore.GetLatestResourceKey(ctx, GetRequestKey{
+			Group:     event.Key.Group,
+			Resource:  event.Key.Resource,
+			Namespace: event.Key.Namespace,
+			Name:      name,
+		})
+		if errors.Is(err, ErrNotFound) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		return key.Folder, true, nil
+	})
+}
+
+// acquireLease acquires the named lease. The returned context is cancelled if
+// the lease is lost, and the release closure must be deferred.
+func (k *kvStorageBackend) acquireLease(ctx context.Context, name string) (context.Context, func(), error) {
+	var acquireOpts []lease.AcquireOption
+	if k.leaseTTL > 0 {
+		acquireOpts = append(acquireOpts, lease.WithTTL(k.leaseTTL))
+	}
+	l, err := k.leaseManager.Acquire(ctx, name, acquireOpts...)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	leaseCtx, cancel := context.WithCancel(ctx)
@@ -960,7 +1026,7 @@ func (k *kvStorageBackend) acquireWriteLease(ctx context.Context, event WriteEve
 		cancel()
 		<-watcherDone
 		if rerr := k.leaseManager.Release(ctx, l); rerr != nil {
-			k.log.Warn("failed to release write lease",
+			k.log.Warn("failed to release lease",
 				"name", name, "error", rerr)
 		}
 	}
@@ -1035,6 +1101,19 @@ func (k *kvStorageBackend) WriteEvent(ctx context.Context, event WriteEvent) (rv
 		return 0, err
 	}
 	defer releaseLease()
+
+	if parent, ok := FolderParentChange(event); ok {
+		var releaseTreeLease func()
+		ctx, releaseTreeLease, err = k.acquireFolderTreeLease(ctx, event)
+		if err != nil {
+			return 0, err
+		}
+		defer releaseTreeLease()
+
+		if err := k.checkFolderParentChain(ctx, event, parent); err != nil {
+			return 0, err
+		}
+	}
 
 	rv = k.snowflake.Generate().Int64()
 	namespace := event.Key.Namespace

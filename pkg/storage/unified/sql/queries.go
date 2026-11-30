@@ -34,6 +34,7 @@ var (
 	sqlResourceInsert                      = mustTemplate("resource_insert.sql")
 	sqlResourceUpdate                      = mustTemplate("resource_update.sql")
 	sqlResourceRead                        = mustTemplate("resource_read.sql")
+	sqlResourceFolderGet                   = mustTemplate("resource_folder_get.sql")
 	sqlResourceStats                       = mustTemplate("resource_stats.sql")
 	sqlResourceStoredList                  = mustTemplate("resource_stored_list.sql")
 	sqlResourceList                        = mustTemplate("resource_list.sql")
@@ -263,6 +264,29 @@ func (r *sqlResourceReadRequest) Validate() error {
 
 func (r *sqlResourceReadRequest) Results() (*resource.BackendReadResponse, error) {
 	return r.Response, nil
+}
+
+type sqlResourceFolderGetResponse struct {
+	Folder string
+}
+
+// sqlResourceFolderGetRequest reads a resource's folder and locks the row until
+// the transaction ends.
+type sqlResourceFolderGetRequest struct {
+	sqltemplate.SQLTemplate
+	Key      *resourcepb.ResourceKey
+	Response *sqlResourceFolderGetResponse
+}
+
+func (r sqlResourceFolderGetRequest) Validate() error {
+	if r.Key == nil {
+		return fmt.Errorf("missing key")
+	}
+	return nil
+}
+
+func (r sqlResourceFolderGetRequest) Results() (*sqlResourceFolderGetResponse, error) {
+	return &sqlResourceFolderGetResponse{Folder: r.Response.Folder}, nil
 }
 
 // List

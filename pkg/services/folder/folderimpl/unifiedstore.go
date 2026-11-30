@@ -193,9 +193,15 @@ func (ss *FolderUnifiedStoreImpl) GetParents(ctx context.Context, q folder.GetPa
 	defer span.End()
 
 	hits := []*folder.Folder{}
+	visited := make(map[string]bool)
 
 	parentUID := q.UID
 	for parentUID != "" {
+		if visited[parentUID] {
+			return nil, folder.ErrCircularReference.Errorf("circular reference detected for folder %s", parentUID)
+		}
+		visited[parentUID] = true
+
 		folder, err := ss.Get(ctx, folder.GetFolderQuery{UID: &parentUID, OrgID: q.OrgID})
 		if err != nil {
 			if apierrors.IsForbidden(err) {
