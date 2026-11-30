@@ -386,6 +386,9 @@ func (s *Service) supportBundleCollector() supportbundles.Collector {
 			if err != nil {
 				return nil, err
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			return s.supportItemFromFolders(folders)
 		},
 	}
@@ -407,10 +410,15 @@ func (s *Service) supportItemFromFolders(folders []*folder.Folder) (*supportbund
 		parents[f.UID] = f.ParentUID
 		children[f.ParentUID] = append(children[f.ParentUID], f.UID)
 	}
-	// Find depths of each folder
+	// Stored parent links can form a cycle, so the walk stops at the deepest
+	// chain validation allows: the folder itself plus maxDepth ancestors.
+	maxDepth := s.maxNestedFolderDepth
+	if maxDepth <= 0 {
+		maxDepth = setting.DefaultMaxNestedFolderDepth
+	}
 	for _, f := range folders {
 		depth := 0
-		for uid := f.UID; uid != ""; uid = parents[uid] {
+		for uid := f.UID; uid != "" && depth <= maxDepth; uid = parents[uid] {
 			depth++
 		}
 		stats.Depths[depth] += 1

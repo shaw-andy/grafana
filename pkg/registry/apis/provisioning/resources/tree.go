@@ -114,12 +114,18 @@ func (t *folderTree) dirPath(folder, baseFolder string) (fid Folder, ok bool) {
 	fid.Path = safepath.SanitizeSegment(fid.Title, folder)
 	ok = baseFolder == ""
 
+	// Stored parent links can form a cycle; such a folder has no valid path.
+	seen := map[string]bool{folder: true}
 	parent := t.tree[folder]
 	for parent != "" {
 		if parent == baseFolder {
 			ok = true
 			break
 		}
+		if seen[parent] {
+			return Folder{}, false
+		}
+		seen[parent] = true
 		// Only prepend ancestors that are actually part of the tree. A parent that
 		// was skipped (e.g. a managed-folder boundary during a partial export) is
 		// absent from t.folders; using its UID as a segment here would wrongly root
@@ -200,8 +206,11 @@ func (t *folderTree) Walk(ctx context.Context, fn WalkFunc) error {
 	defer t.mu.RUnlock()
 	toWalk := make([]Folder, 0, len(t.folders))
 	for _, folder := range t.folders {
-		folder, _ := t.dirPath(folder.ID, "")
-		toWalk = append(toWalk, folder)
+		resolved, ok := t.dirPath(folder.ID, "")
+		if !ok {
+			return fmt.Errorf("resolve path for folder %q: cyclic parent reference", folder.ID)
+		}
+		toWalk = append(toWalk, resolved)
 	}
 
 	// sort by depth (shallowest first)
