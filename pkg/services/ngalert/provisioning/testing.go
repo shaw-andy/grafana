@@ -147,6 +147,11 @@ func (s *fakeRuleAccessControlService) AuthorizeRuleRead(ctx context.Context, us
 	return nil
 }
 
+func (s *fakeRuleAccessControlService) AuthorizeRuleStatusWrite(ctx context.Context, user identity.Requester, rule models.Namespaced) error {
+	s.RecordCall("AuthorizeRuleStatusWrite", ctx, user, rule)
+	return nil
+}
+
 func (s *fakeRuleAccessControlService) AuthorizeRuleGroupWrite(ctx context.Context, user identity.Requester, change *store.GroupDelta) error {
 	s.RecordCall("AuthorizeRuleGroupWrite", ctx, user, change)
 	if s.AuthorizeRuleChangesFunc != nil {

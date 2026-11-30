@@ -236,28 +236,40 @@ func (s *legacyStorage) List(ctx context.Context, opts *internalversion.ListOpti
 }
 
 func (s *legacyStorage) Get(ctx context.Context, name string, _ *metav1.GetOptions) (runtime.Object, error) {
-	info, err := request.NamespaceInfoFrom(ctx, true)
-	if err != nil {
-		return nil, err
-	}
 	user, err := identity.GetRequester(ctx)
 	if err != nil {
 		return nil, err
+	}
+	_, obj, err := s.getRule(ctx, user, name)
+	if err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+// getRule reads the rule once and returns both the stored model and its API representation.
+func (s *legacyStorage) getRule(ctx context.Context, user identity.Requester, name string) (*ngmodels.AlertRule, *model.AlertRule, error) {
+	info, err := request.NamespaceInfoFrom(ctx, true)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	rule, managerProps, err := s.service.GetAlertRule(ctx, user, name)
 	if err != nil {
 		if errors.Is(err, ngmodels.ErrAlertRuleNotFound) {
-			return nil, k8serrors.NewNotFound(ResourceInfo.GroupResource(), name)
+			return nil, nil, k8serrors.NewNotFound(ResourceInfo.GroupResource(), name)
 		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	obj, err := convertToK8sResource(info.OrgID, &rule, managerProps, s.namespacer)
-	if err != nil && errors.Is(err, errInvalidRule) {
-		return nil, k8serrors.NewNotFound(ResourceInfo.GroupResource(), name)
+	if err != nil {
+		if errors.Is(err, errInvalidRule) {
+			return nil, nil, k8serrors.NewNotFound(ResourceInfo.GroupResource(), name)
+		}
+		return nil, nil, err
 	}
-	return obj, err
+	return &rule, obj, nil
 }
 
 func (s *legacyStorage) Create(ctx context.Context, obj runtime.Object, createValidation rest.ValidateObjectFunc, _ *metav1.CreateOptions) (runtime.Object, error) {
