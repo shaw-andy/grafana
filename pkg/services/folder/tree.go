@@ -123,12 +123,16 @@ func (t *FolderTree) Ancestors(uid string) iter.Seq[FolderNode] {
 		return func(yield func(FolderNode) bool) {}
 	}
 
+	start := current
 	current = t.Nodes[current].Parent
 	return func(yield func(FolderNode) bool) {
+		// Stored parent links can form a cycle.
+		visited := map[int]bool{start: true}
 		for {
-			if current == -1 || !t.Nodes[current].Accessible || !yield(t.Nodes[current]) {
+			if current == -1 || visited[current] || !t.Nodes[current].Accessible || !yield(t.Nodes[current]) {
 				return
 			}
+			visited[current] = true
 			current = t.Nodes[current].Parent
 		}
 	}
@@ -142,10 +146,17 @@ func (t *FolderTree) Children(uid string) iter.Seq[FolderNode] {
 		return func(yield func(FolderNode) bool) {}
 	}
 
+	start := current
 	queue := t.Nodes[current].Children
 	return func(yield func(FolderNode) bool) {
+		// Stored parent links can form a cycle.
+		visited := map[int]bool{start: true}
 		for len(queue) > 0 {
 			current, queue = queue[0], queue[1:]
+			if visited[current] {
+				continue
+			}
+			visited[current] = true
 			if !yield(t.Nodes[current]) {
 				return
 			}
