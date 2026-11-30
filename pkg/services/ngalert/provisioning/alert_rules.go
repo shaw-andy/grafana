@@ -372,6 +372,26 @@ func (service *AlertRuleService) getAlertRuleAuthorized(ctx context.Context, use
 	return *rule, nil
 }
 
+// GetAlertRuleForStatusWrite returns the rule if the user may read it and update rules in the folder
+// the rule was read from. Callers must bind the status write to the returned rule's NamespaceUID so that a
+// rule moved to another folder after this check is not written.
+func (service *AlertRuleService) GetAlertRuleForStatusWrite(ctx context.Context, user identity.Requester, ruleUID string) (models.AlertRule, error) {
+	rule, err := service.getAlertRuleAuthorized(ctx, user, ruleUID)
+	if err != nil {
+		return models.AlertRule{}, err
+	}
+	// A status write changes no spec field, so it is authorized as an in-place update of the stored
+	// rule: "alert.rules:write" on the rule's folder, unless the user can write all rules.
+	delta := &store.GroupDelta{
+		GroupKey: rule.GetGroupKey(),
+		Update:   []store.RuleDelta{{Existing: &rule, New: &rule}},
+	}
+	if err := service.authz.AuthorizeRuleGroupWrite(ctx, user, delta); err != nil {
+		return models.AlertRule{}, err
+	}
+	return rule, nil
+}
+
 func (service *AlertRuleService) GetAlertRule(ctx context.Context, user identity.Requester, ruleUID string) (models.AlertRule, utils.ManagerProperties, error) {
 	rule, err := service.getAlertRuleAuthorized(ctx, user, ruleUID)
 	if err != nil {

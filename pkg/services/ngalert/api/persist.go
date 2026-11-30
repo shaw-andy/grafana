@@ -39,5 +39,6 @@ type RuleStore interface {
 	UpdateFolderFullpathsForFolders(ctx context.Context, orgID int64, folderUIDs []string) error
 	GetAlertRuleVersions(ctx context.Context, orgID int64, guid string) ([]*ngmodels.AlertRuleVersion, error)
 	SaveAlertRuleStatus(ctx context.Context, orgID int64, ruleUID string, data []byte) error
+	SaveAlertRuleStatusInFolder(ctx context.Context, orgID int64, ruleUID string, folderUID string, data []byte) error
 	accesscontrol.RuleUIDToNamespaceStore
 }

@@ -3,6 +3,7 @@ package alertrule
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -15,7 +16,9 @@ import (
 	appsdkapiserver "github.com/grafana/grafana-app-sdk/k8s/apiserver"
 	"github.com/grafana/grafana-app-sdk/logging"
 	model "github.com/grafana/grafana/apps/alerting/rules/pkg/apis/alerting/v0alpha1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
+	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/provisioning"
 )
 
@@ -23,6 +26,14 @@ import (
 // Satisfied by *store.DBstore (SaveAlertRuleStatus).
 type ruleStatusWriter interface {
 	SaveAlertRuleStatus(ctx context.Context, orgID int64, ruleUID string, data []byte) error
+}
+
+// folderScopedStatusWriter writes status only if the rule is still stored in folderUID,
+// returning ngmodels.ErrAlertRuleNotFound otherwise. Satisfied by *store.DBstore.
+// When the writer supports it, the folder the write was authorized for is part of the
+// write itself, so a rule moved to another folder after authorization is not written.
+type folderScopedStatusWriter interface {
+	SaveAlertRuleStatusInFolder(ctx context.Context, orgID int64, ruleUID string, folderUID string, data []byte) error
 }
 
 // statusDualWriter serves the AlertRule /status subresource. The legacy SQL row
@@ -77,6 +88,10 @@ func (s *statusDualWriter) Update(ctx context.Context, name string, objInfo rest
 	if err != nil {
 		return nil, false, err
 	}
+	user, err := identity.GetRequester(ctx)
+	if err != nil {
+		return nil, false, err
+	}
 
 	old, err := s.legacy.Get(ctx, name, &metav1.GetOptions{})
 	if err != nil {
@@ -101,7 +116,7 @@ func (s *statusDualWriter) Update(ctx context.Context, name string, objInfo rest
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to marshal status: %w", err)
 	}
-	if err := s.statusWriter.SaveAlertRuleStatus(ctx, info.OrgID, name, data); err != nil {
+	if err := s.saveStatus(ctx, user, info.OrgID, name, data); err != nil {
 		return nil, false, err
 	}
 
@@ -115,6 +130,32 @@ func (s *statusDualWriter) Update(ctx context.Context, name string, objInfo rest
 		return nil, false, err
 	}
 	return updated, false, nil
+}
+
+// saveStatus requires alert.rules:write on the folder of the rule as read here, and writes
+// the status of that rule only. The request authorizer checks alert.rules:write without a
+// folder scope, so this is the check that ties the write to the rule's folder.
+func (s *statusDualWriter) saveStatus(ctx context.Context, user identity.Requester, orgID int64, name string, data []byte) error {
+	rule, err := s.legacy.service.GetAlertRuleForStatusWrite(ctx, user, name)
+	if err != nil {
+		if errors.Is(err, ngmodels.ErrAlertRuleNotFound) {
+			return apierrors.NewNotFound(ResourceInfo.GroupResource(), name)
+		}
+		return err
+	}
+	if rule.Type() != ngmodels.RuleTypeAlerting {
+		return apierrors.NewNotFound(ResourceInfo.GroupResource(), name)
+	}
+
+	if w, ok := s.statusWriter.(folderScopedStatusWriter); ok {
+		err = w.SaveAlertRuleStatusInFolder(ctx, orgID, rule.UID, rule.NamespaceUID, data)
+	} else {
+		err = s.statusWriter.SaveAlertRuleStatus(ctx, orgID, rule.UID, data)
+	}
+	if errors.Is(err, ngmodels.ErrAlertRuleNotFound) {
+		return apierrors.NewConflict(ResourceInfo.GroupResource(), name, errors.New("the rule was moved or deleted while its status was being updated"))
+	}
+	return err
 }
 
 // mirrorToUnified copies the persisted status onto the unified object, best-effort.
