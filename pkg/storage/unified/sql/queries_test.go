@@ -85,6 +85,21 @@ func TestUnifiedStorageQueries(t *testing.T) {
 					},
 				},
 			},
+			sqlResourceFolderGet: {
+				{
+					Name: "lock_folder_row",
+					Data: &sqlResourceFolderGetRequest{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
+						Key: &resourcepb.ResourceKey{
+							Namespace: "nn",
+							Group:     "gg",
+							Resource:  "rr",
+							Name:      "name",
+						},
+						Response: &sqlResourceFolderGetResponse{},
+					},
+				},
+			},
 			sqlResourceRead: {
 				{
 					Name: "without_resource_version",
