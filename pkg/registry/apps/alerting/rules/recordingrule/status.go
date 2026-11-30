@@ -3,6 +3,7 @@ package recordingrule
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -15,14 +16,17 @@ import (
 	appsdkapiserver "github.com/grafana/grafana-app-sdk/k8s/apiserver"
 	"github.com/grafana/grafana-app-sdk/logging"
 	model "github.com/grafana/grafana/apps/alerting/rules/pkg/apis/alerting/v0alpha1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
+	ngac "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol"
+	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/provisioning"
 )
 
 // ruleStatusWriter persists the serialized status subresource for a single rule.
 // Satisfied by *store.DBstore (SaveAlertRuleStatus).
 type ruleStatusWriter interface {
-	SaveAlertRuleStatus(ctx context.Context, orgID int64, ruleUID string, data []byte) error
+	SaveAlertRuleStatus(ctx context.Context, orgID int64, ruleUID string, namespaceUID string, data []byte) error
 }
 
 // statusDualWriter serves the RecordingRule /status subresource. The legacy SQL row
@@ -78,8 +82,21 @@ func (s *statusDualWriter) Update(ctx context.Context, name string, objInfo rest
 		return nil, false, err
 	}
 
-	old, err := s.legacy.Get(ctx, name, &metav1.GetOptions{})
+	user, err := identity.GetRequester(ctx)
 	if err != nil {
+		return nil, false, err
+	}
+
+	// The API authorizer cannot scope alert.rules:write to the rule's folder, so the write is
+	// authorized here against the folder of the rule as read, and the save is bound to that folder.
+	rule, old, err := s.legacy.getRule(ctx, user, name)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := s.legacy.service.AuthorizeRuleStatusWrite(ctx, user, rule); err != nil {
+		if errors.Is(err, ngac.ErrAuthorizationBase) {
+			return nil, false, apierrors.NewForbidden(ResourceInfo.GroupResource(), name, err)
+		}
 		return nil, false, err
 	}
 
@@ -101,7 +118,10 @@ func (s *statusDualWriter) Update(ctx context.Context, name string, objInfo rest
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to marshal status: %w", err)
 	}
-	if err := s.statusWriter.SaveAlertRuleStatus(ctx, info.OrgID, name, data); err != nil {
+	if err := s.statusWriter.SaveAlertRuleStatus(ctx, info.OrgID, name, rule.NamespaceUID, data); err != nil {
+		if errors.Is(err, ngmodels.ErrAlertRuleConflictBase) {
+			return nil, false, apierrors.NewConflict(ResourceInfo.GroupResource(), name, err)
+		}
 		return nil, false, err
 	}
 

@@ -2,6 +2,7 @@ package fakes
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"math/rand"
 	"slices"
@@ -781,10 +782,10 @@ func applyPluginOriginFilter(rules []*models.AlertRule, filter models.PluginOrig
 	return filteredList
 }
 
-func (f *RuleStore) SaveAlertRuleStatus(ctx context.Context, orgID int64, ruleUID string, data []byte) error {
+func (f *RuleStore) SaveAlertRuleStatus(ctx context.Context, orgID int64, ruleUID string, namespaceUID string, data []byte) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
-	q := GenericRecordedQuery{Name: "SaveAlertRuleStatus", Params: []any{orgID, ruleUID, data}}
+	q := GenericRecordedQuery{Name: "SaveAlertRuleStatus", Params: []any{orgID, ruleUID, namespaceUID, data}}
 	defer func() {
 		f.RecordedOps = append(f.RecordedOps, q)
 	}()
@@ -795,10 +796,11 @@ func (f *RuleStore) SaveAlertRuleStatus(ctx context.Context, orgID int64, ruleUI
 
 	orgRules := f.Rules[orgID]
 	for _, rule := range orgRules {
-		if rule.UID == ruleUID {
+		if rule.UID == ruleUID && rule.NamespaceUID == namespaceUID {
 			rule.K8sStatus = data
+			return nil
 		}
 	}
 
-	return nil
+	return models.ErrAlertRuleConflict(ruleUID, orgID, fmt.Errorf("rule does not exist in folder %s", namespaceUID))
 }

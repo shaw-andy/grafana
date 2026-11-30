@@ -2,9 +2,12 @@ package provisioning
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
+	"github.com/grafana/grafana/pkg/services/folder"
+	ngac "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/store"
 )
@@ -70,6 +73,33 @@ func (p *provisioningRuleAccessControl) AuthorizeRuleGroupWrite(ctx context.Cont
 	}
 	if !can {
 		return p.AuthorizeRuleChanges(ctx, user, change)
+	}
+	return nil
+}
+
+// AuthorizeRuleStatusWrite authorizes writing the status subresource of a rule.
+// It first checks if the user has permission to write all rules. If yes, it bypasses the authorization.
+// If not, the user must be able to read and update alert rules in the folder of the provided rule.
+func (p *provisioningRuleAccessControl) AuthorizeRuleStatusWrite(ctx context.Context, user identity.Requester, rule models.Namespaced) error {
+	can, err := p.CanWriteAllRules(ctx, user)
+	if err != nil {
+		return err
+	}
+	if can {
+		return nil
+	}
+	scope := folder.ScopeFoldersProvider.GetResourceScopeUID(rule.GetNamespaceUID())
+	eval := ac.EvalAll(
+		ac.EvalPermission(ac.ActionAlertingRuleRead, scope),
+		ac.EvalPermission(folder.ActionFoldersRead, scope),
+		ac.EvalPermission(ac.ActionAlertingRuleUpdate, scope),
+	)
+	ok, err := p.HasAccess(ctx, user, eval)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ngac.NewAuthorizationErrorWithPermissions(fmt.Sprintf("update status of alert rules in folder '%s'", rule.GetNamespaceUID()), eval)
 	}
 	return nil
 }

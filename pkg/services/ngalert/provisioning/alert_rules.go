@@ -26,6 +26,7 @@ type ruleAccessControlService interface {
 	AuthorizeRuleGroupRead(ctx context.Context, user identity.Requester, rules models.RulesGroup) error
 	AuthorizeRuleGroupWrite(ctx context.Context, user identity.Requester, change *store.GroupDelta) error
 	AuthorizeRuleRead(ctx context.Context, user identity.Requester, rule *models.AlertRule) error
+	AuthorizeRuleStatusWrite(ctx context.Context, user identity.Requester, rule models.Namespaced) error
 	// CanReadAllRules returns true if the user has full access to read rules via provisioning API and bypass regular checks
 	CanReadAllRules(ctx context.Context, user identity.Requester) (bool, error)
 	// CanWriteAllRules returns true if the user has full access to write rules via provisioning API and bypass regular checks
@@ -382,6 +383,13 @@ func (service *AlertRuleService) GetAlertRule(ctx context.Context, user identity
 		return models.AlertRule{}, utils.ManagerProperties{}, err
 	}
 	return rule, managerProps, nil
+}
+
+// AuthorizeRuleStatusWrite checks that the user may write the status subresource of the given rule.
+// The decision is made against the folder of the provided rule, so callers must pass the same rule
+// they are about to write and persist the status only while the rule is still in that folder.
+func (service *AlertRuleService) AuthorizeRuleStatusWrite(ctx context.Context, user identity.Requester, rule *models.AlertRule) error {
+	return service.authz.AuthorizeRuleStatusWrite(ctx, user, rule)
 }
 
 type AlertRuleWithFolderFullpath struct {

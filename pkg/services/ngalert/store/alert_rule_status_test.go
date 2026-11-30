@@ -42,18 +42,18 @@ func TestIntegrationSaveAlertRuleStatus(t *testing.T) {
 
 	t.Run("round-trips the status blob", func(t *testing.T) {
 		status := []byte(`{"health":"OK","state":"Normal"}`)
-		require.NoError(t, store.SaveAlertRuleStatus(ctx, rule.OrgID, rule.UID, status))
+		require.NoError(t, store.SaveAlertRuleStatus(ctx, rule.OrgID, rule.UID, rule.NamespaceUID, status))
 		require.Equal(t, status, getRule().K8sStatus)
 
 		// Overwrite replaces the previous value.
 		status2 := []byte(`{"health":"Error"}`)
-		require.NoError(t, store.SaveAlertRuleStatus(ctx, rule.OrgID, rule.UID, status2))
+		require.NoError(t, store.SaveAlertRuleStatus(ctx, rule.OrgID, rule.UID, rule.NamespaceUID, status2))
 		require.Equal(t, status2, getRule().K8sStatus)
 	})
 
 	t.Run("does not bump version or updated", func(t *testing.T) {
 		before := getRule()
-		require.NoError(t, store.SaveAlertRuleStatus(ctx, before.OrgID, before.UID, []byte(`{"health":"NoData"}`)))
+		require.NoError(t, store.SaveAlertRuleStatus(ctx, before.OrgID, before.UID, before.NamespaceUID, []byte(`{"health":"NoData"}`)))
 		after := getRule()
 		require.Equal(t, before.Version, after.Version, "status write must not bump version")
 		require.True(t, before.Updated.Equal(after.Updated), "status write must not bump updated")
@@ -61,7 +61,7 @@ func TestIntegrationSaveAlertRuleStatus(t *testing.T) {
 
 	t.Run("spec update preserves status", func(t *testing.T) {
 		status := []byte(`{"health":"OK","state":"Firing"}`)
-		require.NoError(t, store.SaveAlertRuleStatus(ctx, rule.OrgID, rule.UID, status))
+		require.NoError(t, store.SaveAlertRuleStatus(ctx, rule.OrgID, rule.UID, rule.NamespaceUID, status))
 
 		existing := getRule()
 		newRule := models.CopyRule(existing)
