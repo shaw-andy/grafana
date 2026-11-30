@@ -410,7 +410,9 @@ func (s *Service) supportItemFromFolders(folders []*folder.Folder) (*supportbund
 	// Find depths of each folder
 	for _, f := range folders {
 		depth := 0
-		for uid := f.UID; uid != ""; uid = parents[uid] {
+		visited := map[string]bool{}
+		for uid := f.UID; uid != "" && !visited[uid]; uid = parents[uid] {
+			visited[uid] = true
 			depth++
 		}
 		stats.Depths[depth] += 1

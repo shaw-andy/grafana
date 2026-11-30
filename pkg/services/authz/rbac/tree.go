@@ -69,36 +69,45 @@ func (t *folderTree) Insert(uid string, parentUID *string) int {
 	return i
 }
 
-// Ancestors returns an iterator that yields ancestors for uid
+// Ancestors returns an iterator that yields ancestors for uid.
+// Stored parent cycles are cut: each folder is yielded at most once.
 func (t *folderTree) Ancestors(uid string) iter.Seq[folderNode] {
-	current, ok := t.Index[uid]
+	start, ok := t.Index[uid]
 	if !ok {
 		return func(yield func(folderNode) bool) {}
 	}
 
-	current = t.Nodes[current].Parent
 	return func(yield func(folderNode) bool) {
+		visited := map[int]bool{start: true}
+		current := t.Nodes[start].Parent
 		for {
-			if current == -1 || !yield(t.Nodes[current]) {
+			if current == -1 || visited[current] || !yield(t.Nodes[current]) {
 				return
 			}
-
+			visited[current] = true
 			current = t.Nodes[current].Parent
 		}
 	}
 }
 
-// Children returns an iterator that yields all children for uid
+// Children returns an iterator that yields all children for uid.
+// Stored parent cycles are cut: each folder is yielded at most once.
 func (t *folderTree) Children(uid string) iter.Seq[folderNode] {
-	current, ok := t.Index[uid]
+	start, ok := t.Index[uid]
 	if !ok {
 		return func(yield func(folderNode) bool) {}
 	}
 
-	queue := t.Nodes[current].Children
 	return func(yield func(folderNode) bool) {
+		visited := map[int]bool{start: true}
+		queue := append([]int(nil), t.Nodes[start].Children...)
 		for len(queue) > 0 {
-			current, queue = queue[0], queue[1:]
+			current := queue[0]
+			queue = queue[1:]
+			if visited[current] {
+				continue
+			}
+			visited[current] = true
 			if !yield(t.Nodes[current]) {
 				return
 			}
