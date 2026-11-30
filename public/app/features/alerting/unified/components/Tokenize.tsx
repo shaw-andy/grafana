@@ -9,6 +9,46 @@ import { builtinFunctions as FUNCTIONS, keywords as KEYWORDS } from './receivers
 
 const VARIABLES = ['$', '.', '"'];
 
+// Annotations have no length limit, and every token mounts a popover, so tokens beyond this are rendered as plain text.
+const MAX_TOKENS = 500;
+
+interface Segment {
+  before: string;
+  token?: string;
+}
+
+/**
+ * Splits a line into the text before each token and the token itself.
+ * Scans forward with indexOf so the work stays linear in the line length,
+ * even when an opening delimiter is never closed.
+ *
+ *  before    open  token   close
+ *  ───────── ── ─────────── ──
+ *  Some text {{ $labels.foo }}
+ */
+function splitLine(line: string, open: string, close: string, maxTokens: number): Segment[] {
+  const segments: Segment[] = [];
+  let cursor = 0;
+
+  while (cursor < line.length) {
+    const openIndex = segments.length < maxTokens && open && close ? line.indexOf(open, cursor) : -1;
+    const closeIndex = openIndex === -1 ? -1 : line.indexOf(close, openIndex + open.length);
+
+    if (closeIndex === -1) {
+      segments.push({ before: line.slice(cursor) });
+      break;
+    }
+
+    segments.push({
+      before: line.slice(cursor, openIndex),
+      token: line.slice(openIndex + open.length, closeIndex),
+    });
+    cursor = closeIndex + close.length;
+  }
+
+  return segments;
+}
+
 interface TokenizerProps {
   input: string;
   delimiter?: [string, string];
@@ -18,25 +58,21 @@ function Tokenize({ input, delimiter = ['{{', '}}'] }: TokenizerProps) {
   const styles = useStyles2(getStyles);
 
   const [open, close] = delimiter;
-
-  /**
-   * This RegExp uses 2 named capture groups, text that comes before the token and the token itself
-   *
-   *  <before> open  <token>  close
-   *  ───────── ── ─────────── ──
-   *  Some text {{ $labels.foo }}
-   */
-  const regex = new RegExp(`(?<before>.*?)(${open}(?<token>.*?)${close}|$)`, 'gm');
   const lines = input.split('\n');
 
   const output: React.ReactElement[] = [];
+  let remainingTokens = MAX_TOKENS;
 
   lines.forEach((line, lineIndex) => {
-    const matches = Array.from(line.matchAll(regex));
+    const segments = splitLine(line, open, close, remainingTokens);
 
-    matches.forEach((match, matchIndex) => {
-      const before = match.groups?.before;
-      const token = match.groups?.token?.trim();
+    segments.forEach((segment, matchIndex) => {
+      const before = segment.before;
+      const token = segment.token?.trim();
+
+      if (segment.token !== undefined) {
+        remainingTokens--;
+      }
 
       if (before) {
         output.push(<span key={`${lineIndex}-${matchIndex}-before`}>{before}</span>);
