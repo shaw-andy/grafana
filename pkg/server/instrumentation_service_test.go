@@ -18,6 +18,7 @@ import (
 func TestRunInstrumentationService(t *testing.T) {
 	cfg := setting.NewCfg()
 	cfg.HTTPPort = "3001"
+	cfg.MetricsEndpointEnabled = true
 	ms := ModuleServer{
 		log:          log.New("test-logger"),
 		cfg:          cfg,

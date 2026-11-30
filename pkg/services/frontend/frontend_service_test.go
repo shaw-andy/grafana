@@ -23,6 +23,12 @@ import (
 	"github.com/grafana/grafana/pkg/web"
 )
 
+// Obvious placeholders for the [metrics] basic auth settings. These are not credentials.
+const (
+	testMetricsUser = "placeholder-user"
+	testMetricsPass = "placeholder-pass"
+)
+
 // Helper function to create a test service with minimal configuration
 func createTestService(t *testing.T, cfg *setting.Cfg) *frontendService {
 	t.Helper()
@@ -73,9 +79,12 @@ func TestFrontendService_ServerCreation(t *testing.T) {
 func TestFrontendService_Routes(t *testing.T) {
 	publicDir := setupTestWebAssets(t)
 	cfg := &setting.Cfg{
-		Raw:            ini.Empty(),
-		HTTPPort:       "3000",
-		StaticRootPath: publicDir,
+		Raw:                              ini.Empty(),
+		HTTPPort:                         "3000",
+		StaticRootPath:                   publicDir,
+		MetricsEndpointEnabled:           true,
+		MetricsEndpointBasicAuthUsername: testMetricsUser,
+		MetricsEndpointBasicAuthPassword: testMetricsPass,
 	}
 	service := createTestService(t, cfg)
 
@@ -128,6 +137,7 @@ func TestFrontendService_Routes(t *testing.T) {
 		testCounter.Inc()
 
 		req := httptest.NewRequest("GET", "/metrics", nil)
+		req.SetBasicAuth(testMetricsUser, testMetricsPass)
 		recorder := httptest.NewRecorder()
 
 		mux.ServeHTTP(recorder, req)
@@ -149,9 +159,12 @@ func TestFrontendService_Routes(t *testing.T) {
 func TestFrontendService_Middleware(t *testing.T) {
 	publicDir := setupTestWebAssets(t)
 	cfg := &setting.Cfg{
-		Raw:            ini.Empty(),
-		HTTPPort:       "3000",
-		StaticRootPath: publicDir,
+		Raw:                              ini.Empty(),
+		HTTPPort:                         "3000",
+		StaticRootPath:                   publicDir,
+		MetricsEndpointEnabled:           true,
+		MetricsEndpointBasicAuthUsername: testMetricsUser,
+		MetricsEndpointBasicAuthPassword: testMetricsPass,
 	}
 
 	t.Run("should register route prom metrics", func(t *testing.T) {
@@ -168,6 +181,7 @@ func TestFrontendService_Middleware(t *testing.T) {
 		mux.ServeHTTP(recorder, req)
 
 		req = httptest.NewRequest("GET", "/metrics", nil)
+		req.SetBasicAuth(testMetricsUser, testMetricsPass)
 		mux.ServeHTTP(recorder, req)
 
 		metricsBody := recorder.Body.String()

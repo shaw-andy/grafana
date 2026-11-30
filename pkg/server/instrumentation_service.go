@@ -11,10 +11,10 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/grafana/pkg/infra/log"
+	"github.com/grafana/grafana/pkg/infra/metrics"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/util"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 type instrumentationService struct {
@@ -111,7 +111,7 @@ func (s *instrumentationService) stop(failureReason error) error {
 
 func (s *instrumentationService) newInstrumentationServer() (*http.Server, *mux.Router) {
 	router := mux.NewRouter()
-	router.Handle("/metrics", promhttp.HandlerFor(s.promGatherer, promhttp.HandlerOpts{EnableOpenMetrics: true}))
+	router.Handle("/metrics", metrics.NewEndpointHandler(s.cfg, s.promGatherer, false))
 
 	RegisterHealthEndpoints(router, s.healthNotifier)
 
