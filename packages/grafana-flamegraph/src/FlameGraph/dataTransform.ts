@@ -216,13 +216,35 @@ export function getMessageCheckFieldsResult(wrongFields: CheckFieldsResult) {
       .join(', ')}`;
   }
 
+  if (wrongFields.invalidLevel) {
+    return `Data has invalid level ${wrongFields.invalidLevel.value} at row ${wrongFields.invalidLevel.row}`;
+  }
+
   return '';
 }
 
 type CheckFieldsResult = {
   wrongTypeFields: Array<{ name: string; expectedTypes: FieldType[]; type: FieldType }>;
   missingFields: string[];
+  invalidLevel?: { row: number; value: unknown };
 };
+
+/**
+ * Levels are used as array indexes and determine the canvas height, so they have to describe a valid nested set:
+ * integers starting at 0 where each row is at most one level deeper than the previous one. This bounds the depth by
+ * the number of rows.
+ */
+function findInvalidLevel(levelField: Field): CheckFieldsResult['invalidLevel'] {
+  let prevLevel = -1;
+  for (let row = 0; row < levelField.values.length; row++) {
+    const level = levelField.values[row];
+    if (!Number.isInteger(level) || level < 0 || level > prevLevel + 1) {
+      return { row, value: level };
+    }
+    prevLevel = level;
+  }
+  return undefined;
+}
 
 export function checkFields(data: DataFrame): CheckFieldsResult | undefined {
   const fields: Array<[string, FieldType[]]> = [
@@ -252,6 +274,11 @@ export function checkFields(data: DataFrame): CheckFieldsResult | undefined {
       wrongTypeFields,
       missingFields,
     };
+  }
+
+  const invalidLevel = findInvalidLevel(data.fields.find((f) => f.name === 'level')!);
+  if (invalidLevel) {
+    return { wrongTypeFields, missingFields, invalidLevel };
   }
   return undefined;
 }
