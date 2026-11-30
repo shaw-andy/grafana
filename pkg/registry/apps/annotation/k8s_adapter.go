@@ -42,6 +42,11 @@ const maxSafeJSInt = (1 << 52) - 1
 // TODO: determine appropriate future bound and maybe make configurable.
 const maxFutureWindow = 7 * 24 * time.Hour
 
+// maxPastWindowWithoutRetention bounds how far before now an annotation's time may be
+// when retention is disabled. The Postgres store creates one partition per ISO week
+// of time, so an unbounded past would let callers create arbitrarily many partitions.
+const maxPastWindowWithoutRetention = maxFutureWindow
+
 // toAPIError maps store-layer sentinels to the right k8s apierror so HTTP
 // status + telemetry classification agree. Already-typed apierrors and unknown
 // errors pass through unchanged (the apiserver will wrap the latter as 500).
@@ -574,6 +579,9 @@ func (s *k8sRESTAdapter) validateTimes(anno *annotationV0.Annotation) error {
 			return apierrors.NewBadRequest(
 				fmt.Sprintf("%v: time cannot be older than retention TTL (%v)", ErrInvalidInput, s.retentionTTL))
 		}
+	} else if anno.Spec.Time < now.Add(-maxPastWindowWithoutRetention).UnixMilli() {
+		return apierrors.NewBadRequest(
+			fmt.Sprintf("%v: time cannot be more than 1 week in the past when retention is disabled", ErrInvalidInput))
 	}
 
 	// If timeEnd is set, validate it's after time and within future bounds
