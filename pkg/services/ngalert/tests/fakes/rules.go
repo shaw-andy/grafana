@@ -802,3 +802,25 @@ func (f *RuleStore) SaveAlertRuleStatus(ctx context.Context, orgID int64, ruleUI
 
 	return nil
 }
+
+func (f *RuleStore) SaveAlertRuleStatusInFolder(ctx context.Context, orgID int64, ruleUID string, folderUID string, data []byte) error {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	q := GenericRecordedQuery{Name: "SaveAlertRuleStatusInFolder", Params: []any{orgID, ruleUID, folderUID, data}}
+	defer func() {
+		f.RecordedOps = append(f.RecordedOps, q)
+	}()
+
+	if err := f.Hook(q); err != nil {
+		return err
+	}
+
+	for _, rule := range f.Rules[orgID] {
+		if rule.UID == ruleUID && rule.NamespaceUID == folderUID {
+			rule.K8sStatus = data
+			return nil
+		}
+	}
+
+	return models.ErrAlertRuleNotFound
+}
