@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"time"
@@ -537,6 +539,29 @@ func (s *Service) getPlugins(ctx context.Context, signedInUser *user.SignedInUse
 	return results, nil
 }
 
+// defaultMaxItemsPerPartition is used when GMS does not send a usable partition size.
+const defaultMaxItemsPerPartition = 10
+
+// partitionSize converts the partition size sent by GMS into a value that is safe to pass to slices.Chunk,
+// which panics for sizes below 1. Large values are capped so the int conversion cannot wrap on 32-bit platforms.
+func partitionSize(maxItemsPerPartition uint32) int {
+	if maxItemsPerPartition < 1 {
+		return defaultMaxItemsPerPartition
+	}
+	if maxItemsPerPartition > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int(maxItemsPerPartition)
+}
+
+// recoverAsError turns a panic in a snapshot background task into an error, so that it marks the snapshot
+// as failed instead of exiting the process.
+func recoverAsError(err *error) {
+	if r := recover(); r != nil {
+		*err = fmt.Errorf("recovered from panic: %v\n%s", r, debug.Stack())
+	}
+}
+
 // asynchronous process for writing the snapshot to the filesystem and updating the snapshot status
 func (s *Service) buildSnapshot(
 	ctx context.Context,
@@ -546,7 +571,11 @@ func (s *Service) buildSnapshot(
 	snapshotMeta cloudmigration.CloudMigrationSnapshot,
 	resourceTypes cloudmigration.ResourceTypes,
 	encryptionAlgo string,
-) error {
+) (err error) {
+	defer recoverAsError(&err)
+
+	itemsPerPartition := partitionSize(maxItemsPerPartition)
+
 	ctx, span := s.tracer.Start(ctx, "CloudMigrationService.buildSnapshot")
 	defer span.End()
 
@@ -618,13 +647,13 @@ func (s *Service) buildSnapshot(
 
 	switch s.cfg.CloudMigration.ResourceStorageType {
 	case cloudmigration.ResourceStorageTypeDb:
-		if err := s.buildSnapshotWithDBStorage(ctx, snapshotMeta.UID, snapshotWriter, resourcesGroupedByType, maxItemsPerPartition); err != nil {
+		if err := s.buildSnapshotWithDBStorage(ctx, snapshotMeta.UID, snapshotWriter, resourcesGroupedByType, itemsPerPartition); err != nil {
 			return fmt.Errorf("building snapshot with database storage: %w", err)
 		}
 		s.log.Debug(fmt.Sprintf("buildSnapshot: wrote data partitions with database storage in %d ms", time.Since(start).Milliseconds()))
 
 	case cloudmigration.ResourceStorageTypeFs:
-		if err := s.buildSnapshotWithFSStorage(keys.Public, metadata, snapshotWriter, resourcesGroupedByType, maxItemsPerPartition); err != nil {
+		if err := s.buildSnapshotWithFSStorage(keys.Public, metadata, snapshotWriter, resourcesGroupedByType, itemsPerPartition); err != nil {
 			return fmt.Errorf("building snapshot with file system storage: %w", err)
 		}
 		s.log.Debug(fmt.Sprintf("buildSnapshot: wrote data partitions with file system storage in %d ms", time.Since(start).Milliseconds()))
@@ -647,10 +676,10 @@ func (s *Service) buildSnapshot(
 	return nil
 }
 
-func (s *Service) buildSnapshotWithDBStorage(ctx context.Context, snapshotUID string, snapshotWriter *snapshot.SnapshotWriter, resourcesGroupedByType map[cloudmigration.MigrateDataType][]snapshot.MigrateDataRequestItemDTO, maxItemsPerPartition uint32) error {
+func (s *Service) buildSnapshotWithDBStorage(ctx context.Context, snapshotUID string, snapshotWriter *snapshot.SnapshotWriter, resourcesGroupedByType map[cloudmigration.MigrateDataType][]snapshot.MigrateDataRequestItemDTO, itemsPerPartition int) error {
 	for _, resourceType := range currentMigrationTypes {
 		i := 0
-		for chunk := range slices.Chunk(resourcesGroupedByType[resourceType], int(maxItemsPerPartition)) {
+		for chunk := range slices.Chunk(resourcesGroupedByType[resourceType], itemsPerPartition) {
 			encoded, err := snapshotWriter.EncodePartition(chunk)
 			if err != nil {
 				return fmt.Errorf("encoding snapshot partition: %w", err)
@@ -665,9 +694,9 @@ func (s *Service) buildSnapshotWithDBStorage(ctx context.Context, snapshotUID st
 	return nil
 }
 
-func (s *Service) buildSnapshotWithFSStorage(publicKey, metadata []byte, snapshotWriter *snapshot.SnapshotWriter, resourcesGroupedByType map[cloudmigration.MigrateDataType][]snapshot.MigrateDataRequestItemDTO, maxItemsPerPartition uint32) error {
+func (s *Service) buildSnapshotWithFSStorage(publicKey, metadata []byte, snapshotWriter *snapshot.SnapshotWriter, resourcesGroupedByType map[cloudmigration.MigrateDataType][]snapshot.MigrateDataRequestItemDTO, itemsPerPartition int) error {
 	for _, resourceType := range currentMigrationTypes {
-		for chunk := range slices.Chunk(resourcesGroupedByType[resourceType], int(maxItemsPerPartition)) {
+		for chunk := range slices.Chunk(resourcesGroupedByType[resourceType], itemsPerPartition) {
 			if err := snapshotWriter.Write(string(resourceType), chunk); err != nil {
 				return fmt.Errorf("writing resources to snapshot writer: resourceType=%s %w", resourceType, err)
 			}
@@ -689,6 +718,8 @@ func (s *Service) buildSnapshotWithFSStorage(publicKey, metadata []byte, snapsho
 
 // asynchronous process for and updating the snapshot status
 func (s *Service) uploadSnapshot(ctx context.Context, session *cloudmigration.CloudMigrationSession, snapshotMeta *cloudmigration.CloudMigrationSnapshot, uploadUrl string) (err error) {
+	defer recoverAsError(&err)
+
 	ctx, span := s.tracer.Start(ctx, "CloudMigrationService.uploadSnapshot")
 	defer span.End()
 
