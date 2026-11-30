@@ -15,6 +15,8 @@ import {
   GROUP_STRIP_PADDING,
   GROUP_STRIP_MARGIN_LEFT,
   GROUP_TEXT_OFFSET,
+  MAX_CANVAS_DIMENSION,
+  MAX_CANVAS_PIXELS,
 } from '../constants';
 import { type ClickedItemData, ColorScheme, ColorSchemeDiff, type TextAlign } from '../types';
 
@@ -411,9 +413,25 @@ function useDevicePixelRatio() {
   return devicePixelRatio;
 }
 
+/**
+ * Exported for testing don't use directly
+ * Returns the ratio between canvas backing store pixels and CSS pixels. This is the device pixel ratio unless the
+ * canvas would exceed the backing store limits, in which case it is scaled down to fit them.
+ */
+export function getCanvasPixelRatio(cssWidth: number, cssHeight: number, devicePixelRatio: number) {
+  return Math.min(
+    devicePixelRatio,
+    MAX_CANVAS_DIMENSION / cssWidth,
+    MAX_CANVAS_DIMENSION / cssHeight,
+    Math.sqrt(MAX_CANVAS_PIXELS / (cssWidth * cssHeight))
+  );
+}
+
 function useSetupCanvas(canvasRef: RefObject<HTMLCanvasElement | null>, wrapperWidth: number, numberOfLevels: number) {
   const [ctx, setCtx] = useState<CanvasRenderingContext2D>();
   const devicePixelRatio = useDevicePixelRatio();
+  const cssHeight = PIXELS_PER_LEVEL * numberOfLevels;
+  const pixelRatio = getCanvasPixelRatio(wrapperWidth, cssHeight, devicePixelRatio);
 
   useEffect(() => {
     if (!(numberOfLevels && canvasRef.current)) {
@@ -421,18 +439,17 @@ function useSetupCanvas(canvasRef: RefObject<HTMLCanvasElement | null>, wrapperW
     }
     const ctx = canvasRef.current.getContext('2d')!;
 
-    const height = PIXELS_PER_LEVEL * devicePixelRatio * numberOfLevels;
-    canvasRef.current.width = Math.round(wrapperWidth * devicePixelRatio);
-    canvasRef.current.height = Math.round(height);
+    canvasRef.current.width = Math.round(wrapperWidth * pixelRatio);
+    canvasRef.current.height = Math.round(cssHeight * pixelRatio);
     canvasRef.current.style.width = `${wrapperWidth}px`;
-    canvasRef.current.style.height = `${height / devicePixelRatio}px`;
+    canvasRef.current.style.height = `${cssHeight}px`;
 
     ctx.textBaseline = 'middle';
-    ctx.font = 12 * devicePixelRatio + 'px monospace';
+    ctx.font = 12 * pixelRatio + 'px monospace';
     ctx.strokeStyle = 'white';
     setCtx(ctx);
-  }, [canvasRef, setCtx, wrapperWidth, numberOfLevels, devicePixelRatio]);
-  return { ctx, devicePixelRatio };
+  }, [canvasRef, setCtx, wrapperWidth, numberOfLevels, cssHeight, pixelRatio]);
+  return { ctx, devicePixelRatio: pixelRatio };
 }
 
 // Renders a text inside the node rectangle. It allows setting alignment of the text left or right which takes effect

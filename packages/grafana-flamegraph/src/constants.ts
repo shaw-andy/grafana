@@ -1,4 +1,8 @@
 export const PIXELS_PER_LEVEL = 22;
+// Upper bounds for the flame graph canvas backing store. Graphs that would exceed them are rendered at a lower pixel
+// ratio instead of allocating a larger canvas.
+export const MAX_CANVAS_DIMENSION = 8192;
+export const MAX_CANVAS_PIXELS = 4096 * 4096;
 export const MUTE_THRESHOLD = 10;
 export const HIDE_THRESHOLD = 0.5;
 export const LABEL_THRESHOLD = 20;
