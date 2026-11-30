@@ -118,8 +118,8 @@ func (r *SyncWorker) Process(ctx context.Context, repo repository.Repository, jo
 	// FIXME: This should not be needed as the progress recorder should have set it to 'working' by now.
 	syncStatus.State = provisioning.JobStateWorking
 
-	usage := quotas.NewQuotaUsageFromStats(cfg.Status.Stats)
-	quotaTracker := quotas.NewInMemoryQuotaTracker(usage.TotalResources, cfg.Status.Quota.MaxResourcesPerRepository)
+	// Seeded once the repository resources client exists, before the sync runs.
+	var quotaTracker quotas.QuotaTracker
 
 	// Update sync status at start using granular JSON patch operations
 	// Only patch fields that are actually being set to avoid overwriting with zero values
@@ -174,6 +174,7 @@ func (r *SyncWorker) Process(ctx context.Context, repo repository.Repository, jo
 		r.completeFailedSync(ctx, cfg, job, progress, lastRef, setupError)
 		return tracing.Error(span, setupError)
 	}
+	quotaTracker = quotas.NewInMemoryQuotaTracker(currentQuotaUsage(setupCtx, cfg, repositoryResources).TotalResources, cfg.Status.Quota.MaxResourcesPerRepository)
 	setupSpan.End()
 
 	syncCtx, syncSpan := r.tracer.Start(ctx, "provisioning.sync.execute")
@@ -263,6 +264,27 @@ func (r *SyncWorker) Process(ctx context.Context, repo repository.Repository, jo
 	finalSpan.End()
 
 	return syncError
+}
+
+// currentQuotaUsage counts the resources the repository manages now. The saved
+// stats are from the end of the previous pull and miss anything written through
+// the files API since then, so they are only used when the live count fails.
+func currentQuotaUsage(ctx context.Context, cfg *provisioning.Repository, repositoryResources resources.RepositoryResources) quotas.Usage {
+	saved := quotas.NewQuotaUsageFromStats(cfg.Status.Stats)
+	if cfg.Status.Quota.MaxResourcesPerRepository == 0 {
+		return saved
+	}
+
+	stats, err := repositoryResources.Stats(ctx)
+	if err != nil || stats == nil {
+		logging.FromContext(ctx).Warn("unable to count managed resources for quota, using saved stats", "error", err)
+		return saved
+	}
+	var counts []provisioning.ResourceCount
+	for _, m := range stats.Managed {
+		counts = append(counts, m.Stats...)
+	}
+	return quotas.NewQuotaUsageFromStats(counts)
 }
 
 // completeFailedSync finalizes the job progress after a failure that happens once the repository

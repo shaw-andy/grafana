@@ -38,6 +38,19 @@ type DualReadWriter struct {
 	folders               *FolderManager
 	authorizer            Authorizer
 	folderMetadataEnabled bool
+	quotaCheck            QuotaCheck
+}
+
+// QuotaCheck is called before a write touches the repository, with the number of
+// resources the write would add to Grafana. Returning an error refuses the write.
+type QuotaCheck func(ctx context.Context, added int64) error
+
+type DualReadWriterOption func(*DualReadWriter)
+
+func WithQuotaCheck(check QuotaCheck) DualReadWriterOption {
+	return func(r *DualReadWriter) {
+		r.quotaCheck = check
+	}
 }
 
 type DualWriteOptions struct {
@@ -53,8 +66,12 @@ type DualWriteOptions struct {
 	Branch       string // Configured default branch
 }
 
-func NewDualReadWriter(repo repository.ReaderWriter, parser Parser, folders *FolderManager, authorizer Authorizer, folderMetadataEnabled bool) *DualReadWriter {
-	return &DualReadWriter{repo: repo, parser: parser, folders: folders, authorizer: authorizer, folderMetadataEnabled: folderMetadataEnabled}
+func NewDualReadWriter(repo repository.ReaderWriter, parser Parser, folders *FolderManager, authorizer Authorizer, folderMetadataEnabled bool, opts ...DualReadWriterOption) *DualReadWriter {
+	r := &DualReadWriter{repo: repo, parser: parser, folders: folders, authorizer: authorizer, folderMetadataEnabled: folderMetadataEnabled}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 func (r *DualReadWriter) Read(ctx context.Context, path string, ref string) (*ParsedResource, error) {
@@ -170,6 +187,20 @@ func (r *DualReadWriter) CreateFolder(ctx context.Context, opts DualWriteOptions
 	ctx, _, err := identity.WithProvisioningIdentity(ctx, r.repo.Config().Namespace)
 	if err != nil {
 		return nil, fmt.Errorf("unable to use provisioning identity: %w", err)
+	}
+
+	if err := r.checkQuota(ctx, func() (int64, error) {
+		if !r.shouldUpdateGrafanaDB(opts, nil) {
+			return 0, nil
+		}
+		// Every segment without folder metadata gets a freshly generated UID below.
+		var freshUID func(context.Context, string, string) (bool, error)
+		if r.folderMetadataEnabled {
+			freshUID = r.missingFolderMetadata
+		}
+		return r.countNewFolders(ctx, opts.Path, opts.Ref, freshUID)
+	}); err != nil {
+		return nil, err
 	}
 
 	// When the feature flag is enabled, write folder metadata for every path segment
@@ -295,6 +326,15 @@ func (r *DualReadWriter) UpdateFolderMetadata(ctx context.Context, opts DualWrit
 		return nil, fmt.Errorf("unable to use provisioning identity: %w", err)
 	}
 
+	if err := r.checkQuota(ctx, func() (int64, error) {
+		if !r.shouldUpdateGrafanaDB(opts, nil) {
+			return 0, nil
+		}
+		return r.countNewFolders(ctx, opts.Path, opts.Ref, nil)
+	}); err != nil {
+		return nil, err
+	}
+
 	newHash, err := WriteFolderMetadataUpdate(ctx, r.repo, opts.Path, opts.Ref, opts.Message, &submitted)
 	if err != nil {
 		return nil, err
@@ -401,6 +441,15 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 	ctx, _, err = identity.WithProvisioningIdentity(ctx, parsed.Obj.GetNamespace())
 	if err != nil {
 		return nil, fmt.Errorf("unable to use provisioning identity %w", err)
+	}
+
+	if err := r.checkQuota(ctx, func() (int64, error) {
+		if !r.shouldUpdateGrafanaDB(opts, parsed) {
+			return 0, nil
+		}
+		return r.countResourceWrite(ctx, opts.Path, opts.Ref, parsed, create)
+	}); err != nil {
+		return nil, err
 	}
 
 	// Create or update
@@ -697,6 +746,29 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 		return nil, fmt.Errorf("unable to use provisioning identity: %w", err)
 	}
 
+	if err := r.checkQuota(ctx, func() (int64, error) {
+		if !r.shouldUpdateGrafanaDB(opts, newParsed) {
+			return 0, nil
+		}
+		added, err := r.countResourceWrite(ctx, opts.Path, opts.Ref, newParsed, true)
+		if err != nil {
+			return 0, err
+		}
+		// A rename deletes the original object before the moved one is written.
+		if newParsed.Obj.GetName() != parsed.Obj.GetName() {
+			exists, err := resourceExists(ctx, parsed)
+			if err != nil {
+				return 0, err
+			}
+			if exists {
+				added--
+			}
+		}
+		return added, nil
+	}); err != nil {
+		return nil, err
+	}
+
 	// Perform the move together with any missing ancestor _folder.json files in a
 	// single commit using the staging mechanism. When the repository does not
 	// support staging (e.g. local repos), writes are applied directly.
@@ -825,6 +897,125 @@ func folderDeleteResponse(ctx context.Context, path, ref string, repo repository
 	}
 
 	return parsed, nil
+}
+
+// checkQuota runs the configured quota check with the number of resources the
+// write would add. It must run before the write touches the repository.
+func (r *DualReadWriter) checkQuota(ctx context.Context, added func() (int64, error)) error {
+	if r.quotaCheck == nil {
+		return nil
+	}
+	n, err := added()
+	if err != nil {
+		return fmt.Errorf("count resources added by write: %w", err)
+	}
+	return r.quotaCheck(ctx, n)
+}
+
+// countResourceWrite returns how many Grafana objects writing parsed at path adds:
+// the missing parent folders plus the resource itself when it does not exist yet.
+// writesFolderMetadata is set when the write also stages _folder.json files for
+// directories that are new to the repository.
+func (r *DualReadWriter) countResourceWrite(ctx context.Context, path, ref string, parsed *ParsedResource, writesFolderMetadata bool) (int64, error) {
+	var added int64
+	if parsed.FolderScoped {
+		var freshUID func(context.Context, string, string) (bool, error)
+		if writesFolderMetadata && r.folderMetadataEnabled {
+			freshUID = r.missingFolderInRepo
+		}
+		folders, err := r.countNewFolders(ctx, safepath.Dir(path), ref, freshUID)
+		if err != nil {
+			return 0, err
+		}
+		added += folders
+	}
+
+	exists, err := resourceExists(ctx, parsed)
+	if err != nil {
+		return 0, err
+	}
+	if !exists {
+		added++
+	}
+	return added, nil
+}
+
+// countNewFolders returns how many folders along dir do not exist in Grafana yet.
+// Segments for which freshUID reports true are written with a newly generated UID
+// and always become new folders; the rest are resolved the same way
+// EnsureFolderPathExist resolves them.
+func (r *DualReadWriter) countNewFolders(ctx context.Context, dir, ref string, freshUID func(ctx context.Context, folderPath, ref string) (bool, error)) (int64, error) {
+	var missing int64
+	err := safepath.Walk(ctx, dir, func(ctx context.Context, segPath string) error {
+		if freshUID != nil {
+			fresh, err := freshUID(ctx, safepath.EnsureTrailingSlash(segPath), ref)
+			if err != nil {
+				return err
+			}
+			if fresh {
+				missing++
+				return nil
+			}
+		}
+
+		f, err := r.folders.resolveFolderForPath(ctx, segPath, ref)
+		if err != nil {
+			return err
+		}
+		if _, err := r.folders.GetFolder(ctx, f.ID); err != nil {
+			if apierrors.IsNotFound(err) {
+				missing++
+				return nil
+			}
+			return fmt.Errorf("check if folder %q exists: %w", f.ID, err)
+		}
+		return nil
+	})
+	return missing, err
+}
+
+// missingFolderInRepo mirrors the existence check in writeNewFoldersMetadata.
+func (r *DualReadWriter) missingFolderInRepo(ctx context.Context, folderPath, ref string) (bool, error) {
+	_, err := r.repo.Read(ctx, folderPath, ref)
+	if errors.Is(err, repository.ErrRefNotFound) {
+		_, err = r.repo.Read(ctx, folderPath, "")
+	}
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.Is(err, repository.ErrFileNotFound) || apierrors.IsNotFound(err):
+		return true, nil
+	default:
+		return false, fmt.Errorf("check if folder exists for %q: %w", folderPath, err)
+	}
+}
+
+// missingFolderMetadata mirrors the metadata lookup in CreateFolder.
+func (r *DualReadWriter) missingFolderMetadata(ctx context.Context, folderPath, ref string) (bool, error) {
+	_, _, err := ReadFolderMetadata(ctx, r.repo, folderPath, ref)
+	if errors.Is(err, repository.ErrRefNotFound) {
+		_, _, err = ReadFolderMetadata(ctx, r.repo, folderPath, "")
+	}
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.Is(err, repository.ErrFileNotFound):
+		return true, nil
+	default:
+		return false, fmt.Errorf("failed to read folder metadata for %q: %w", folderPath, err)
+	}
+}
+
+func resourceExists(ctx context.Context, parsed *ParsedResource) (bool, error) {
+	_, err := parsed.Client.Get(ctx, parsed.Obj.GetName(), metav1.GetOptions{})
+	switch {
+	case err == nil:
+		return true, nil
+	case apierrors.IsNotFound(err):
+		return false, nil
+	default:
+		return false, fmt.Errorf("check if %s exists: %w", parsed.Obj.GetName(), err)
+	}
 }
 
 // isConfiguredBranch returns true if the ref targets the configured branch

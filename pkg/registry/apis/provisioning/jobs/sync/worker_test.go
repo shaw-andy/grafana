@@ -69,6 +69,45 @@ func TestSyncWorker_ProcessNotReaderWriter(t *testing.T) {
 	require.EqualError(t, err, "sync job submitted for repository that does not support read-write")
 }
 
+func TestCurrentQuotaUsage(t *testing.T) {
+	newRepo := func(limit int64, saved int64) *provisioning.Repository {
+		return &provisioning.Repository{
+			Status: provisioning.RepositoryStatus{
+				Quota: provisioning.QuotaStatus{MaxResourcesPerRepository: limit},
+				Stats: []provisioning.ResourceCount{{Group: "dashboard.grafana.app", Resource: "dashboards", Count: saved}},
+			},
+		}
+	}
+
+	t.Run("uses the live count instead of the saved stats", func(t *testing.T) {
+		repoResources := resources.NewMockRepositoryResources(t)
+		repoResources.On("Stats", mock.Anything).Return(&provisioning.ResourceStats{
+			Managed: []provisioning.ManagerStats{{Stats: []provisioning.ResourceCount{
+				{Group: "dashboard.grafana.app", Resource: "dashboards", Count: 2},
+				{Group: "folder.grafana.app", Resource: "folders", Count: 1},
+			}}},
+		}, nil)
+
+		usage := currentQuotaUsage(context.Background(), newRepo(3, 1), repoResources)
+		require.Equal(t, int64(3), usage.TotalResources)
+	})
+
+	t.Run("falls back to the saved stats when counting fails", func(t *testing.T) {
+		repoResources := resources.NewMockRepositoryResources(t)
+		repoResources.On("Stats", mock.Anything).Return(nil, errors.New("index unavailable"))
+
+		usage := currentQuotaUsage(context.Background(), newRepo(3, 1), repoResources)
+		require.Equal(t, int64(1), usage.TotalResources)
+	})
+
+	t.Run("does not count when the quota is unlimited", func(t *testing.T) {
+		repoResources := resources.NewMockRepositoryResources(t)
+
+		usage := currentQuotaUsage(context.Background(), newRepo(0, 1), repoResources)
+		require.Equal(t, int64(1), usage.TotalResources)
+	})
+}
+
 func TestSyncWorker_Process_QuotaCondition(t *testing.T) {
 	tests := []struct {
 		name                      string
