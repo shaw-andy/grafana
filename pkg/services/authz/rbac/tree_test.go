@@ -1,11 +1,17 @@
 package rbac
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
-	"github.com/grafana/grafana/pkg/services/authz/rbac/store"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/grafana/pkg/infra/log"
+	"github.com/grafana/grafana/pkg/infra/tracing"
+	"github.com/grafana/grafana/pkg/services/authz/rbac/store"
 )
 
 func Test_Tree(t *testing.T) {
@@ -102,5 +108,63 @@ func Test_Tree(t *testing.T) {
 
 		expected := []string{"2", "22"}
 		verify(t, expected, visited)
+	})
+}
+
+func TestFolderTreeWalksStopOnCycle(t *testing.T) {
+	tree := newFolderTree([]store.Folder{
+		{UID: "a", ParentUID: new("b")},
+		{UID: "b", ParentUID: new("a")},
+	})
+	bound := len(tree.Nodes)
+
+	t.Run("ancestors", func(t *testing.T) {
+		var got []string
+		for node := range tree.Ancestors("a") {
+			got = append(got, node.UID)
+			if len(got) > bound {
+				t.Fatalf("ancestor walk did not stop on a cycle, saw %v", got)
+			}
+		}
+		require.NotEmpty(t, got)
+		require.LessOrEqual(t, len(got), bound)
+	})
+
+	t.Run("children", func(t *testing.T) {
+		var got []string
+		for node := range tree.Children("a") {
+			got = append(got, node.UID)
+			if len(got) > bound {
+				t.Fatalf("descendant walk did not stop on a cycle, saw %v", got)
+			}
+		}
+		require.NotEmpty(t, got)
+		require.LessOrEqual(t, len(got), bound)
+	})
+
+	t.Run("inherited permission check", func(t *testing.T) {
+		svc := &Service{
+			logger: log.New("rbac-cycle-test"),
+			tracer: tracing.NewNoopTracerService(),
+		}
+		cyclic := tree
+		done := make(chan struct{})
+		var (
+			allowed bool
+			err     error
+		)
+		go func() {
+			defer close(done)
+			allowed, err = svc.checkInheritedPermissions(context.Background(), map[string]bool{}, &checkRequest{ParentFolder: "a"}, func(bool) (*folderTree, error) {
+				return &cyclic, nil
+			})
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("inherited permission check did not return for a cyclic folder tree")
+		}
+		require.NoError(t, err)
+		require.False(t, allowed)
 	})
 }

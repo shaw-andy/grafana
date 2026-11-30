@@ -386,3 +386,35 @@ func TestFolderTree_GetByID(t *testing.T) {
 		assert.Contains(t, tree.IDIndex, int64(3))
 	})
 }
+
+func TestFolderTreeWalksStopOnCycle(t *testing.T) {
+	tree := NewFolderTree([]*Folder{
+		{UID: "a", Title: "A", ParentUID: "b"},
+		{UID: "b", Title: "B", ParentUID: "a"},
+	})
+	bound := len(tree.Nodes)
+
+	t.Run("ancestors", func(t *testing.T) {
+		var got []string
+		for node := range tree.Ancestors("a") {
+			got = append(got, node.UID)
+			if len(got) > bound {
+				t.Fatalf("ancestor walk did not stop on a cycle, saw %v", got)
+			}
+		}
+		require.NotEmpty(t, got)
+		require.LessOrEqual(t, len(got), bound)
+	})
+
+	t.Run("children", func(t *testing.T) {
+		var got []string
+		for node := range tree.Children("a") {
+			got = append(got, node.UID)
+			if len(got) > bound {
+				t.Fatalf("descendant walk did not stop on a cycle, saw %v", got)
+			}
+		}
+		require.NotEmpty(t, got)
+		require.LessOrEqual(t, len(got), bound)
+	})
+}
