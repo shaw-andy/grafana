@@ -4,6 +4,7 @@ import { type DataSourcePluginMeta, type GrafanaTheme2 } from '@grafana/data';
 import { selectors as e2eSelectors } from '@grafana/e2e-selectors';
 import { t } from '@grafana/i18n';
 import { Card, LinkButton, PluginSignatureBadge, useStyles2 } from '@grafana/ui';
+import { getExternalPluginLinkUrl } from 'app/features/plugins/pluginLinks';
 
 export type Props = {
   dataSourcePlugin: DataSourcePluginMeta;
@@ -15,6 +16,7 @@ export function DataSourceTypeCard({ onClick, dataSourcePlugin }: Props) {
   const isClickable = !isPhantom && !dataSourcePlugin.unlicensed;
   const learnMoreLink = dataSourcePlugin.info?.links?.length > 0 ? dataSourcePlugin.info.links[0] : null;
   const learnMoreLinkTarget = learnMoreLink?.target ?? '_blank';
+  const learnMoreLinkUrl = getExternalPluginLinkUrl(learnMoreLink?.url, { utm_source: 'grafana_add_ds' });
 
   const styles = useStyles2(getStyles);
 
@@ -44,14 +46,14 @@ export function DataSourceTypeCard({ onClick, dataSourcePlugin }: Props) {
 
       {/* Learn more */}
       <Card.Actions className={styles.actions}>
-        {learnMoreLink && (
+        {learnMoreLink && learnMoreLinkUrl && (
           <LinkButton
             aria-label={t(
               'datasources.data-source-type-card.aria-label-learn-more',
               '{{dataSourcePluginName}}, learn more.',
               { dataSourcePluginName: dataSourcePlugin.name }
             )}
-            href={`${learnMoreLink.url}?utm_source=grafana_add_ds`}
+            href={learnMoreLinkUrl}
             onClick={(e) => e.stopPropagation()}
             rel="noopener"
             target={learnMoreLinkTarget}
