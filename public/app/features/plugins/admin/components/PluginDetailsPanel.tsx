@@ -20,6 +20,7 @@ import {
 } from '@grafana/ui';
 import { formatDate } from 'app/core/internationalization/dates';
 
+import { getExternalPluginLinkUrl } from '../../pluginLinks';
 import { type CatalogPlugin } from '../types';
 
 import { PluginInsights } from './PluginInsights';
@@ -32,24 +33,29 @@ export function PluginDetailsPanel(props: Props): React.ReactElement | null {
 
   const normalizeURL = (url: string | undefined) => url?.replace(/\/$/, '');
 
-  const customLinks = plugin.details?.links?.filter((link) => {
-    const customLinksFiltered = ![
-      plugin.details?.repositoryUrl,
-      plugin.details?.licenseUrl,
-      plugin.details?.documentationUrl,
-      plugin.details?.raiseAnIssueUrl,
-      plugin.details?.sponsorshipUrl,
-    ]
-      .map(normalizeURL)
-      .includes(normalizeURL(link.url));
-    return customLinksFiltered;
-  });
-  const shouldRenderLinks =
-    plugin.details?.repositoryUrl ||
-    plugin.details?.licenseUrl ||
-    plugin.details?.documentationUrl ||
-    plugin.details?.raiseAnIssueUrl ||
-    plugin.details?.sponsorshipUrl;
+  const customLinks = plugin.details?.links
+    ?.filter((link) => {
+      const customLinksFiltered = ![
+        plugin.details?.repositoryUrl,
+        plugin.details?.licenseUrl,
+        plugin.details?.documentationUrl,
+        plugin.details?.raiseAnIssueUrl,
+        plugin.details?.sponsorshipUrl,
+      ]
+        .map(normalizeURL)
+        .includes(normalizeURL(link.url));
+      return customLinksFiltered;
+    })
+    .flatMap((link) => {
+      const url = getExternalPluginLinkUrl(link.url);
+      return url ? [{ ...link, url }] : [];
+    });
+  const repositoryUrl = getExternalPluginLinkUrl(plugin.details?.repositoryUrl);
+  const raiseAnIssueUrl = getExternalPluginLinkUrl(plugin.details?.raiseAnIssueUrl);
+  const licenseUrl = getExternalPluginLinkUrl(plugin.details?.licenseUrl);
+  const documentationUrl = getExternalPluginLinkUrl(plugin.details?.documentationUrl);
+  const sponsorshipUrl = getExternalPluginLinkUrl(plugin.details?.sponsorshipUrl);
+  const shouldRenderLinks = repositoryUrl || licenseUrl || documentationUrl || raiseAnIssueUrl || sponsorshipUrl;
 
   const styles = useStyles2(getStyles);
 
@@ -111,9 +117,9 @@ export function PluginDetailsPanel(props: Props): React.ReactElement | null {
               data-testid="plugin-details-regular-links"
             >
               <Stack direction="column" gap={2}>
-                {plugin.details?.repositoryUrl && (
+                {repositoryUrl && (
                   <LinkButton
-                    href={plugin.details?.repositoryUrl}
+                    href={repositoryUrl}
                     variant="secondary"
                     fill="solid"
                     icon="code-branch"
@@ -123,9 +129,9 @@ export function PluginDetailsPanel(props: Props): React.ReactElement | null {
                     <Trans i18nKey="plugins.details.labels.repository">Repository</Trans>
                   </LinkButton>
                 )}
-                {plugin.details?.raiseAnIssueUrl && (
+                {raiseAnIssueUrl && (
                   <LinkButton
-                    href={plugin.details?.raiseAnIssueUrl}
+                    href={raiseAnIssueUrl}
                     variant="secondary"
                     fill="solid"
                     icon="bug"
@@ -135,9 +141,9 @@ export function PluginDetailsPanel(props: Props): React.ReactElement | null {
                     <Trans i18nKey="plugins.details.labels.raiseAnIssue">Raise an issue</Trans>
                   </LinkButton>
                 )}
-                {plugin.details?.licenseUrl && (
+                {licenseUrl && (
                   <LinkButton
-                    href={plugin.details?.licenseUrl}
+                    href={licenseUrl}
                     variant="secondary"
                     fill="solid"
                     icon={'document-info'}
@@ -147,9 +153,9 @@ export function PluginDetailsPanel(props: Props): React.ReactElement | null {
                     <Trans i18nKey="plugins.details.labels.license">License</Trans>
                   </LinkButton>
                 )}
-                {plugin.details?.documentationUrl && (
+                {documentationUrl && (
                   <LinkButton
-                    href={plugin.details?.documentationUrl}
+                    href={documentationUrl}
                     variant="secondary"
                     fill="solid"
                     icon={'list-ui-alt'}
@@ -159,9 +165,9 @@ export function PluginDetailsPanel(props: Props): React.ReactElement | null {
                     <Trans i18nKey="plugins.details.labels.documentation">Documentation</Trans>
                   </LinkButton>
                 )}
-                {plugin.details?.sponsorshipUrl && (
+                {sponsorshipUrl && (
                   <LinkButton
-                    href={plugin.details?.sponsorshipUrl}
+                    href={sponsorshipUrl}
                     variant="secondary"
                     fill="solid"
                     icon={'heart'}
