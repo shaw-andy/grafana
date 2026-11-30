@@ -70,7 +70,7 @@ export const ConfirmVersionRestoreModal = ({
       return;
     }
     const payload = rulerRuleToFormValues({ ...ruleWithLocation, rule: versionToRestore });
-    const ruleFormUrl = urlUtil.renderUrl(`/alerting/${ruleIdentifier.uid}/edit`, {
+    const ruleFormUrl = urlUtil.renderUrl(`/alerting/${encodeURIComponent(ruleIdentifier.uid)}/edit`, {
       isManualRestore: true,
       defaults: JSON.stringify(payload),
       returnTo: window.location.pathname + window.location.search,
