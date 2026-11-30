@@ -26,7 +26,9 @@ type bundleResult struct {
 }
 
 func (s *Service) startBundleWork(ctx context.Context, collectors []string, uid string) {
-	result := make(chan bundleResult)
+	// Buffered so the worker can always deliver its single result and exit,
+	// even after this function has returned on ctx.Done().
+	result := make(chan bundleResult, 1)
 
 	go func() {
 		defer func() {
@@ -39,9 +41,9 @@ func (s *Service) startBundleWork(ctx context.Context, collectors []string, uid 
 		bundleBytes, err := s.bundle(ctx, collectors, uid)
 		if err != nil {
 			result <- bundleResult{err: err}
+			return
 		}
 		result <- bundleResult{tarBytes: bundleBytes}
-		close(result)
 	}()
 
 	select {
@@ -79,6 +81,10 @@ func (s *Service) bundle(ctx context.Context, collectors []string, uid string) (
 	files := map[string][]byte{}
 
 	for _, collector := range s.bundleRegistry.Collectors() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
 		collectorEnabled := true
 		if collector.EnabledFn != nil {
 			collectorEnabled = collector.EnabledFn()
