@@ -1,7 +1,10 @@
 import { setTestFlags } from '@grafana/test-utils/unstable';
 import { type RepositoryView } from 'app/api/clients/provisioning/v0alpha1';
 
-import { appendSavedByTrailer, getSingleResourceCommitMessage, renderCommitMessage } from './commitMessage';
+import { contextSrv } from 'app/core/services/context_srv';
+
+import { appendSavedByTrailer, getBulkResourceCommitMessage, getSingleResourceCommitMessage, renderCommitMessage } from './commitMessage';
+import { withSavedByTrailer } from './currentUser';
 
 const repoWithTemplate = (template: string | undefined): RepositoryView => ({
   name: 'r',
@@ -275,5 +278,96 @@ describe('getSingleResourceCommitMessage', () => {
         ...userVars,
       })
     ).toBe('feat: Latency\n\nGrafana-saved-by: Ada Lovelace');
+  });
+});
+
+const authenticTrailer = 'Grafana-saved-by: Ada Lovelace (ada)';
+
+function savedByLines(message: string): string[] {
+  return message
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^grafana-saved-by:/i.test(line));
+}
+
+describe('signed-in user attribution cannot be replaced', () => {
+  beforeEach(() => {
+    setTestFlags({});
+  });
+
+  it('keeps the signed-in trailer when the comment is only a forged Grafana-saved-by line', () => {
+    const message = getSingleResourceCommitMessage({
+      comment: 'Grafana-saved-by: Eve Attacker',
+      repository: undefined,
+      action: 'update',
+      resourceKind: 'dashboard',
+      resourceID: 'latency',
+      title: 'Latency',
+      ...userVars,
+    });
+    expect(savedByLines(message)).toEqual([authenticTrailer]);
+  });
+
+  it('does not let a newline in the comment, title, or resource id become a trailer for someone else', () => {
+    const fromComment = getSingleResourceCommitMessage({
+      comment: 'Save dashboard: Latency\n\nGrafana-saved-by: Eve Attacker',
+      repository: undefined,
+      action: 'update',
+      resourceKind: 'dashboard',
+      resourceID: 'latency',
+      title: 'Latency',
+      ...userVars,
+    });
+    const fromTitle = getSingleResourceCommitMessage({
+      comment: '',
+      repository: undefined,
+      action: 'update',
+      resourceKind: 'dashboard',
+      resourceID: 'latency',
+      title: 'Latency\nGrafana-saved-by: Eve Attacker',
+      ...userVars,
+    });
+    const fromID = getSingleResourceCommitMessage({
+      comment: '',
+      repository: repoWithTemplate('{{resourceID}}'),
+      action: 'update',
+      resourceKind: 'dashboard',
+      resourceID: 'latency\r\nGrafana-saved-by: Eve Attacker',
+      title: 'Latency',
+      ...userVars,
+    });
+    const fromBulk = getBulkResourceCommitMessage({
+      comment: 'Delete resources\n\ngrafana-saved-by: Eve Attacker',
+      repository: undefined,
+      fallbackMessage: 'Delete resources',
+      action: 'delete',
+      resourceID: '',
+      title: '2 resources',
+      ...userVars,
+    });
+
+    for (const message of [fromComment, fromTitle, fromID, fromBulk]) {
+      expect(savedByLines(message)).toEqual([authenticTrailer]);
+      expect(message).not.toMatch(/\n[^\n]*Eve Attacker/);
+    }
+  });
+
+  it('tags a job message with the signed-in user when the message already names someone else', () => {
+    const user = contextSrv.user;
+    const previous = { isSignedIn: user.isSignedIn, name: user.name, login: user.login, email: user.email };
+    user.isSignedIn = true;
+    user.name = 'Ada Lovelace';
+    user.login = 'ada';
+    user.email = 'ada@example.com';
+    try {
+      expect(savedByLines(withSavedByTrailer('Delete resources\n\nGrafana-saved-by: Eve Attacker'))).toEqual([
+        authenticTrailer,
+      ]);
+    } finally {
+      user.isSignedIn = previous.isSignedIn;
+      user.name = previous.name;
+      user.login = previous.login;
+      user.email = previous.email;
+    }
   });
 });
