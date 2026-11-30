@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -615,6 +616,11 @@ func (s *Service) UpdateDataSource(ctx context.Context, cmd *datasources.UpdateD
 		}
 		cmd.UID = dataSource.UID
 		cmd.ID = dataSource.ID
+		// The secrets store is keyed by name and only rewritten when a name is set, so an update
+		// without one would otherwise keep every stored secret whatever else it changes.
+		if cmd.Name == "" {
+			cmd.Name = dataSource.Name
+		}
 
 		// Validate the command
 		jd, err := cmd.JsonData.ToDB()
@@ -1071,10 +1077,17 @@ func (s *Service) fillWithSecureJSONData(ctx context.Context, cmd *datasources.U
 	}
 
 	if !cmd.IgnoreOldSecureJsonData {
+		targetChanged := datasourceTargetChanged(cmd, ds)
 		for k, v := range decrypted {
-			if _, ok := cmd.SecureJsonData[k]; !ok {
-				cmd.SecureJsonData[k] = v
+			if _, ok := cmd.SecureJsonData[k]; ok {
+				continue
 			}
+			// Stored secrets are never readable through the API, so carrying them over onto a
+			// different target would let an editor have Grafana send them somewhere new.
+			if targetChanged || !storedSecretStillBound(k, cmd, ds) {
+				continue
+			}
+			cmd.SecureJsonData[k] = v
 		}
 	}
 
@@ -1085,6 +1098,123 @@ func (s *Service) fillWithSecureJSONData(ctx context.Context, cmd *datasources.U
 	}
 
 	return nil
+}
+
+// datasourceTargetChanged reports whether the update points the datasource at a different
+// system than the one its stored secrets were configured for.
+func datasourceTargetChanged(cmd *datasources.UpdateDataSourceCommand, stored *datasources.DataSource) bool {
+	return changedIfSet(cmd.URL, stored.URL) ||
+		changedIfSet(cmd.Type, stored.Type) ||
+		changedIfSet(string(cmd.Access), string(stored.Access)) ||
+		jsonDataTargetChanged(stored.JsonData, cmd.JsonData)
+}
+
+// SQLStore.UpdateDataSource does not write empty values for these columns, so an empty value
+// keeps the stored one.
+func changedIfSet(updated, stored string) bool {
+	return updated != "" && updated != stored
+}
+
+// storedSecretStillBound reports whether a stored secret still belongs to the identity it was
+// configured with: a password to its user, and a custom header value to its header name.
+func storedSecretStillBound(key string, cmd *datasources.UpdateDataSourceCommand, stored *datasources.DataSource) bool {
+	switch {
+	case key == "basicAuthPassword":
+		return !changedIfSet(cmd.BasicAuthUser, stored.BasicAuthUser)
+	case key == "password":
+		return cmd.User == stored.User
+	case strings.HasPrefix(key, datasources.CustomHeaderValue):
+		nameKey := datasources.CustomHeaderName + strings.TrimPrefix(key, datasources.CustomHeaderValue)
+		return jsonDataString(cmd.JsonData, nameKey) == jsonDataString(stored.JsonData, nameKey)
+	}
+	return true
+}
+
+func jsonDataString(data *simplejson.Json, key string) string {
+	if data == nil {
+		return ""
+	}
+	return data.Get(key).MustString()
+}
+
+// Plugins may keep their endpoint in jsonData rather than in the URL field, e.g. a host and port
+// or a token URL, so any change to a jsonData value that looks like an address counts as a new target.
+var jsonDataTargetKeyPattern = regexp.MustCompile(`(?i)(url|uri|host|endpoint|server|address|port|domain|route)`)
+
+type jsonDataLeaf struct {
+	key   string
+	value string
+	isStr bool
+	isNum bool
+}
+
+func (l jsonDataLeaf) isTarget() bool {
+	if l.isStr && strings.Contains(l.value, "://") {
+		return true
+	}
+	return (l.isStr || l.isNum) && jsonDataTargetKeyPattern.MatchString(l.key)
+}
+
+func jsonDataTargetChanged(stored, updated *simplejson.Json) bool {
+	before, err := flattenJSONData(stored)
+	if err != nil {
+		return true
+	}
+	after, err := flattenJSONData(updated)
+	if err != nil {
+		return true
+	}
+	for path, a := range after {
+		b := before[path]
+		if a.value != b.value && (a.isTarget() || b.isTarget()) {
+			return true
+		}
+	}
+	for path, b := range before {
+		if _, ok := after[path]; !ok && b.isTarget() {
+			return true
+		}
+	}
+	return false
+}
+
+func flattenJSONData(data *simplejson.Json) (map[string]jsonDataLeaf, error) {
+	leaves := map[string]jsonDataLeaf{}
+	if data == nil {
+		return leaves, nil
+	}
+	// Round-trip through JSON so stored and submitted values have the same Go types.
+	raw, err := data.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, err
+	}
+	collectJSONDataLeaves(leaves, "", "", value)
+	return leaves, nil
+}
+
+func collectJSONDataLeaves(leaves map[string]jsonDataLeaf, path, key string, value any) {
+	switch v := value.(type) {
+	case map[string]any:
+		for k, child := range v {
+			collectJSONDataLeaves(leaves, path+"."+k, k, child)
+		}
+	case []any:
+		for i, child := range v {
+			collectJSONDataLeaves(leaves, path+"["+strconv.Itoa(i)+"]", key, child)
+		}
+	case string:
+		leaves[path] = jsonDataLeaf{key: key, value: v, isStr: true}
+	case float64:
+		leaves[path] = jsonDataLeaf{key: key, value: strconv.FormatFloat(v, 'g', -1, 64), isNum: true}
+	case nil:
+		leaves[path] = jsonDataLeaf{key: key}
+	default:
+		leaves[path] = jsonDataLeaf{key: key, value: fmt.Sprint(v)}
+	}
 }
 
 func readQuotaConfig(cfg *setting.Cfg) (*quota.Map, error) {
