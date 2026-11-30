@@ -25,6 +25,9 @@ const (
 	AnnoAuthorEmail  = "provisioning.grafana.app/authorEmail"
 	AnnoAuthorID     = "provisioning.grafana.app/authorId"
 	AnnoAuthorOrigin = "provisioning.grafana.app/authorOrigin"
+	// AnnoSavedBy holds the Grafana-saved-by trailer value for the user who
+	// created the job. It is set at admission regardless of user attribution.
+	AnnoSavedBy = "provisioning.grafana.app/savedBy"
 )
 
 // ValidateJob performs validation on the Job specification and returns an error if validation fails.
@@ -456,6 +459,7 @@ func validateAuthor(ctx context.Context, a admission.Attributes, job *provisioni
 			AnnoAuthorEmail:  email,
 			AnnoAuthorID:     id,
 			AnnoAuthorOrigin: origin,
+			AnnoSavedBy:      job.Annotations[AnnoSavedBy],
 		} {
 			if old.Annotations[anno] != value {
 				return apierrors.NewBadRequest(fmt.Sprintf("annotation %s is immutable", anno))

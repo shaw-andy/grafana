@@ -8,6 +8,7 @@ import (
 
 	"github.com/grafana/authlib/types"
 
+	"github.com/grafana/grafana/apps/provisioning/pkg/apis/auth"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 )
@@ -51,6 +52,12 @@ func (m *AdmissionMutator) Mutate(ctx context.Context, a admission.Attributes, o
 	}
 	// Never let a caller set the email annotation
 	delete(job.Annotations, AnnoAuthorEmail)
+
+	if savedBy := auth.GetSavedBy(ctx); savedBy != "" {
+		job.Annotations[AnnoSavedBy] = savedBy
+	} else {
+		delete(job.Annotations, AnnoSavedBy)
+	}
 
 	enabled := m.userAttributionEnabled != nil && m.userAttributionEnabled(ctx)
 

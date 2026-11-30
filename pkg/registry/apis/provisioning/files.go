@@ -122,6 +122,7 @@ func (c *filesConnector) handleRequest(ctx context.Context, name string, r *http
 		responder.Error(apierrors.NewBadRequest(err.Error()))
 		return
 	}
+	opts.Message = repository.WithSavedByTrailer(opts.Message, auth.GetSavedBy(ctx))
 
 	logger = logger.With("url", r.URL.Path, "ref", opts.Ref, "message", opts.Message)
 	ctx = logging.Context(ctx, logger)

@@ -20,3 +20,13 @@ func GetUserSignature(ctx context.Context) (repository.CommitSignature, bool) {
 	}
 	return repository.CommitSignature{Name: id.GetName(), Email: id.GetEmail()}, true
 }
+
+// GetSavedBy returns the Grafana-saved-by trailer value for the user or
+// service account in ctx, or an empty string for any other identity.
+func GetSavedBy(ctx context.Context) string {
+	id, err := identity.GetRequester(ctx)
+	if err != nil || !id.IsIdentityType(authlib.TypeUser, authlib.TypeServiceAccount) {
+		return ""
+	}
+	return repository.SavedByValue(id.GetName(), id.GetLogin())
+}

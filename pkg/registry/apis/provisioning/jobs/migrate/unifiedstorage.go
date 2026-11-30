@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/jobs"
@@ -67,6 +69,7 @@ func (m *UnifiedStorageMigrator) Migrate(ctx context.Context, repo repository.Re
 	collector := newExportedResourceCollector(progress)
 
 	exportJob := provisioning.Job{
+		ObjectMeta: metav1.ObjectMeta{Annotations: job.Annotations},
 		Spec: provisioning.JobSpec{
 			Message: job.Spec.Message,
 			Push: &provisioning.ExportJobOptions{
