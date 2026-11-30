@@ -46,6 +46,7 @@ import (
 	grafanaregistry "github.com/grafana/grafana/pkg/apiserver/registry/generic"
 	grafanarest "github.com/grafana/grafana/pkg/apiserver/rest"
 	"github.com/grafana/grafana/pkg/infra/nats"
+	"github.com/grafana/grafana/pkg/infra/serverlock"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/infra/usagestats"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/controller"
@@ -124,6 +125,7 @@ type APIBuilder struct {
 
 	tracer              tracing.Tracer
 	repoStore           grafanarest.Storage
+	repoCreateLocker    RepositoryCreateLocker
 	repoLister          repository.RepositoryByConnectionLister
 	repoValidator       repository.Validator
 	repoValidatorOpts   []repository.ValidatorOption
@@ -253,6 +255,7 @@ func NewAPIBuilder(
 		isPreferredVersion:                  isPreferredVersion,
 		minSyncInterval:                     minSyncInterval,
 		tracer:                              tracer,
+		repoCreateLocker:                    defaultRepositoryCreateLocker,
 		usageStats:                          usageStats,
 		features:                            features,
 		repoFactory:                         repoFactory,
@@ -286,6 +289,13 @@ func NewAPIBuilder(
 	}
 
 	return b, nil
+}
+
+// SetRepositoryCreateLocker replaces the in-process repository create lock. Deployments
+// that serve the API from more than one process must supply a lock shared by all of them,
+// otherwise max_repositories can be exceeded by creates sent to different processes.
+func (b *APIBuilder) SetRepositoryCreateLocker(locker RepositoryCreateLocker) {
+	b.repoCreateLocker = locker
 }
 
 // createJobHistoryConfigFromSettings creates JobHistoryConfig from Grafana settings
@@ -341,10 +351,13 @@ func RegisterAPIService(
 	connectionFactory connection.Factory,
 	quotaGetter quotas.QuotaGetter,
 	natsSubscriber nats.Subscriber,
+	serverLock *serverlock.ServerLockService,
 ) (*APIBuilder, error) {
 	if !cfg.ProvisioningEnabled {
 		return nil, nil
 	}
+
+	repoCreateLocker := newServerRepositoryCreateLocker(defaultRepositoryCreateLocker, serverLock)
 
 	allowedTargets := make([]provisioning.SyncTargetType, 0, len(cfg.ProvisioningAllowedTargets))
 	for _, target := range cfg.ProvisioningAllowedTargets {
@@ -416,6 +429,7 @@ func RegisterAPIService(
 	builder.jobPollInterval = cfg.ProvisioningJobPollInterval
 	builder.usageNamespaceLister = usage.UsageNamespaceLister(cfg, orgSvc)
 	builder.natsSubscriber = natsSubscriber
+	builder.repoCreateLocker = repoCreateLocker
 	apiregistration.RegisterAPI(builder)
 
 	// Register v1beta1
@@ -462,6 +476,7 @@ func RegisterAPIService(
 	v1beta1Builder.jobPollInterval = cfg.ProvisioningJobPollInterval
 	v1beta1Builder.usageNamespaceLister = usage.UsageNamespaceLister(cfg, orgSvc)
 	v1beta1Builder.natsSubscriber = natsSubscriber
+	v1beta1Builder.repoCreateLocker = repoCreateLocker
 	apiregistration.RegisterAPI(v1beta1Builder)
 
 	// Return the preferred (v0alpha1) builder since it runs controllers/workers
@@ -906,17 +921,18 @@ func (b *APIBuilder) UpdateAPIGroupInfo(apiGroupInfo *genericapiserver.APIGroupI
 	// When serving a non-storage version (e.g. v1beta1), wrap the CRUD stores
 	// so that List re-stamps each item's apiVersion to match the served version.
 	// See grafanaregistry.VersionedStore for details on why this is necessary.
+	// Repositories always go through repositoryStore, which serializes creates per
+	// namespace; its List re-stamping is a no-op on the storage version.
+	repoStore := newRepositoryStore(grafanaregistry.NewVersionedStore(repositoryStorage, b.gv), b.repoCreateLocker)
+	storage[provisioning.RepositoryResourceInfo.StoragePath()] = repoStore
+	b.repoStore = repoStore
 	if b.gv.Version != provisioning.VERSION {
-		storage[provisioning.RepositoryResourceInfo.StoragePath()] = grafanaregistry.NewVersionedStore(repositoryStorage, b.gv)
 		storage[provisioning.ConnectionResourceInfo.StoragePath()] = grafanaregistry.NewVersionedStore(connectionsStore, b.gv)
 		storage[provisioning.JobResourceInfo.StoragePath()] = grafanaregistry.NewVersionedStore(jobStore, b.gv)
-		b.repoStore = grafanaregistry.NewVersionedStore(repositoryStorage, b.gv)
 		b.connectionStore = grafanaregistry.NewVersionedStore(connectionsStore, b.gv)
 	} else {
-		storage[provisioning.RepositoryResourceInfo.StoragePath()] = repositoryStorage
 		storage[provisioning.ConnectionResourceInfo.StoragePath()] = connectionsStore
 		storage[provisioning.JobResourceInfo.StoragePath()] = jobStore
-		b.repoStore = repositoryStorage
 		b.connectionStore = connectionsStore
 	}
 	storage[provisioning.RepositoryResourceInfo.StoragePath("status")] = repositoryStatusStorage

@@ -125,6 +125,8 @@ func (v *VerifyAgainstExistingRepositoriesValidator) Validate(ctx context.Contex
 	// Check repository limit (0 = unlimited, > 0 = use value).
 	// Only enforce on creation — updating an existing repo should never be
 	// blocked by a quota that was lowered after the repo was created.
+	// The count is only binding if the caller holds a per-namespace create lock
+	// from before this list until the new repository is stored.
 	maxRepos := quotaStatus.MaxRepositories
 	if maxRepos == 0 {
 		return nil
