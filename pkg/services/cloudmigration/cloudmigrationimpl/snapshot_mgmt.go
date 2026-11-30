@@ -907,6 +907,8 @@ func sortFolders(input []folder.CreateFolderCommand) []folder.CreateFolderComman
 	}
 	// Dynamic map of folderUID to depth
 	depthMap := make(map[string]int)
+	// Stored parent links can form a cycle; stop recursing when one is reached.
+	visiting := make(map[string]bool)
 
 	// Function to get the depth of a folder based on its parent hierarchy
 	var getDepth func(uid string) int
@@ -918,9 +920,11 @@ func sortFolders(input []folder.CreateFolderCommand) []folder.CreateFolderComman
 			return d
 		}
 		folder, exists := folderMap[uid]
-		if !exists || folder.ParentUID == "" {
+		if !exists || folder.ParentUID == "" || visiting[uid] {
 			return 1
 		}
+		visiting[uid] = true
+		defer delete(visiting, uid)
 		return 1 + getDepth(folder.ParentUID)
 	}
 
