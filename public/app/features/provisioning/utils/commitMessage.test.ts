@@ -161,9 +161,10 @@ describe('appendSavedByTrailer', () => {
     expect(appendSavedByTrailer('msg', { userName: '   ', userLogin: '' })).toBe('msg');
   });
 
-  it('does not append a duplicate trailer if one is already present', () => {
-    const existing = 'Save dashboard: X\n\nGrafana-saved-by: someone';
-    expect(appendSavedByTrailer(existing, userVars)).toBe(existing);
+  it('replaces a trailer already present with one naming the supplied user', () => {
+    expect(appendSavedByTrailer('Save dashboard: X\n\nGrafana-saved-by: someone', userVars)).toBe(
+      'Save dashboard: X\n\nGrafana-saved-by: Ada Lovelace (ada)'
+    );
   });
 
   it('trims trailing whitespace before appending', () => {
@@ -266,7 +267,7 @@ describe('getSingleResourceCommitMessage', () => {
     ).toBe('feat: Latency\n\nGrafana-saved-by: Ada Lovelace (ada)');
   });
 
-  it('does not duplicate the trailer when the template already includes it', () => {
+  it('emits a single trailer when the template already includes one', () => {
     expect(
       getSingleResourceCommitMessage({
         comment: '',
@@ -274,6 +275,6 @@ describe('getSingleResourceCommitMessage', () => {
         ...baseVars,
         ...userVars,
       })
-    ).toBe('feat: Latency\n\nGrafana-saved-by: Ada Lovelace');
+    ).toBe('feat: Latency\n\nGrafana-saved-by: Ada Lovelace (ada)');
   });
 });

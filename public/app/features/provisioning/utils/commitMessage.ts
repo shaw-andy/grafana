@@ -34,8 +34,8 @@ interface BulkResourceTemplateVars extends BaseCommitTemplateVars {
 
 export type CommitTemplateVars = SingleResourceTemplateVars | BulkResourceTemplateVars;
 
-// Single source of truth for the keys the template understands. The regex,
-// the IDENTITY_KEYS set, and the TemplateKey type are all derived from these
+// Single source of truth for the keys the template understands. The regex
+// and the TemplateKey type are both derived from these
 // arrays — adding/removing a key here is enough to keep them in sync.
 const IDENTITY_KEYS = ['userName', 'userLogin', 'userEmail'] as const satisfies ReadonlyArray<keyof CommitTemplateVars>;
 const TEMPLATE_KEYS = [
@@ -49,19 +49,16 @@ const TEMPLATE_KEYS = [
 type TemplateKey = (typeof TEMPLATE_KEYS)[number];
 
 const TEMPLATE_VAR = new RegExp(`\\{\\{(${TEMPLATE_KEYS.join('|')})\\}\\}`, 'g');
-const IDENTITY_KEY_SET: ReadonlySet<TemplateKey> = new Set(IDENTITY_KEYS);
 
 const TRAILER_KEY = 'Grafana-saved-by';
-// Match the trailer at the start of any line, case-insensitively, so a custom
-// comment/template that already provides one isn't duplicated.
-const TRAILER_PRESENT = new RegExp(`^${TRAILER_KEY}:`, 'im');
+// Git accepts whitespace around the key, so match that case-insensitively too.
+const TRAILER_LINE = new RegExp(`^[ \\t]*${TRAILER_KEY}[ \\t]*:`, 'i');
 
 /**
- * Collapses any newline/CR into a single space and trims. Used on the
- * user-controlled identity fields (`name`, `login`, `email` come from
- * `UpdateUserCommand` which doesn't strip line breaks) so a profile value
- * like `"Ada\nGrafana-saved-by: forge"` can't inject forged git trailers
- * into the commit message.
+ * Collapses any newline/CR into a single space and trims. Used on every
+ * interpolated value (titles, resource IDs and identity fields can all carry
+ * line breaks) so a value like `"Ada\nGrafana-saved-by: forge"` can't inject
+ * forged git trailers into the commit message.
  */
 function sanitizeLine(value: string | undefined): string {
   return (value ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -70,8 +67,9 @@ function sanitizeLine(value: string | undefined): string {
 function defaultMessage({
   action,
   resourceKind,
-  title,
+  title: rawTitle,
 }: Pick<CommitTemplateVars, 'action' | 'resourceKind' | 'title'>): string {
+  const title = sanitizeLine(rawTitle);
   const defaults: Record<CommitAction, string> = {
     create: t('provisioning.commit-message.create-default', 'Create {{resourceKind}}: {{title}}', {
       resourceKind,
@@ -120,8 +118,7 @@ export function renderCommitMessage(
     if (key === 'resourceKind') {
       return resourceKind;
     }
-    const raw = vars[key] ?? '';
-    return IDENTITY_KEY_SET.has(key) ? sanitizeLine(raw) : raw;
+    return sanitizeLine(vars[key]);
   });
 }
 
@@ -145,23 +142,28 @@ function buildSavedByTrailer({ userName, userLogin }: SavedByVars): string | und
   return `${TRAILER_KEY}: ${name || login}`;
 }
 
+function stripSavedByTrailers(message: string): string {
+  return message
+    .split(/\r\n|\r|\n/)
+    .filter((line) => !TRAILER_LINE.test(line))
+    .join('\n');
+}
+
 /**
- * Appends the `Grafana-saved-by:` git trailer to a commit message. Skips when
- * the message already contains a trailer (so templates / user comments that
- * spell it out themselves don't end up with a duplicate).
+ * Replaces any `Grafana-saved-by:` lines in a commit message (from a comment,
+ * template, or interpolated value) with a single trailer naming the supplied
+ * user, so the message can only ever attribute the signed-in user.
  */
 export function appendSavedByTrailer(message: string, vars: SavedByVars): string {
+  const stripped = stripSavedByTrailers(message);
   if (getFeatureFlagClient().getBooleanValue(FlagKeys.ProvisioningUserAttribution, false)) {
-    return message;
+    return stripped;
   }
   const trailer = buildSavedByTrailer(vars);
   if (!trailer) {
-    return message;
+    return stripped;
   }
-  if (TRAILER_PRESENT.test(message)) {
-    return message;
-  }
-  const trimmed = message.replace(/\s+$/, '');
+  const trimmed = stripped.replace(/\s+$/, '');
   if (!trimmed) {
     return trailer;
   }
