@@ -9,12 +9,12 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/grafana/pkg/infra/log"
+	"github.com/grafana/grafana/pkg/infra/metrics"
 	"github.com/grafana/grafana/pkg/middleware"
 	"github.com/grafana/grafana/pkg/middleware/loggermw"
 	"github.com/grafana/grafana/pkg/middleware/requestmeta"
@@ -185,7 +185,7 @@ func (s *frontendService) addMiddlewares(m *web.Mux) {
 }
 
 func (s *frontendService) registerRoutes(m *web.Mux) {
-	s.routeGet(m, "/metrics", promhttp.HandlerFor(s.promGatherer, promhttp.HandlerOpts{EnableOpenMetrics: true}))
+	s.routeGet(m, "/metrics", metrics.NewEndpointHandler(s.cfg, s.promGatherer, true))
 
 	// Frontend service doesn't (yet?) serve any assets, so explicitly 404
 	// them so we can get logs for them
