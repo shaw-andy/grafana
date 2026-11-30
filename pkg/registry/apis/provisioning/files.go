@@ -19,6 +19,7 @@ import (
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository/git"
 	"github.com/grafana/grafana/apps/provisioning/pkg/safepath"
 	"github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/resources"
 )
@@ -28,20 +29,26 @@ type filesConnector struct {
 	access                auth.AccessChecker
 	parsers               resources.ParserFactory
 	clients               resources.ClientFactory
+	lister                resources.ResourceLister
 	folderMetadataEnabled bool
 	// maxFileSize caps the size in bytes of files read from or written to the
 	// repository through this connector. <=0 disables the check.
 	maxFileSize int64
+	// writeLocks serializes quota-limited writes per repository, so that two
+	// writes cannot both count the same free slot.
+	writeLocks *repositoryLocks
 }
 
-func NewFilesConnector(getter RepoGetter, parsers resources.ParserFactory, clients resources.ClientFactory, access auth.AccessChecker, folderMetadataEnabled bool, maxFileSize int64) *filesConnector {
+func NewFilesConnector(getter RepoGetter, parsers resources.ParserFactory, clients resources.ClientFactory, lister resources.ResourceLister, access auth.AccessChecker, folderMetadataEnabled bool, maxFileSize int64) *filesConnector {
 	return &filesConnector{
 		getter:                getter,
 		parsers:               parsers,
 		clients:               clients,
+		lister:                lister,
 		access:                access,
 		folderMetadataEnabled: folderMetadataEnabled,
 		maxFileSize:           maxFileSize,
+		writeLocks:            newRepositoryLocks(),
 	}
 }
 
@@ -111,12 +118,6 @@ func (c *filesConnector) handleRequest(ctx context.Context, name string, r *http
 		}
 	}
 
-	dualReadWriter, authorizer, err := c.createDualReadWriter(ctx, repo, readWriter)
-	if err != nil {
-		responder.Error(err)
-		return
-	}
-
 	opts, err := c.parseRequestOptions(r, name, repo)
 	if err != nil {
 		responder.Error(apierrors.NewBadRequest(err.Error()))
@@ -139,13 +140,23 @@ func (c *filesConnector) handleRequest(ctx context.Context, name string, r *http
 	}
 
 	// Enforce quota for write operations
+	var quotaCheck resources.QuotaCheck
 	if r.Method == http.MethodPost || r.Method == http.MethodPut {
 		// Post with Original Path is a move operation
 		isCreate := r.Method == http.MethodPost && opts.OriginalPath == ""
-		if err := checkQuota(repo, isCreate); err != nil {
+		check, release, err := c.acquireQuota(ctx, repo, isCreate)
+		if err != nil {
 			respondWithError(responder, err)
 			return
 		}
+		defer release()
+		quotaCheck = check
+	}
+
+	dualReadWriter, authorizer, err := c.createDualReadWriter(ctx, repo, readWriter, quotaCheck)
+	if err != nil {
+		responder.Error(err)
+		return
 	}
 
 	obj, err := c.handleMethodRequest(ctx, r, opts, isDir, dualReadWriter, readWriter, authorizer)
@@ -167,7 +178,7 @@ func (c *filesConnector) handleRequest(ctx context.Context, name string, r *http
 // createDualReadWriter sets up the dual read writer with all required dependencies.
 // It also returns the authorizer so callers that bypass the dual read/write path
 // (raw file reads, etc.) can run their own authorization checks.
-func (c *filesConnector) createDualReadWriter(ctx context.Context, repo repository.Repository, readWriter repository.ReaderWriter) (*resources.DualReadWriter, resources.Authorizer, error) {
+func (c *filesConnector) createDualReadWriter(ctx context.Context, repo repository.Repository, readWriter repository.ReaderWriter, quotaCheck resources.QuotaCheck) (*resources.DualReadWriter, resources.Authorizer, error) {
 	parser, err := c.parsers.GetParser(ctx, readWriter)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get parser: %w", err)
@@ -185,7 +196,7 @@ func (c *filesConnector) createDualReadWriter(ctx context.Context, repo reposito
 
 	folders := resources.NewFolderManager(readWriter, folderClient, resources.NewEmptyFolderTree(), folderGVK, resources.WithFolderMetadataEnabled(c.folderMetadataEnabled))
 	authorizer := resources.NewAuthorizer(repo.Config(), readWriter, c.access, clients, c.folderMetadataEnabled)
-	return resources.NewDualReadWriter(readWriter, parser, folders, authorizer, c.folderMetadataEnabled), authorizer, nil
+	return resources.NewDualReadWriter(readWriter, parser, folders, authorizer, c.folderMetadataEnabled, resources.WithQuotaCheck(quotaCheck)), authorizer, nil
 }
 
 // parseRequestOptions extracts options from the HTTP request.
@@ -429,26 +440,82 @@ func (c *filesConnector) listFolderFiles(ctx context.Context, filePath string, r
 	return &provisioning.FileList{Items: items}, nil
 }
 
-// checkQuota verifies that the repository resource quota allows the operation.
-func checkQuota(repo repository.Repository, isCreate bool) error {
+// acquireQuota enforces the repository resource quota against the number of
+// resources the repository manages right now. The ResourceQuota condition is not
+// used: it is only rewritten at the end of a pull job.
+//
+// When a limit is set, the repository's write lock is held until release is
+// called, so the returned check stays valid for the whole write. The check must
+// run before the write touches the repository.
+func (c *filesConnector) acquireQuota(ctx context.Context, repo repository.Repository, isCreate bool) (resources.QuotaCheck, func(), error) {
 	cfg := repo.Config()
-	conditions := cfg.Status.Conditions
-
-	if quotas.IsQuotaExceeded(conditions) {
-		return apierrors.NewForbidden(
-			provisioning.RepositoryResourceInfo.GroupResource(),
-			cfg.Name,
-			quotas.NewQuotaExceededError(fmt.Errorf("quota exceeded")))
+	quota := cfg.Status.Quota
+	if quota.MaxResourcesPerRepository == 0 {
+		return nil, func() {}, nil
 	}
 
-	if quotas.IsQuotaReached(conditions) && isCreate {
-		return apierrors.NewForbidden(
-			provisioning.RepositoryResourceInfo.GroupResource(),
-			cfg.Name,
-			quotas.NewQuotaExceededError(fmt.Errorf("would exceced quota")))
+	release, err := c.writeLocks.lock(ctx, cfg.Namespace+"/"+cfg.Name)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	return nil
+	usage, err := c.managedUsage(ctx, cfg)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+
+	if err := checkQuota(cfg, quota, usage, 0); err != nil {
+		release()
+		return nil, nil, err
+	}
+	if isCreate {
+		if err := checkQuota(cfg, quota, usage, 1); err != nil {
+			release()
+			return nil, nil, err
+		}
+	}
+
+	check := func(_ context.Context, added int64) error {
+		return checkQuota(cfg, quota, usage, added)
+	}
+	return check, release, nil
+}
+
+// managedUsage counts the resources currently managed by the repository.
+func (c *filesConnector) managedUsage(ctx context.Context, cfg *provisioning.Repository) (quotas.Usage, error) {
+	ctx, _, err := identity.WithProvisioningIdentity(ctx, cfg.Namespace)
+	if err != nil {
+		return quotas.Usage{}, fmt.Errorf("unable to use provisioning identity: %w", err)
+	}
+	stats, err := c.lister.Stats(ctx, cfg.Namespace, cfg.Name)
+	if err != nil {
+		return quotas.Usage{}, fmt.Errorf("count managed resources: %w", err)
+	}
+
+	var counts []provisioning.ResourceCount
+	for _, m := range stats.Managed {
+		if m.Kind == utils.ManagerKindRepo && m.Identity == cfg.Name {
+			counts = append(counts, m.Stats...)
+		}
+	}
+	return quotas.NewQuotaUsageFromStats(counts), nil
+}
+
+// checkQuota refuses a write that would leave more than the allowed number of
+// managed resources once added resources are created.
+func checkQuota(cfg *provisioning.Repository, quota provisioning.QuotaStatus, usage quotas.Usage, added int64) error {
+	if quotas.WouldStayWithinQuota(quota, usage, added) {
+		return nil
+	}
+	msg := fmt.Sprintf("quota exceeded: %d/%d resources", usage.TotalResources, quota.MaxResourcesPerRepository)
+	if added > 0 {
+		msg = fmt.Sprintf("would exceed quota: %d/%d resources", usage.TotalResources+added, quota.MaxResourcesPerRepository)
+	}
+	return apierrors.NewForbidden(
+		provisioning.RepositoryResourceInfo.GroupResource(),
+		cfg.Name,
+		quotas.NewQuotaExceededError(errors.New(msg)))
 }
 
 var (

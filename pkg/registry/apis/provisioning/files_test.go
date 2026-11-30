@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/grafana/grafana/apps/provisioning/pkg/apis/auth"
 	provisioningapi "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
+	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/resources"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -20,142 +22,137 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func TestCheckQuota(t *testing.T) {
+func TestAcquireQuota(t *testing.T) {
+	withinQuota := []metav1.Condition{{
+		Type:   provisioningapi.ConditionTypeResourceQuota,
+		Status: metav1.ConditionTrue,
+		Reason: provisioningapi.ReasonWithinQuota,
+	}}
+
 	tests := []struct {
-		name       string
-		conditions []metav1.Condition
-		isCreate   bool
-		expectErr  bool
+		name         string
+		limit        int64
+		managed      int64
+		isCreate     bool
+		expectErr    bool
+		allowedAdded int64 // largest number of added resources the returned check accepts
 	}{
-		{
-			name:       "no conditions allows create",
-			conditions: nil,
-			isCreate:   true,
-			expectErr:  false,
-		},
-		{
-			name:       "no conditions allows update",
-			conditions: nil,
-			isCreate:   false,
-			expectErr:  false,
-		},
-		{
-			name: "unlimited quota allows create",
-			conditions: []metav1.Condition{
-				{
-					Type:   provisioningapi.ConditionTypeResourceQuota,
-					Status: metav1.ConditionTrue,
-					Reason: provisioningapi.ReasonQuotaUnlimited,
-				},
-			},
-			isCreate:  true,
-			expectErr: false,
-		},
-		{
-			name: "unlimited quota allows update",
-			conditions: []metav1.Condition{
-				{
-					Type:   provisioningapi.ConditionTypeResourceQuota,
-					Status: metav1.ConditionTrue,
-					Reason: provisioningapi.ReasonQuotaUnlimited,
-				},
-			},
-			isCreate:  false,
-			expectErr: false,
-		},
-		{
-			name: "within quota allows create",
-			conditions: []metav1.Condition{
-				{
-					Type:   provisioningapi.ConditionTypeResourceQuota,
-					Status: metav1.ConditionTrue,
-					Reason: provisioningapi.ReasonWithinQuota,
-				},
-			},
-			isCreate:  true,
-			expectErr: false,
-		},
-		{
-			name: "within quota allows update",
-			conditions: []metav1.Condition{
-				{
-					Type:   provisioningapi.ConditionTypeResourceQuota,
-					Status: metav1.ConditionTrue,
-					Reason: provisioningapi.ReasonWithinQuota,
-				},
-			},
-			isCreate:  false,
-			expectErr: false,
-		},
-		{
-			name: "quota reached blocks create",
-			conditions: []metav1.Condition{
-				{
-					Type:   provisioningapi.ConditionTypeResourceQuota,
-					Status: metav1.ConditionTrue,
-					Reason: provisioningapi.ReasonQuotaReached,
-				},
-			},
-			isCreate:  true,
-			expectErr: true,
-		},
-		{
-			name: "quota reached allows update",
-			conditions: []metav1.Condition{
-				{
-					Type:   provisioningapi.ConditionTypeResourceQuota,
-					Status: metav1.ConditionTrue,
-					Reason: provisioningapi.ReasonQuotaReached,
-				},
-			},
-			isCreate:  false,
-			expectErr: false,
-		},
-		{
-			name: "quota exceeded blocks create",
-			conditions: []metav1.Condition{
-				{
-					Type:   provisioningapi.ConditionTypeResourceQuota,
-					Status: metav1.ConditionFalse,
-					Reason: provisioningapi.ReasonQuotaExceeded,
-				},
-			},
-			isCreate:  true,
-			expectErr: true,
-		},
-		{
-			name: "quota exceeded blocks update",
-			conditions: []metav1.Condition{
-				{
-					Type:   provisioningapi.ConditionTypeResourceQuota,
-					Status: metav1.ConditionFalse,
-					Reason: provisioningapi.ReasonQuotaExceeded,
-				},
-			},
-			isCreate:  false,
-			expectErr: true,
-		},
+		{name: "under the limit allows create", limit: 3, managed: 2, isCreate: true, allowedAdded: 1},
+		{name: "under the limit allows update", limit: 3, managed: 1, isCreate: false, allowedAdded: 2},
+		{name: "at the limit blocks create", limit: 3, managed: 3, isCreate: true, expectErr: true},
+		{name: "at the limit allows update that adds nothing", limit: 3, managed: 3, isCreate: false, allowedAdded: 0},
+		{name: "over the limit blocks create", limit: 1, managed: 2, isCreate: true, expectErr: true},
+		{name: "over the limit blocks update", limit: 1, managed: 2, isCreate: false, expectErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := repository.NewMockRepository(t)
 			repo.On("Config").Return(&provisioningapi.Repository{
+				ObjectMeta: metav1.ObjectMeta{Name: "repo", Namespace: "default"},
 				Status: provisioningapi.RepositoryStatus{
-					Conditions: tt.conditions,
+					// The saved condition is stale; only the live count matters.
+					Conditions: withinQuota,
+					Quota:      provisioningapi.QuotaStatus{MaxResourcesPerRepository: tt.limit},
 				},
 			})
+			lister := resources.NewMockResourceLister(t)
+			lister.EXPECT().Stats(mock.Anything, "default", "repo").Return(managedStats("repo", tt.managed), nil)
+			connector := &filesConnector{lister: lister, writeLocks: newRepositoryLocks()}
 
-			err := checkQuota(repo, tt.isCreate)
-
+			check, release, err := connector.acquireQuota(context.Background(), repo, tt.isCreate)
 			if tt.expectErr {
 				require.Error(t, err)
 				assert.True(t, apierrors.IsForbidden(err), "error should be Forbidden, got: %v", err)
-			} else {
-				require.NoError(t, err)
+				assert.Contains(t, err.Error(), "quota")
+				assertRepositoryUnlocked(t, connector, "default/repo")
+				return
 			}
+			require.NoError(t, err)
+			defer release()
+
+			require.NoError(t, check(context.Background(), tt.allowedAdded))
+			err = check(context.Background(), tt.allowedAdded+1)
+			require.Error(t, err)
+			assert.True(t, apierrors.IsForbidden(err), "error should be Forbidden, got: %v", err)
 		})
 	}
+
+	t.Run("unlimited quota skips counting", func(t *testing.T) {
+		repo := repository.NewMockRepository(t)
+		repo.On("Config").Return(&provisioningapi.Repository{
+			ObjectMeta: metav1.ObjectMeta{Name: "repo", Namespace: "default"},
+		})
+		connector := &filesConnector{lister: resources.NewMockResourceLister(t), writeLocks: newRepositoryLocks()}
+
+		check, release, err := connector.acquireQuota(context.Background(), repo, true)
+		require.NoError(t, err)
+		defer release()
+		assert.Nil(t, check)
+	})
+
+	t.Run("counting failure refuses the write", func(t *testing.T) {
+		repo := repository.NewMockRepository(t)
+		repo.On("Config").Return(&provisioningapi.Repository{
+			ObjectMeta: metav1.ObjectMeta{Name: "repo", Namespace: "default"},
+			Status: provisioningapi.RepositoryStatus{
+				Quota: provisioningapi.QuotaStatus{MaxResourcesPerRepository: 3},
+			},
+		})
+		lister := resources.NewMockResourceLister(t)
+		lister.EXPECT().Stats(mock.Anything, "default", "repo").Return(nil, errors.New("index unavailable"))
+		connector := &filesConnector{lister: lister, writeLocks: newRepositoryLocks()}
+
+		_, _, err := connector.acquireQuota(context.Background(), repo, true)
+		require.Error(t, err)
+		assertRepositoryUnlocked(t, connector, "default/repo")
+	})
+
+	t.Run("a second write waits until the first releases the repository", func(t *testing.T) {
+		repo := repository.NewMockRepository(t)
+		repo.On("Config").Return(&provisioningapi.Repository{
+			ObjectMeta: metav1.ObjectMeta{Name: "repo", Namespace: "default"},
+			Status: provisioningapi.RepositoryStatus{
+				Quota: provisioningapi.QuotaStatus{MaxResourcesPerRepository: 3},
+			},
+		})
+		lister := resources.NewMockResourceLister(t)
+		lister.EXPECT().Stats(mock.Anything, "default", "repo").Return(managedStats("repo", 2), nil)
+		connector := &filesConnector{lister: lister, writeLocks: newRepositoryLocks()}
+
+		_, release, err := connector.acquireQuota(context.Background(), repo, true)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, _, err = connector.acquireQuota(ctx, repo, true)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		release()
+		_, release, err = connector.acquireQuota(context.Background(), repo, true)
+		require.NoError(t, err)
+		release()
+		assertRepositoryUnlocked(t, connector, "default/repo")
+	})
+}
+
+func managedStats(repo string, count int64) *provisioningapi.ResourceStats {
+	return &provisioningapi.ResourceStats{
+		Managed: []provisioningapi.ManagerStats{{
+			Kind:     utils.ManagerKindRepo,
+			Identity: repo,
+			Stats: []provisioningapi.ResourceCount{
+				{Group: "dashboard.grafana.app", Resource: "dashboards", Count: count},
+			},
+		}},
+	}
+}
+
+func assertRepositoryUnlocked(t *testing.T, connector *filesConnector, key string) {
+	t.Helper()
+	connector.writeLocks.mu.Lock()
+	defer connector.writeLocks.mu.Unlock()
+	assert.NotContains(t, connector.writeLocks.locks, key)
 }
 
 // A missing ref surfaces from the git layer as ErrRefNotFound wrapped by fmt.Errorf
