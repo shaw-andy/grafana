@@ -12,7 +12,7 @@ import { type DataSourceRef, TableCellDisplayMode } from '@grafana/schema';
 import { type CustomCellRendererProps, TextLink } from '@grafana/ui';
 
 import { PANEL_STYLES } from '../../home/Insights';
-import { createRelativeUrl } from '../../utils/url';
+import { rulesNav } from '../../utils/navigation';
 import { InsightsMenuButton } from '../InsightsMenuButton';
 
 const RULE_UID_FIELD_NAME = 'ruleUID';
@@ -122,10 +122,14 @@ export function getMostFiredInstancesScene(datasource: DataSourceRef, panelTitle
 
 function RuleLink({ value, frame, rowIndex }: CustomCellRendererProps) {
   const ruleUIDs = frame.fields.find((field) => field.name === RULE_UID_FIELD_NAME);
-  const ruleUID = ruleUIDs?.values[rowIndex];
+  const ruleViewUrl = rulesNav.grafanaRuleViewLink(ruleUIDs?.values[rowIndex]);
+
+  if (!ruleViewUrl) {
+    return <span>{String(value)}</span>;
+  }
 
   return (
-    <TextLink color="primary" external href={createRelativeUrl(`/alerting/grafana/${ruleUID}/view`)} inline={false}>
+    <TextLink color="primary" external href={ruleViewUrl} inline={false}>
       {String(value)}
     </TextLink>
   );

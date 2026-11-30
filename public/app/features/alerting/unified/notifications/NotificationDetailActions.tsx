@@ -12,6 +12,7 @@ import { useGlobalContactPointAbility } from '../hooks/abilities/alertmanager/us
 import { useGlobalSilenceAbility } from '../hooks/abilities/alertmanager/useSilenceAbility';
 import { ContactPointAction, SilenceAction } from '../hooks/abilities/types';
 import { isLocalDevEnv, isOpenSourceEdition, makeLabelBasedSilenceLink } from '../utils/misc';
+import { isGrafanaRuleUID, rulesNav } from '../utils/navigation';
 import { createRelativeUrl } from '../utils/url';
 
 type NotificationEntry = CreateNotificationqueryNotificationEntry;
@@ -29,7 +30,7 @@ export function NotificationActionsMenu({ notification }: NotificationActionsMen
 
   const hasSilenceableLabels = notification.groupLabels && Object.keys(notification.groupLabels).length > 0;
 
-  const ruleUIDs = notification.ruleUIDs ?? [];
+  const ruleUIDs = (notification.ruleUIDs ?? []).filter(isGrafanaRuleUID);
 
   const menuItems = (
     <>
@@ -57,7 +58,7 @@ export function NotificationActionsMenu({ notification }: NotificationActionsMen
         <Menu.Item
           label={t('alerting.notification-detail.menu-view-rule', 'View alert rule')}
           icon="bell"
-          url={`/alerting/grafana/${ruleUIDs[0]}/view`}
+          url={rulesNav.grafanaRuleViewLink(ruleUIDs[0], undefined, { skipSubPath: true })}
         />
       )}
       {ruleUIDs.length > 1 &&
@@ -68,7 +69,7 @@ export function NotificationActionsMenu({ notification }: NotificationActionsMen
               n: index + 1,
             })}
             icon="bell"
-            url={`/alerting/grafana/${uid}/view`}
+            url={rulesNav.grafanaRuleViewLink(uid, undefined, { skipSubPath: true })}
           />
         ))}
       <Menu.Divider />

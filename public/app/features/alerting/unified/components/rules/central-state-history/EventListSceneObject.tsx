@@ -31,8 +31,7 @@ import { AITriageButtonComponent } from '../../../enterprise-components/AI/AIGen
 import { usePagination } from '../../../hooks/usePagination';
 import { useSlowQuery } from '../../../hooks/useSlowQuery';
 import { combineMatcherStrings } from '../../../utils/alertmanager';
-import { GRAFANA_RULES_SOURCE_NAME } from '../../../utils/datasource';
-import { createRelativeUrl } from '../../../utils/url';
+import { rulesNav } from '../../../utils/navigation';
 import { CollapseToggle } from '../../CollapseToggle';
 import { type LogRecord } from '../state-history/common';
 
@@ -282,10 +281,10 @@ function AlertRuleName({ labels, ruleUID }: AlertRuleNameProps) {
       </Text>
     );
   }
-  const ruleViewUrl = createRelativeUrl(`/alerting/${GRAFANA_RULES_SOURCE_NAME}/${ruleUID}/view`, {
-    tab: 'history',
-    returnTo,
-  });
+  const ruleViewUrl = rulesNav.grafanaRuleViewLink(ruleUID, { tab: 'history', returnTo });
+  if (!ruleViewUrl) {
+    return <Text>{alertRuleName}</Text>;
+  }
   return (
     <Tooltip content={alertRuleName ?? ''}>
       <a href={ruleViewUrl} className={styles.alertName}>

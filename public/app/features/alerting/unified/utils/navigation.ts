@@ -150,7 +150,27 @@ export const rulesNav = {
       params,
       { skipSubPath: options?.skipSubPath }
     ),
+  /**
+   * Creates a link to the details page of a Grafana-managed rule, or returns undefined when the UID is not a valid
+   * Grafana rule UID. Use this for UIDs read from untrusted data such as state or notification history entries.
+   */
+  grafanaRuleViewLink: (ruleUID: unknown, params?: QueryParams, options?: { skipSubPath?: boolean }) => {
+    if (!isGrafanaRuleUID(ruleUID)) {
+      return undefined;
+    }
+    return createRelativeUrl(`/alerting/grafana/${encodeURIComponent(ruleUID)}/view`, params, {
+      skipSubPath: options?.skipSubPath,
+    });
+  },
 };
+
+// Mirrors the backend rule UID validation (util.ValidateUID). Anything else, such as '/', '?', '#', '\' or '..',
+// would change where a link built from the UID points to.
+const GRAFANA_RULE_UID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+
+export function isGrafanaRuleUID(value: unknown): value is string {
+  return typeof value === 'string' && GRAFANA_RULE_UID_PATTERN.test(value);
+}
 
 export const notificationPolicies = {
   viewLink: (matchers: ObjectMatcher[], alertmanagerSourceName?: string) => {
