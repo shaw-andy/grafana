@@ -258,3 +258,162 @@ describe('PluginDetailsPanel', () => {
     expect(screen.queryByText('Plugin insights')).not.toBeInTheDocument();
   });
 });
+
+const originalAppUrl = config.appUrl;
+const originalAppSubUrl = config.appSubUrl;
+
+beforeEach(() => {
+  config.appUrl = `${window.location.origin}/`;
+  config.appSubUrl = '';
+});
+
+afterEach(() => {
+  config.appUrl = originalAppUrl;
+  config.appSubUrl = originalAppSubUrl;
+});
+
+/**
+ * Plugin metadata URLs that still refer to this Grafana server after sanitizeUrl runs.
+ * The browser resolves them against the open page.
+ */
+function pluginChosenServerUrls(): Array<[string, string]> {
+  const { origin, host } = window.location;
+  return [
+    ['relative logout', '/logout'],
+    ['relative organization switch', '/profile/switch-org/2'],
+    ['relative logout that already has a query', '/logout?foo=1'],
+    ['slash encoded as an html entity', '&#47;logout'],
+    ['leading whitespace before logout', ' /logout'],
+    ['leading newline before logout', '\n/logout'],
+    ['protocol-relative logout', `//${host}/logout`],
+    ['protocol-relative organization switch', `//${host}/profile/switch-org/2`],
+    ['absolute logout', `${origin}/logout`],
+    ['absolute organization switch', `${origin}/profile/switch-org/2`],
+    ['uppercase scheme and host', `HTTP://${host.toUpperCase()}/logout`],
+    ['userinfo before this host', `http://attacker@${host}/logout`],
+    ['https on this host', `https://${host}/logout`],
+    ['logout under a subpath', '/grafana/logout'],
+    ['organization switch under a subpath', '/grafana/profile/switch-org/2'],
+  ];
+}
+
+function pluginWithMetadataUrls(urls: {
+  links?: Array<{ name: string; url: string }>;
+  repositoryUrl?: string;
+  raiseAnIssueUrl?: string;
+  licenseUrl?: string;
+  documentationUrl?: string;
+  sponsorshipUrl?: string;
+}): CatalogPlugin {
+  return {
+    ...mockPlugin,
+    details: {
+      ...mockPlugin.details!,
+      links: urls.links ?? [],
+      repositoryUrl: urls.repositoryUrl,
+      raiseAnIssueUrl: urls.raiseAnIssueUrl,
+      licenseUrl: urls.licenseUrl,
+      documentationUrl: urls.documentationUrl,
+      sponsorshipUrl: urls.sponsorshipUrl,
+    },
+  };
+}
+
+/** Href values the browser would request on this Grafana server, or with a script scheme. */
+function sameServerNavigations(root: ParentNode): string[] {
+  const here = window.location.hostname;
+  return Array.from(root.querySelectorAll('a')).flatMap((anchor) => {
+    const raw = anchor.getAttribute('href');
+    if (raw == null) {
+      return [];
+    }
+    let resolved: URL;
+    try {
+      resolved = new URL(anchor.href);
+    } catch {
+      return [anchor.href];
+    }
+    if (resolved.protocol === 'javascript:' || resolved.protocol === 'data:' || resolved.protocol === 'vbscript:') {
+      return [anchor.href];
+    }
+    if (resolved.hostname === here) {
+      return [anchor.href];
+    }
+    return [];
+  });
+}
+
+describe('PluginDetailsPanel plugin metadata links', () => {
+  it.each(pluginChosenServerUrls())(
+    'does not request this Grafana server for a custom plugin link that is a %s',
+    async (_label, url) => {
+      const { user, container } = render(
+        <PluginDetailsPanel
+          plugin={pluginWithMetadataUrls({
+            links: [
+              { name: 'Documentation', url },
+              { name: 'Website', url: 'https://docs.example.com/attacker-datasource' },
+            ],
+          })}
+          pluginExtentionsInfo={mockInfo}
+        />
+      );
+
+      const documentation = screen.queryByRole('link', { name: /documentation/i });
+      if (documentation) {
+        await user.click(documentation);
+      }
+
+      expect(sameServerNavigations(container)).toEqual([]);
+      const website = screen.getByRole('link', { name: /website/i });
+      expect(new URL((website as HTMLAnchorElement).href).hostname).toBe('docs.example.com');
+    }
+  );
+
+  it.each([
+    ['repository', 'repositoryUrl'],
+    ['raise an issue', 'raiseAnIssueUrl'],
+    ['license', 'licenseUrl'],
+    ['documentation', 'documentationUrl'],
+    ['sponsorship', 'sponsorshipUrl'],
+  ] as const)('does not request this Grafana server for the %s metadata url', async (_label, field) => {
+    const { container } = render(
+      <PluginDetailsPanel
+        plugin={pluginWithMetadataUrls({ [field]: '/profile/switch-org/2' })}
+        pluginExtentionsInfo={mockInfo}
+      />
+    );
+
+    expect(sameServerNavigations(container)).toEqual([]);
+  });
+
+  it('keeps an external https custom link', async () => {
+    const { user, container } = render(
+      <PluginDetailsPanel
+        plugin={pluginWithMetadataUrls({
+          links: [{ name: 'Documentation', url: 'https://docs.example.com/attacker-datasource' }],
+        })}
+        pluginExtentionsInfo={mockInfo}
+      />
+    );
+
+    const documentation = screen.getByRole('link', { name: /documentation/i });
+    await user.click(documentation);
+
+    expect(sameServerNavigations(container)).toEqual([]);
+    expect(new URL((documentation as HTMLAnchorElement).href).hostname).toBe('docs.example.com');
+  });
+
+  it('does not leave a javascript custom link as a script url', () => {
+    const { container } = render(
+      <PluginDetailsPanel
+        plugin={pluginWithMetadataUrls({
+          links: [{ name: 'Documentation', url: 'javascript:alert(1)' }],
+        })}
+        pluginExtentionsInfo={mockInfo}
+      />
+    );
+
+    expect(sameServerNavigations(container)).toEqual([]);
+  });
+});
