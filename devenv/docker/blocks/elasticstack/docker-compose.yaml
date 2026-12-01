@@ -1,26 +1,49 @@
+# You need to export ELASTIC_PASSWORD (at least 6 characters) before starting this block.
+# It is the password of the 'elastic' and 'kibana_system' users, and the gdev-elasticsearch data sources read it too.
 
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:${elastic_version}
     environment:
       - "discovery.type=single-node"
       - "xpack.license.self_generated.type=basic"
-      - "xpack.security.enabled=false"
+      - "xpack.security.enabled=true"
+      - "ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?export ELASTIC_PASSWORD to set the password of the elastic user}"
       - 'ES_JAVA_OPTS=-XX:UseSVE=0'
       - 'CLI_JAVA_OPTS=-XX:UseSVE=0'
     ports:
-      - 9200:9200
+      - "127.0.0.1:9200:9200"
+
+  # Kibana must not use the elastic superuser, so give the built-in kibana_system user the same password.
+  elasticsearch-setup:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${elastic_version}
+    environment:
+      - "ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?export ELASTIC_PASSWORD to set the password of the elastic user}"
+    entrypoint: ["bash", "-c"]
+    command:
+      - >-
+        until curl -sf -o /dev/null -u "elastic:$${ELASTIC_PASSWORD}"
+        -X POST -H 'content-type: application/json'
+        -d "{\"password\":\"$${ELASTIC_PASSWORD}\"}"
+        http://elasticsearch:9200/_security/user/kibana_system/_password;
+        do sleep 2; done
+    depends_on:
+      - elasticsearch
 
   kibana:
     image: docker.elastic.co/kibana/kibana:${elastic_version}
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - "ELASTICSEARCH_PASSWORD=${ELASTIC_PASSWORD:?export ELASTIC_PASSWORD to set the password of the elastic user}"
     ports:
-      - 5601:5601
+      - "127.0.0.1:5601:5601"
 
   metricbeat-host:
     image: docker.elastic.co/beats/metricbeat-oss:${elastic_version}
     command: metricbeat -e -strict.perms=false
     user: root
+    environment:
+      - "ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?export ELASTIC_PASSWORD to set the password of the elastic user}"
     volumes:
       - ./docker/blocks/elasticstack/metricbeat.yml:/usr/share/metricbeat/metricbeat.yml:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -28,6 +51,8 @@
   filebeat-host:
     image: docker.elastic.co/beats/filebeat-oss:${elastic_version}
     command: filebeat -e -strict.perms=false
+    environment:
+      - "ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?export ELASTIC_PASSWORD to set the password of the elastic user}"
     volumes:
       - ./docker/blocks/elasticstack/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
       # - /var/log:/var/log:ro

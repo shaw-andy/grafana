@@ -1,4 +1,6 @@
 # You need to run 'sysctl -w vm.max_map_count=262144' on the host machine
+# You need to export ELASTIC_PASSWORD (at least 6 characters) before starting this block.
+# It is the password of the 'elastic' user, and the gdev-elasticsearch data sources read it too.
 
   elastic:
     image: docker.elastic.co/elasticsearch/elasticsearch:${elastic_version}
@@ -6,13 +8,16 @@
     environment:
       - "discovery.type=single-node"
       - "xpack.license.self_generated.type=basic"
-      - "xpack.security.enabled=false"
+      - "xpack.security.enabled=true"
+      - "ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?export ELASTIC_PASSWORD to set the password of the elastic user}"
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
 
   elastic-data:
     build: docker/blocks/elastic/data
     command: node /home/node/data.js http://elastic:9200
+    environment:
+      - "ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?export ELASTIC_PASSWORD to set the password of the elastic user}"
     depends_on:
       - elastic
     # elastic starts slowly, the first couple start of data.js

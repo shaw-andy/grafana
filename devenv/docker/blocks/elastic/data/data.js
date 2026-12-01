@@ -6,6 +6,11 @@ if (process.argv.length !== 3) {
 
 const ELASTIC_BASE_URL = process.argv[2];
 
+const ELASTIC_PASSWORD = process.env.ELASTIC_PASSWORD;
+if (!ELASTIC_PASSWORD) {
+  throw new Error('missing ELASTIC_PASSWORD environment variable');
+}
+
 // helper function, do a http request
 async function jsonRequest(data, method, url, expectedStatusCode) {
   return new Promise((resolve, reject) => {
@@ -16,6 +21,7 @@ async function jsonRequest(data, method, url, expectedStatusCode) {
         port: url.port,
         path: `${url.pathname}${url.search}`,
         method,
+        auth: `elastic:${ELASTIC_PASSWORD}`,
         headers: { 'content-type': 'application/json' },
       },
       (res) => {
