@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/client-go/dynamic"
 
@@ -129,16 +130,120 @@ func (s *cascadeDeleteStorage) Delete(ctx context.Context, name string, deleteVa
 	if err != nil {
 		return nil, false, err
 	}
-	rootParent := ""
-	if meta, mErr := utils.MetaAccessor(obj); mErr == nil {
-		rootParent = meta.GetFolder()
-	}
-
 	// Run the cascade under a service identity: searcher.Search is GET-scoped to the requester, so a
 	// user authorized to force-delete the folder but not to see every contained resource would
 	// otherwise enumerate (and thus delete) only the visible subset, orphaning the rest.
 	cascadeCtx := identity.WithServiceIdentityContext(ctx, ns.OrgID)
-	return s.cascadeDelete(cascadeCtx, user, ns.Value, rootParent, name, cascadeDeleteOptions(options), true)
+
+	// Authorize the whole subtree as the requester before anything is mutated, recording each
+	// folder's identity at authorization. The delete phase acts only on those recorded folders and
+	// refuses any whose identity has changed, so the service identity never removes a folder the
+	// requester was not authorized to delete.
+	root, err := s.authorizeSubtree(cascadeCtx, user, ns.Value, obj, "", true)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := s.verifySubtree(cascadeCtx, root, true); err != nil {
+		return nil, false, err
+	}
+	return s.cascadeDelete(cascadeCtx, ns.Value, root, cascadeDeleteOptions(options), true)
+}
+
+// cascadeNode is a folder authorized for deletion, with the identity it had when authorized.
+type cascadeNode struct {
+	name     string
+	uid      types.UID
+	parent   string
+	children []*cascadeNode
+}
+
+// matches returns a Conflict unless obj is still the folder that was authorized: the same UID under
+// the same parent. Folder permissions are inherited from the parent, so a move invalidates the
+// authorization decision.
+func (n *cascadeNode) matches(obj runtime.Object) error {
+	meta, err := utils.MetaAccessor(obj)
+	if err != nil {
+		return err
+	}
+	if meta.GetUID() != n.uid || meta.GetFolder() != n.parent {
+		return apierrors.NewConflict(foldersv1.FolderResourceInfo.GroupResource(), n.name,
+			errors.New("folder changed after it was authorized for deletion"))
+	}
+	return nil
+}
+
+// authorizeSubtree authorizes the requester to delete obj and everything under it, returning the
+// authorized tree. Child folders are enumerated once here; the delete phase never re-lists them. A
+// child that no longer exists, or whose stored parent is no longer this folder (stale index), is not
+// part of the subtree and is skipped.
+func (s *cascadeDeleteStorage) authorizeSubtree(ctx context.Context, user identity.Requester, namespace string, obj runtime.Object, expectedParent string, requested bool) (*cascadeNode, error) {
+	meta, err := utils.MetaAccessor(obj)
+	if err != nil {
+		return nil, err
+	}
+	node := &cascadeNode{name: meta.GetName(), uid: meta.GetUID(), parent: meta.GetFolder()}
+	if !requested && node.parent != expectedParent {
+		logging.FromContext(ctx).Debug("Skipping folder no longer under its listed parent", "folder", node.name, "listed_parent", expectedParent, "parent", node.parent)
+		return nil, nil
+	}
+
+	if err := s.checkFolderDeleteAccess(ctx, user, namespace, node.name, node.parent); err != nil {
+		return nil, err
+	}
+	// Authorize the requester to delete this folder's contained resources, mirroring the per-folder
+	// permissions legacy enforced (plus variables:delete when global variables are enabled).
+	if err := s.checkFolderContentsAccess(ctx, user, namespace, node.name, node.parent); err != nil {
+		return nil, err
+	}
+
+	children, err := s.childFolders(ctx, namespace, node.name)
+	if err != nil {
+		return nil, err
+	}
+	for _, child := range children {
+		childObj, err := s.Get(ctx, child, &metav1.GetOptions{})
+		if err != nil {
+			// A stale or already-deleted child is skipped idempotently instead of 403-ing on an
+			// un-walkable inheritance chain.
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, err
+		}
+		childNode, err := s.authorizeSubtree(ctx, user, namespace, childObj, node.name, false)
+		if err != nil {
+			return nil, err
+		}
+		if childNode != nil {
+			node.children = append(node.children, childNode)
+		}
+	}
+	return node, nil
+}
+
+// verifySubtree refuses the cascade before any mutation if an authorized folder changed while the
+// rest of the subtree was being authorized. Children that disappeared in the meantime are skipped.
+func (s *cascadeDeleteStorage) verifySubtree(ctx context.Context, node *cascadeNode, requested bool) error {
+	if err := s.verifyNode(ctx, node); err != nil {
+		if apierrors.IsNotFound(err) && !requested {
+			return nil
+		}
+		return err
+	}
+	for _, child := range node.children {
+		if err := s.verifySubtree(ctx, child, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *cascadeDeleteStorage) verifyNode(ctx context.Context, node *cascadeNode) error {
+	obj, err := s.Get(ctx, node.name, &metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	return node.matches(obj)
 }
 
 // cascadeDeleteOptions returns the options reused for descendant deletes, carrying only the
@@ -173,37 +278,34 @@ func checkDeletePreconditions(obj runtime.Object, options *metav1.DeleteOptions)
 	return nil
 }
 
-// cascadeDelete deletes the folder and its descendants depth-first (validation already ran in
-// Delete).
+// cascadeDelete deletes the authorized folder tree depth-first (validation and authorization already
+// ran in Delete). Every folder write is bound to the identity recorded at authorization.
 //
 // requested param marks whether we are deleting the requested folder or not. We suppress
 // NotFound errors for children, since they might be already deleted or a stale search-index entry,
 // but we keep the error for the user-requested folder.
-func (s *cascadeDeleteStorage) cascadeDelete(ctx context.Context, user identity.Requester, namespace, parentUID, name string, options *metav1.DeleteOptions, requested bool) (runtime.Object, bool, error) {
-	if err := s.markTerminating(ctx, name, options); err != nil {
+func (s *cascadeDeleteStorage) cascadeDelete(ctx context.Context, namespace string, node *cascadeNode, options *metav1.DeleteOptions, requested bool) (runtime.Object, bool, error) {
+	name := node.name
+	if err := s.markTerminating(ctx, node, options); err != nil {
 		if apierrors.IsNotFound(err) && !requested {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
 
-	// Authorize the requester to delete this folder's contained resources, mirroring the per-folder
-	// permissions legacy enforced (plus variables:delete when global variables are enabled). Runs
-	// after the NotFound skip so a stale or already-deleted child folder is skipped idempotently
-	// instead of 403-ing on an un-walkable inheritance chain.
-	if err := s.checkFolderContentsAccess(ctx, user, namespace, name, parentUID); err != nil {
-		return nil, false, err
-	}
-
-	children, err := s.childFolders(ctx, namespace, name)
-	if err != nil {
-		return nil, false, err
-	}
-
-	for _, child := range children {
-		if _, _, err := s.cascadeDelete(ctx, user, namespace, name, child, options, false); err != nil {
+	for _, child := range node.children {
+		if _, _, err := s.cascadeDelete(ctx, namespace, child, options, false); err != nil {
 			return nil, false, err
 		}
+	}
+
+	// Contents are swept by folder UID under the service identity, so re-confirm the folder is still
+	// the authorized one after the (possibly long) descent into its children.
+	if err := s.verifyNode(ctx, node); err != nil {
+		if apierrors.IsNotFound(err) && !requested {
+			return nil, false, nil
+		}
+		return nil, false, err
 	}
 
 	// Remove the dashboards contained directly in this folder before deleting the folder itself.
@@ -233,8 +335,16 @@ func (s *cascadeDeleteStorage) cascadeDelete(ctx context.Context, user identity.
 	}
 
 	// Delete this folder last. NotFound is success for children (idempotent), but the requested
-	// folder keeps its missing-resource error.
-	obj, async, err := s.Storage.Delete(ctx, name, nil, options)
+	// folder keeps its missing-resource error. The validation runs against the stored object inside
+	// the storage delete, so a folder moved or recreated since authorization is refused.
+	folderOpts := cascadeDeleteOptions(options)
+	if node.uid != "" {
+		uid := node.uid
+		folderOpts.Preconditions = &metav1.Preconditions{UID: &uid}
+	}
+	obj, async, err := s.Storage.Delete(ctx, name, func(_ context.Context, obj runtime.Object) error {
+		return node.matches(obj)
+	}, folderOpts)
 	if apierrors.IsNotFound(err) && !requested {
 		return obj, async, nil
 	}
@@ -407,9 +517,13 @@ func (s *cascadeDeleteStorage) variablesInFolder(ctx context.Context, namespace,
 
 // markTerminating stamps the terminating label on the folder so the in-progress subtree deletion is
 // observable before its leaves are removed. It honors the delete dry-run so a dry-run folder delete
-// does not actually mutate folders.
-func (s *cascadeDeleteStorage) markTerminating(ctx context.Context, name string, options *metav1.DeleteOptions) error {
+// does not actually mutate folders. The stamp is refused when the stored folder is no longer the one
+// that was authorized.
+func (s *cascadeDeleteStorage) markTerminating(ctx context.Context, node *cascadeNode, options *metav1.DeleteOptions) error {
 	objInfo := rest.DefaultUpdatedObjectInfo(nil, func(_ context.Context, newObj, oldObj runtime.Object) (runtime.Object, error) {
+		if err := node.matches(oldObj); err != nil {
+			return nil, err
+		}
 		// With a nil base object, DefaultUpdatedObjectInfo passes a nil newObj; mutate a copy of the
 		// existing folder instead.
 		obj := newObj
@@ -433,7 +547,7 @@ func (s *cascadeDeleteStorage) markTerminating(ctx context.Context, name string,
 	if options != nil {
 		updateOpts.DryRun = options.DryRun
 	}
-	_, _, err := s.Update(ctx, name, objInfo, nil, nil, false, updateOpts)
+	_, _, err := s.Update(ctx, node.name, objInfo, nil, nil, false, updateOpts)
 	return err
 }
 
@@ -468,6 +582,36 @@ const (
 	cascadeAlertRuleGroup    = "rules.alerting.grafana.app"
 	cascadeAlertRuleResource = "alertrules"
 )
+
+// checkFolderDeleteAccess denies the delete unless the requester may delete folderUID itself
+// (folders:delete); parentUID lets the permission resolve through inheritance. Descendants are
+// deleted under a service identity, so this is the only user-level gate for each nested folder.
+// No-op when no access client is wired (e.g. tests).
+func (s *cascadeDeleteStorage) checkFolderDeleteAccess(ctx context.Context, user identity.Requester, namespace, folderUID, parentUID string) error {
+	if s.accessClient == nil {
+		return nil
+	}
+	folderGVR := foldersv1.FolderResourceInfo.GroupVersionResource()
+	// Same General normalization as the folders:write check in checkFolderContentsAccess.
+	parent := parentUID
+	if parent == "" {
+		parent = folder.GeneralFolderUID
+	}
+	resp, err := s.accessClient.Check(ctx, user, authlib.CheckRequest{
+		Namespace: namespace,
+		Verb:      utils.VerbDelete,
+		Group:     folderGVR.Group,
+		Resource:  folderGVR.Resource,
+		Name:      folderUID,
+	}, parent)
+	if err != nil {
+		return err
+	}
+	if !resp.Allowed {
+		return apierrors.NewForbidden(foldersv1.FolderResourceInfo.GroupResource(), folderUID, folder.ErrAccessDenied)
+	}
+	return nil
+}
 
 type contentsAccessCheck struct {
 	req    authlib.CheckRequest

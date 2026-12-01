@@ -197,6 +197,14 @@ func newFolder(name string) *foldersv1.Folder {
 	return f
 }
 
+// newChildFolder is a folder stored under parent; the cascade only descends into children whose
+// stored parent matches the folder they were listed under.
+func newChildFolder(name, parent string) *foldersv1.Folder {
+	f := newFolder(name)
+	f.Annotations = map[string]string{utils.AnnoKeyFolder: parent}
+	return f
+}
+
 func unstructuredDashboard(namespace, name string) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(dashv1.DashboardResourceInfo.GroupVersionKind())
@@ -238,7 +246,7 @@ func TestCascadeDelete_DeletesSubtreeDepthFirst(t *testing.T) {
 	setKubernetesFolderCascadeDeleteToggle(t, true)
 
 	store := &fakeFolderStorage{existing: map[string]*foldersv1.Folder{
-		"root": newFolder("root"), "child": newFolder("child"), "leaf": newFolder("leaf"),
+		"root": newFolder("root"), "child": newChildFolder("child", "root"), "leaf": newChildFolder("leaf", "child"),
 	}}
 	searcher := &fakeCascadeSearcher{
 		childrenByParent:   map[string][]string{"root": {"child"}, "child": {"leaf"}},
@@ -366,7 +374,7 @@ func TestCascadeDelete_DeletesContentsPerFolder(t *testing.T) {
 	setKubernetesFolderCascadeDeleteToggle(t, true)
 
 	store := &fakeFolderStorage{existing: map[string]*foldersv1.Folder{
-		"root": newFolder("root"), "child": newFolder("child"),
+		"root": newFolder("root"), "child": newChildFolder("child", "root"),
 	}}
 	searcher := &fakeCascadeSearcher{childrenByParent: map[string][]string{"root": {"child"}}}
 	deleter := &recordingContentsDeleter{}
@@ -564,7 +572,7 @@ func TestCascadeDelete_MatchingPreconditionProceeds(t *testing.T) {
 	// Root precondition matches; the child (different uid) must not inherit it and still be deleted.
 	root := newFolder("root")
 	root.UID = "uid-1"
-	child := newFolder("child")
+	child := newChildFolder("child", "root")
 	child.UID = "uid-2"
 	store := &fakeFolderStorage{existing: map[string]*foldersv1.Folder{"root": root, "child": child}}
 	searcher := &fakeCascadeSearcher{childrenByParent: map[string][]string{"root": {"child"}}}
