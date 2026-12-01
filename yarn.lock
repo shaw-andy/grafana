@@ -7903,17 +7903,17 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@remix-run/router@npm:1.23.3":
-  version: 1.23.3
-  resolution: "@remix-run/router@npm:1.23.3"
-  checksum: 10/a12ae9994bf017d47392ce2be24252b4e2281f4b27eac78f0e9b48afa5f522be9c0ec64b85db013ded1fff140d9512b97ac8ea5dd182138dcd6d3ded3136cbf6
-  languageName: node
-  linkType: hard
-
 "@remix-run/router@npm:1.23.4":
   version: 1.23.4
   resolution: "@remix-run/router@npm:1.23.4"
   checksum: 10/1b7dd04465a542a8110ee398195ac4b9ac1de5521312f9953041874f0295bf64ff224a0ff88ff36a91c88004529667f566b95fdf94b35fc26b17b1f0d61f03d8
+  languageName: node
+  linkType: hard
+
+"@remix-run/router@patch:@remix-run/router@npm%3A1.23.4#~/.yarn/patches/@remix-run-router-npm-1.23.4-3931f898d4.patch":
+  version: 1.23.4
+  resolution: "@remix-run/router@patch:@remix-run/router@npm%3A1.23.4#~/.yarn/patches/@remix-run-router-npm-1.23.4-3931f898d4.patch::version=1.23.4&hash=5f7fc2"
+  checksum: 10/70b2667b0d4a27666da6bbd356c2bc92414e576bee63d29c3f7f2aecdd75890247a2e99cce8ae4a3e31c589262d3752ec5405f1e939f65d6df4c81752be2f007
   languageName: node
   linkType: hard
 
