@@ -1158,6 +1158,18 @@ func TestGeneratorFillsAllRecordingRuleFields(t *testing.T) {
 	require.FailNow(t, "AlertRule generator does not populate fields", "skipped fields: %v", slices.Collect(maps.Keys(fields)))
 }
 
+func TestValidateAlertRuleRejectsManagedRouteLabel(t *testing.T) {
+	rule := RuleGen.With(
+		RuleGen.WithIntervalSeconds(10),
+		RuleGen.WithNoNotificationSettings(),
+		RuleGen.WithLabel(NamedRouteLabel, "restricted-policy"),
+	).Generate()
+
+	err := rule.ValidateAlertRule(setting.UnifiedAlertingSettings{BaseInterval: 10 * time.Second})
+	require.Error(t, err)
+	require.ErrorContains(t, err, NamedRouteLabel)
+}
+
 func TestValidateAlertRule(t *testing.T) {
 	t.Run("keepFiringFor", func(t *testing.T) {
 		testCases := []struct {
