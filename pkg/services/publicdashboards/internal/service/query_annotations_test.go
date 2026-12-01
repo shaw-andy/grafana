@@ -321,7 +321,7 @@ func TestGetAnnotationsTimeRange(t *testing.T) {
 		},
 		{
 			name:      "time selection enabled, v2 dashboard, should use request time range",
-			dashboard: &dashboards.Dashboard{Data: defaultV2DashboardData},
+			dashboard: &dashboards.Dashboard{Data: defaultV2DashboardData, APIVersion: "v2beta1"},
 			reqDTO: models.AnnotationsQueryDTO{
 				From: requestFromMs,
 				To:   requestToMs,
@@ -332,7 +332,7 @@ func TestGetAnnotationsTimeRange(t *testing.T) {
 		},
 		{
 			name:      "time selection disabled, v2 dashboard, should use dashboard time range",
-			dashboard: &dashboards.Dashboard{Data: defaultV2DashboardData},
+			dashboard: &dashboards.Dashboard{Data: defaultV2DashboardData, APIVersion: "v2beta1"},
 			reqDTO: models.AnnotationsQueryDTO{
 				From: requestFromMs,
 				To:   requestToMs,

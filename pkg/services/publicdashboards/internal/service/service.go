@@ -116,6 +116,8 @@ func (pd *PublicDashboardServiceImpl) GetPublicDashboardForView(ctx context.Cont
 	} else {
 		dash.Data.Get("timepicker").Set("hidden", !pubdash.TimeSelectionEnabled)
 		sanitizeData(dash.Data)
+		// elements is not part of the v0/v1 schema and is never sanitized or executed for them.
+		dash.Data.Del("elements")
 	}
 
 	return &dtos.DashboardFullWithMeta{Meta: meta, Dashboard: dash.Data}, nil

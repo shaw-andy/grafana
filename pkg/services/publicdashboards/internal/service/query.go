@@ -163,9 +163,7 @@ func (pd *PublicDashboardServiceImpl) GetQueryDataResponse(ctx context.Context, 
 
 // buildMetricRequest merges public dashboard parameters with dashboard and returns a metrics request to be sent to query backend
 func (pd *PublicDashboardServiceImpl) buildMetricRequest(dashboard *dashboards.Dashboard, publicDashboard *models.PublicDashboard, panelID int64, reqDTO models.PublicDashboardQueryDTO) (dtos.MetricRequest, error) {
-	isV2 := dashboard.Data.Get("elements").Interface() != nil
-
-	if isV2 {
+	if isDashboardV2(dashboard) {
 		return pd.buildMetricRequestV2(dashboard, publicDashboard, panelID, reqDTO)
 	}
 
@@ -481,6 +479,9 @@ func sanitizeDataV2(data *simplejson.Json) {
 
 // isDashboardV2 returns true for dashboard API versions v2 and above.
 // v0/v1 (including empty, which implies legacy v1) use the panels schema.
+// This must be the only schema check for public dashboards: v0/v1 specs are
+// unstructured and may carry an editor-supplied "elements" object, so sniffing
+// the document would let view sanitizing and query execution disagree.
 func isDashboardV2(dash *dashboards.Dashboard) bool {
 	v := dash.APIVersion
 	return v != "" && !strings.HasPrefix(v, "v0") && !strings.HasPrefix(v, "v1")
@@ -671,10 +672,9 @@ func getAnnotationsTimeRange(d *dashboards.Dashboard, reqDTO models.AnnotationsQ
 	}
 
 	// Parse dashboard time range depending on version
-	isV2 := d.Data.Get("elements").Interface() != nil
 	var fromStr, toStr, dashboardTimezone string
 
-	if isV2 {
+	if isDashboardV2(d) {
 		timeSettings := d.Data.Get("timeSettings")
 		fromStr = timeSettings.Get("from").MustString()
 		toStr = timeSettings.Get("to").MustString()
