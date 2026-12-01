@@ -25,8 +25,12 @@ const (
 	alertmanagerDefaultReconnectTimeout   = alertingCluster.DefaultReconnectTimeout
 	alertmanagerDefaultPushPullInterval   = alertingCluster.DefaultPushPullInterval
 	alertmanagerDefaultConfigPollInterval = time.Minute
-	AlertBroadcastDefaultQueueSize        = 200
-	alertmanagerRedisDefaultMaxConns      = 5
+	// Silences, including expired ones kept for retention, are held in memory and snapshotted,
+	// so they must always be bounded. A non-positive configured value resolves to these defaults.
+	AlertmanagerDefaultMaxSilencesCount    = 1000
+	AlertmanagerDefaultMaxSilenceSizeBytes = 64 * 1024
+	AlertBroadcastDefaultQueueSize         = 200
+	alertmanagerRedisDefaultMaxConns       = 5
 	// To start, the alertmanager needs at least one route defined.
 	// TODO: we should move this to Grafana settings and define this as the default.
 	alertmanagerDefaultConfiguration = `{
@@ -354,8 +358,14 @@ func (cfg *Cfg) ReadUnifiedAlertingSettings(iniFile *ini.File) error {
 	if err != nil {
 		return err
 	}
-	uaCfg.AlertmanagerMaxSilenceSizeBytes = ua.Key("alertmanager_max_silence_size_bytes").MustInt(0)
-	uaCfg.AlertmanagerMaxSilencesCount = ua.Key("alertmanager_max_silences_count").MustInt(0)
+	uaCfg.AlertmanagerMaxSilenceSizeBytes = ua.Key("alertmanager_max_silence_size_bytes").MustInt(AlertmanagerDefaultMaxSilenceSizeBytes)
+	if uaCfg.AlertmanagerMaxSilenceSizeBytes <= 0 {
+		uaCfg.AlertmanagerMaxSilenceSizeBytes = AlertmanagerDefaultMaxSilenceSizeBytes
+	}
+	uaCfg.AlertmanagerMaxSilencesCount = ua.Key("alertmanager_max_silences_count").MustInt(AlertmanagerDefaultMaxSilencesCount)
+	if uaCfg.AlertmanagerMaxSilencesCount <= 0 {
+		uaCfg.AlertmanagerMaxSilencesCount = AlertmanagerDefaultMaxSilencesCount
+	}
 	uaCfg.HAPeerTimeout, err = gtime.ParseDuration(valueAsString(ua, "ha_peer_timeout", (alertmanagerDefaultPeerTimeout).String()))
 	if err != nil {
 		return err
