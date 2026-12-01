@@ -35,6 +35,7 @@ func TestNewRedisPeerClusterMode(t *testing.T) {
 	redisPeer, err := newRedisPeer(redisConfig{
 		clusterMode: true,
 		addr:        mr.Addr(),
+		prefix:      "test",
 		tlsEnabled:  true,
 		tls: dstls.ClientConfig{
 			CAPath:     certPaths.ca,
@@ -59,6 +60,7 @@ func TestNewRedisPeerSentinelMode(t *testing.T) {
 
 	redisPeer, err := newRedisPeer(redisConfig{
 		sentinelMode: true,
+		prefix:       "test",
 		masterName:   ms.MasterInfo().Name,
 		addr:         ms.Addr(),
 	}, log.NewNopLogger(), prometheus.NewRegistry(), time.Second*60)
@@ -87,6 +89,7 @@ func TestNewRedisPeerWithTLS(t *testing.T) {
 	// not need to verify any client certificates
 	redisPeer, err := newRedisPeer(redisConfig{
 		addr:       mr.Addr(),
+		prefix:     "test",
 		tlsEnabled: true,
 		tls: dstls.ClientConfig{
 			CAPath:     certPaths.ca,
@@ -121,6 +124,7 @@ func TestNewRedisPeerWithMutualTLS(t *testing.T) {
 	// Create redis peer with client-side TLS
 	redisPeer, err := newRedisPeer(redisConfig{
 		addr:       mr.Addr(),
+		prefix:     "test",
 		tlsEnabled: true,
 		tls: dstls.ClientConfig{
 			CertPath:   certPaths.clientCert,
