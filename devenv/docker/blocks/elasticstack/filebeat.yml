@@ -1101,8 +1101,8 @@ output.elasticsearch:
 
   # Optional protocol and basic auth credentials.
   #protocol: "https"
-  #username: "elastic"
-  #password: "changeme"
+  username: "elastic"
+  password: "${ELASTIC_PASSWORD}"
 
   # Dictionary of HTTP parameters to pass within the URL with index operations.
   #parameters:
