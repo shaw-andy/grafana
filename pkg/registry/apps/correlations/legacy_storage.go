@@ -4,16 +4,21 @@ import (
 	"context"
 	b64 "encoding/base64"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
+	k8suser "k8s.io/apiserver/pkg/authentication/user"
+	k8srequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 
 	correlationsV0 "github.com/grafana/grafana/apps/correlations/pkg/apis/correlation/v0alpha1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
 	"github.com/grafana/grafana/pkg/services/correlations"
 )
@@ -171,12 +176,31 @@ func (s *legacyStorage) Create(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
+	if cmd.Provisioned && !mayCreateProvisioned(ctx) {
+		return nil, apierrors.NewForbidden(correlationsV0.CorrelationKind().GroupVersionResource().GroupResource(), resource.Name,
+			fmt.Errorf("provisioned correlations can only be created by provisioning"))
+	}
 
 	out, err := s.service.CreateCorrelation(ctx, *cmd)
 	if err != nil {
 		return nil, err
 	}
 	return s.Get(ctx, out.UID, &metav1.GetOptions{})
+}
+
+// The legacy store refuses to update or delete provisioned correlations, so a manager annotation
+// is only honored from Grafana service identities and from the in-process loopback client, which
+// runs as the privileged apiserver user when the caller has no Grafana requester (as the datasource
+// provisioner does).
+func mayCreateProvisioned(ctx context.Context) bool {
+	if identity.IsServiceIdentity(ctx) {
+		return true
+	}
+	if _, err := identity.GetRequester(ctx); err == nil {
+		return false
+	}
+	u, ok := k8srequest.UserFrom(ctx)
+	return ok && slices.Contains(u.GetGroups(), k8suser.SystemPrivilegedGroup)
 }
 
 func (s *legacyStorage) Update(ctx context.Context,
