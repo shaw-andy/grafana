@@ -67,6 +67,11 @@ for dir in $@; do
         cat $current_dir/$env_file_name >> $env_file
         echo "" >> $env_file
     fi
+
+    if [ -e $current_dir/render-auth.sh ]; then
+        echo "Generating credentials with $current_dir/render-auth.sh"
+        bash $current_dir/render-auth.sh || exit 1
+    fi
 done
 
     for dir in $@; do

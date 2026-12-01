@@ -109,6 +109,7 @@ example-apiserver/
 /devenv/docker/ha-test-unified-alerting/logs/webhook/webhook-listener.log
 /devenv/docker/blocks/auth/openldap/certs/
 /devenv/docker/blocks/tempo/tempo-data
+/devenv/docker/blocks/prometheus/runtime/
 
 conf/custom.ini
 conf/operator.ini
