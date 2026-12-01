@@ -503,8 +503,10 @@ func (c *jobsConnector) authorizeMigrateJob(ctx context.Context, repo repository
 	}
 }
 
-// authorizeDeleteAllSupported checks that the user may delete every supported
-// resource type (used before migrations that remove all instance resources).
+// authorizeDeleteAllSupported checks that the user holds a wildcard delete grant
+// on every supported resource type (used before migrations that remove all
+// instance resources). The job deletes whatever exists when it runs, so a grant
+// limited to some folders is rejected.
 func (c *jobsConnector) authorizeDeleteAllSupported(ctx context.Context, repo repository.Repository, cfg *provisioning.Repository) error {
 	authorizer, err := c.newJobAuthorizer(ctx, repo, cfg)
 	if err != nil {
