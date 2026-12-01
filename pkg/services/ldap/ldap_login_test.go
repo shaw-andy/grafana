@@ -222,7 +222,10 @@ func TestServer_Login_AuthenticatedBind(t *testing.T) {
 func TestServer_Login_UserWildcardBind(t *testing.T) {
 	connection := &MockConnection{}
 	entry := ldap.Entry{
-		DN: "test",
+		DN: "cn=user,ou=users,dc=grafana,dc=org",
+		Attributes: []*ldap.EntryAttribute{
+			{Name: "cn", Values: []string{"user"}},
+		},
 	}
 	connection.setSearchResult(&ldap.SearchResult{Entries: []*ldap.Entry{&entry}})
 
@@ -243,7 +246,9 @@ func TestServer_Login_UserWildcardBind(t *testing.T) {
 		cfg: cfg,
 		Config: &ServerConfig{
 			BindDN:        "cn=%s,ou=users,dc=grafana,dc=org",
+			SearchFilter:  "(cn=%s)",
 			SearchBaseDNs: []string{"BaseDNHere"},
+			Attr:          AttributeMap{Username: "cn"},
 		},
 		Connection: connection,
 		log:        log.New("test-logger"),
