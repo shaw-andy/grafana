@@ -114,12 +114,19 @@ func (t *folderTree) dirPath(folder, baseFolder string) (fid Folder, ok bool) {
 	fid.Path = safepath.SanitizeSegment(fid.Title, folder)
 	ok = baseFolder == ""
 
+	// A stored parent cycle never reaches baseFolder or the root, so stop at the
+	// first repeated folder and report the path as not rooted.
+	visited := map[string]struct{}{folder: {}}
 	parent := t.tree[folder]
 	for parent != "" {
 		if parent == baseFolder {
 			ok = true
 			break
 		}
+		if _, seen := visited[parent]; seen {
+			return fid, false
+		}
+		visited[parent] = struct{}{}
 		// Only prepend ancestors that are actually part of the tree. A parent that
 		// was skipped (e.g. a managed-folder boundary during a partial export) is
 		// absent from t.folders; using its UID as a segment here would wrongly root
@@ -161,14 +168,17 @@ func (t *folderTree) Remove(folderID string) {
 		return
 	}
 
-	// Collect the folder and all descendants.
+	// Collect the folder and all descendants, once each even if parents form a cycle.
 	toDelete := []string{folderID}
+	collected := map[string]struct{}{folderID: {}}
 	for i := 0; i < len(toDelete); i++ {
 		current := toDelete[i]
 		for id, parent := range t.tree {
-			if parent == current {
-				toDelete = append(toDelete, id)
+			if _, seen := collected[id]; seen || parent != current {
+				continue
 			}
+			collected[id] = struct{}{}
+			toDelete = append(toDelete, id)
 		}
 	}
 

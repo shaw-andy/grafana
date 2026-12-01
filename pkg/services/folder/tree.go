@@ -2,6 +2,7 @@ package folder
 
 import (
 	"iter"
+	"slices"
 )
 
 // FolderTree represents a tree structure of folders for efficient ancestor/descendant traversal.
@@ -117,16 +118,23 @@ func (t *FolderTree) insert(id int64, uid string, title string, parentUID *strin
 
 // Ancestors returns an iterator that yields all accessible ancestor folders of the given UID,
 // starting from the immediate parent and going up to the root.
+// Stored parents can form a cycle, so each folder is yielded at most once and the
+// walk stops when it reaches a folder it has already visited.
 func (t *FolderTree) Ancestors(uid string) iter.Seq[FolderNode] {
-	current, ok := t.Index[uid]
+	start, ok := t.Index[uid]
 	if !ok {
 		return func(yield func(FolderNode) bool) {}
 	}
 
-	current = t.Nodes[current].Parent
 	return func(yield func(FolderNode) bool) {
-		for {
-			if current == -1 || !t.Nodes[current].Accessible || !yield(t.Nodes[current]) {
+		visited := map[int]struct{}{start: {}}
+		current := t.Nodes[start].Parent
+		for current != -1 && t.Nodes[current].Accessible {
+			if _, seen := visited[current]; seen {
+				return
+			}
+			visited[current] = struct{}{}
+			if !yield(t.Nodes[current]) {
 				return
 			}
 			current = t.Nodes[current].Parent
@@ -135,17 +143,24 @@ func (t *FolderTree) Ancestors(uid string) iter.Seq[FolderNode] {
 }
 
 // Children returns an iterator that yields all descendant folders of the given UID
-// using breadth-first traversal.
+// using breadth-first traversal. Each folder is yielded at most once, even if
+// stored parents form a cycle.
 func (t *FolderTree) Children(uid string) iter.Seq[FolderNode] {
-	current, ok := t.Index[uid]
+	start, ok := t.Index[uid]
 	if !ok {
 		return func(yield func(FolderNode) bool) {}
 	}
 
-	queue := t.Nodes[current].Children
 	return func(yield func(FolderNode) bool) {
+		visited := map[int]struct{}{start: {}}
+		queue := slices.Clone(t.Nodes[start].Children)
 		for len(queue) > 0 {
+			var current int
 			current, queue = queue[0], queue[1:]
+			if _, seen := visited[current]; seen {
+				continue
+			}
+			visited[current] = struct{}{}
 			if !yield(t.Nodes[current]) {
 				return
 			}
