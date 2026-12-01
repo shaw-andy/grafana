@@ -98,6 +98,13 @@ grafana_api_env = {
 if use_rspack:
   grafana_api_env['GF_FEATURE_TOGGLES_grafana.rspackBuild'] = 'true'
 
+# The Faro receiver refuses payloads without this key. It is generated once per checkout and
+# kept in a git-ignored file so it survives Tiltfile reloads.
+faro_api_key_file = '.faro-api-key'
+if not os.path.exists(faro_api_key_file):
+  local('umask 077 && openssl rand -hex 32 > %s' % faro_api_key_file, quiet=True, echo_off=True)
+faro_api_key = str(read_file(faro_api_key_file)).strip()
+
 # Ports and port-dependent environment variables are set here rather than in
 # docker-compose.yaml so they can be derived from PORT.
 compose_overrides = {'services': {
@@ -116,13 +123,21 @@ compose_overrides = {'services': {
     'environment': {
       'GF_SERVER_CDN_URL': 'http://localhost:%d' % port_cdn,
       'GF_LOG_FRONTEND_CUSTOM_ENDPOINT': 'http://localhost:%d/collect' % port_faro,
+      'GF_LOG_FRONTEND_API_KEY': faro_api_key,
     },
   },
   'alloy': {
     'ports': [
       '%d:12345' % port_alloy,
-      '%d:12347' % port_faro,
+      '127.0.0.1:%d:12347' % port_faro,
     ],
+    'environment': {
+      # Published ports reach the container on its own interface, so the receiver listens
+      # there while the published port stays on the host's loopback.
+      'FARO_LISTEN_ADDRESS': '0.0.0.0',
+      'FARO_ALLOWED_ORIGIN': 'http://localhost:%d' % port_proxy,
+      'FARO_API_KEY': faro_api_key,
+    },
   },
   'goff': {
     'ports': ['%d:1031/tcp' % port_goff],

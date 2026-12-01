@@ -59,6 +59,8 @@ Faro data (logs, measurements, exceptions) will be sent directly to Alloy's Faro
 - **Logs** → Loki (queryable with `{job="faro"}`)
 - **Traces** → Tempo
 
+The receiver is only published on `127.0.0.1`, only accepts browser requests from the proxy origin (`http://localhost:3000` by default), and refuses payloads without the key in `X-API-Key`. Tilt generates that key once into the git-ignored `.faro-api-key` file and passes it to both Alloy (`FARO_API_KEY`) and the frontend-service (`GF_LOG_FRONTEND_API_KEY`).
+
 You can query Faro logs in Grafana using LogQL:
 
 ```
