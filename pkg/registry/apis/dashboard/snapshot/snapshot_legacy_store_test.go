@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/open-feature/go-sdk/openfeature"
 	"github.com/open-feature/go-sdk/openfeature/memprovider"
@@ -15,7 +16,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime"
 	k8srequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/apiserver/pkg/registry/rest"
 
 	authlib "github.com/grafana/authlib/types"
 	dashV0 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v0alpha1"
@@ -232,3 +235,99 @@ func TestSnapshotLegacyStore_List_DeleteKey(t *testing.T) {
 		assert.Empty(t, list.Items)
 	})
 }
+
+func TestSnapshotLegacyStore_Get_Expiry(t *testing.T) {
+	makeStore := func(t *testing.T, expires time.Time) *SnapshotLegacyStore {
+		mockService := dashboardsnapshots.NewMockService(t)
+		mockService.On("GetDashboardSnapshot", mock.Anything, mock.Anything).
+			Return(&dashboardsnapshots.DashboardSnapshot{
+				Key:       "snap-1",
+				OrgID:     1,
+				Expires:   expires,
+				Dashboard: simplejson.NewFromAny(map[string]any{"title": "snapshot-dashboard"}),
+			}, nil)
+		return &SnapshotLegacyStore{
+			ResourceInfo: dashV0.SnapshotResourceInfo,
+			Service:      mockService,
+			Namespacer:   authlib.OrgNamespaceFormatter,
+		}
+	}
+
+	t.Run("returns a snapshot that has not expired", func(t *testing.T) {
+		store := makeStore(t, time.Now().Add(time.Hour))
+		obj, err := store.Get(ctxForOrg(1), "snap-1", &metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, "snap-1", obj.(*dashV0.Snapshot).Name)
+	})
+
+	t.Run("returns NotFound for an expired snapshot", func(t *testing.T) {
+		store := makeStore(t, time.Now().Add(-time.Minute))
+		obj, err := store.Get(ctxForOrg(1), "snap-1", &metav1.GetOptions{})
+		require.Error(t, err)
+		assert.True(t, apierrors.IsNotFound(err), "expected NotFound, got %v", err)
+		assert.Nil(t, obj)
+	})
+
+	t.Run("dashboard subresource returns NotFound for an expired snapshot", func(t *testing.T) {
+		store := makeStore(t, time.Now().Add(-time.Minute))
+		dashREST, err := NewDashboardREST(store)
+		require.NoError(t, err)
+		responder := &capturingResponder{}
+		handler, err := dashREST.(*dashboardREST).Connect(ctxForOrg(1), "snap-1", nil, responder)
+		require.Error(t, err)
+		assert.True(t, apierrors.IsNotFound(err), "expected NotFound, got %v", err)
+		assert.Nil(t, handler)
+	})
+}
+
+// staticSnapshotGetter returns a fixed Snapshot, standing in for unified storage,
+// which does not go through the legacy store's expiry check.
+type staticSnapshotGetter struct {
+	snap *dashV0.Snapshot
+}
+
+func (g *staticSnapshotGetter) Get(context.Context, string, *metav1.GetOptions) (runtime.Object, error) {
+	return g.snap.DeepCopy(), nil
+}
+
+func TestSnapshotReads_ExpiredInUnifiedStorage(t *testing.T) {
+	expired := time.Now().Add(-time.Minute).UnixMilli()
+	getter := &staticSnapshotGetter{snap: &dashV0.Snapshot{
+		ObjectMeta: metav1.ObjectMeta{Name: "snap-1", Namespace: "default"},
+		Spec: dashV0.SnapshotSpec{
+			Expires:   &expired,
+			Dashboard: map[string]any{"title": "snapshot-dashboard"},
+		},
+	}}
+
+	t.Run("public get returns NotFound", func(t *testing.T) {
+		wrapper := &storageWrapper{inner: &getterStorage{Getter: getter}}
+		obj, err := wrapper.Get(ctxForOrg(1), "snap-1", &metav1.GetOptions{})
+		require.Error(t, err)
+		assert.True(t, apierrors.IsNotFound(err), "expected NotFound, got %v", err)
+		assert.Nil(t, obj)
+	})
+
+	t.Run("dashboard subresource returns NotFound", func(t *testing.T) {
+		responder := &capturingResponder{}
+		handler, err := (&dashboardREST{getter: getter}).Connect(ctxForOrg(1), "snap-1", nil, responder)
+		require.Error(t, err)
+		assert.True(t, apierrors.IsNotFound(err), "expected NotFound, got %v", err)
+		assert.Nil(t, handler)
+	})
+
+	t.Run("public get returns a snapshot without expiry", func(t *testing.T) {
+		noExpiry := &staticSnapshotGetter{snap: &dashV0.Snapshot{ObjectMeta: metav1.ObjectMeta{Name: "snap-2"}}}
+		wrapper := &storageWrapper{inner: &getterStorage{Getter: noExpiry}}
+		obj, err := wrapper.Get(ctxForOrg(1), "snap-2", &metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, "snap-2", obj.(*dashV0.Snapshot).Name)
+	})
+}
+
+type getterStorage struct {
+	rest.Getter
+}
+
+func (getterStorage) New() runtime.Object { return &dashV0.Snapshot{} }
+func (getterStorage) Destroy()            {}
