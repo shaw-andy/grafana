@@ -1230,13 +1230,32 @@ func (s *Service) checkInheritedPermissions(ctx context.Context, scopeMap map[st
 		return true, nil
 	}
 
-	for n := range tree.Ancestors(req.ParentFolder) {
-		if scopeMap["folders:uid:"+n.UID] {
-			return true, nil
-		}
+	allowed := false
+	err = tree.walkAncestors(req.ParentFolder, func(n folderNode) bool {
+		allowed = scopeMap["folders:uid:"+n.UID]
+		return !allowed
+	})
+	if err != nil {
+		ctxLogger.Error("could not resolve parent folders", "folder", req.ParentFolder, "error", err)
+		return false, err
 	}
 
-	return false, nil
+	return allowed, nil
+}
+
+// checkFolderScopesAcyclic returns errFolderCycle if a folder granted in scopes is in or below a cycle.
+// Each folder has a single parent, so a descendant walk can only reach a cycle that its start folder is part of.
+func checkFolderScopesAcyclic(scopes map[string]bool, tree folderTree) error {
+	for scope := range scopes {
+		identifier, ok := strings.CutPrefix(scope, "folders:uid:")
+		if !ok {
+			continue
+		}
+		if err := tree.walkAncestors(identifier, func(folderNode) bool { return true }); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // getCachedFolderTree returns the cached folder tree for the given namespace.
@@ -1320,6 +1339,10 @@ func (s *Service) listPermission(ctx context.Context, scopeMap map[string]bool, 
 				return nil, err
 			}
 		}
+		if err := checkFolderScopesAcyclic(scopeMap, tree); err != nil {
+			ctxLogger.Error("could not expand folder permissions", "error", err)
+			return nil, err
+		}
 	}
 
 	var res *authzv1.ListResponse
@@ -1394,6 +1417,10 @@ func (s *Service) listPermissionWithFolderAuthz(ctx context.Context, scopeMap ma
 			ctxLogger.Error("could not build folder tree", "error", err)
 			return nil, err
 		}
+	}
+	if err := checkFolderScopesAcyclic(folderScopeMap, tree); err != nil {
+		ctxLogger.Error("could not expand folder permissions", "error", err)
+		return nil, err
 	}
 
 	// Feed the folder scopeMap to buildItemList: folder scopes (folders:uid:*)
