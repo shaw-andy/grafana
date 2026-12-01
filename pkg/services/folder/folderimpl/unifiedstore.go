@@ -194,8 +194,15 @@ func (ss *FolderUnifiedStoreImpl) GetParents(ctx context.Context, q folder.GetPa
 
 	hits := []*folder.Folder{}
 
+	// Stored parents can form a cycle; stop at the first folder already visited.
+	visited := map[string]struct{}{}
 	parentUID := q.UID
 	for parentUID != "" {
+		if _, seen := visited[parentUID]; seen {
+			break
+		}
+		visited[parentUID] = struct{}{}
+
 		folder, err := ss.Get(ctx, folder.GetFolderQuery{UID: &parentUID, OrgID: q.OrgID})
 		if err != nil {
 			if apierrors.IsForbidden(err) {

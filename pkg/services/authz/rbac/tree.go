@@ -2,6 +2,7 @@ package rbac
 
 import (
 	"iter"
+	"slices"
 
 	"github.com/grafana/grafana/pkg/services/authz/rbac/store"
 )
@@ -69,36 +70,46 @@ func (t *folderTree) Insert(uid string, parentUID *string) int {
 	return i
 }
 
-// Ancestors returns an iterator that yields ancestors for uid
+// Ancestors returns an iterator that yields ancestors for uid.
+// Stored parents can form a cycle, so each node is yielded at most once.
 func (t *folderTree) Ancestors(uid string) iter.Seq[folderNode] {
-	current, ok := t.Index[uid]
+	start, ok := t.Index[uid]
 	if !ok {
 		return func(yield func(folderNode) bool) {}
 	}
 
-	current = t.Nodes[current].Parent
 	return func(yield func(folderNode) bool) {
-		for {
-			if current == -1 || !yield(t.Nodes[current]) {
+		visited := map[int]struct{}{start: {}}
+		for current := t.Nodes[start].Parent; current != -1; current = t.Nodes[current].Parent {
+			if _, seen := visited[current]; seen {
 				return
 			}
-
-			current = t.Nodes[current].Parent
+			visited[current] = struct{}{}
+			if !yield(t.Nodes[current]) {
+				return
+			}
 		}
 	}
 }
 
-// Children returns an iterator that yields all children for uid
+// Children returns an iterator that yields all children for uid.
+// Each node is yielded at most once, even if stored parents form a cycle.
 func (t *folderTree) Children(uid string) iter.Seq[folderNode] {
-	current, ok := t.Index[uid]
+	start, ok := t.Index[uid]
 	if !ok {
 		return func(yield func(folderNode) bool) {}
 	}
 
-	queue := t.Nodes[current].Children
 	return func(yield func(folderNode) bool) {
+		visited := map[int]struct{}{start: {}}
+		queue := slices.Clone(t.Nodes[start].Children)
 		for len(queue) > 0 {
+			var current int
 			current, queue = queue[0], queue[1:]
+			if _, seen := visited[current]; seen {
+				continue
+			}
+			visited[current] = struct{}{}
 			if !yield(t.Nodes[current]) {
 				return
 			}

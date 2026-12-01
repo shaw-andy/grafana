@@ -234,6 +234,12 @@ func validateOnUpdate(ctx context.Context,
 		return nil
 	}
 
+	unlock, err := lockFolderMoves(ctx, obj.Name, obj.Namespace)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	parentObj, err := getter.Get(ctx, newParent, &metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("move target not found %w", err)
