@@ -3,6 +3,7 @@ package clients
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -104,6 +105,19 @@ func (c *LDAP) disableUser(ctx context.Context, username string) (*authn.Identit
 		return nil, retErr
 	} else if errGet != nil {
 		return nil, errGet
+	}
+
+	// GetByLogin also resolves emails, but the directory was searched with the
+	// submitted identifier. A miss only proves removal when that identifier is
+	// the login stored for this account.
+	if dbUser.Login != username {
+		c.logger.Debug("Directory search did not use the stored login, not disabling user", "userID", dbUser.ID)
+		return nil, retErr
+	}
+
+	if strings.EqualFold(dbUser.Login, c.cfg.AdminUser) {
+		c.logger.Warn("Refusing to disable grafana super admin not found in the LDAP directory tree", "userID", dbUser.ID)
+		return nil, retErr
 	}
 
 	// Check if the user logged in via LDAP
