@@ -122,10 +122,7 @@ export function mapRemoteToCatalog(plugin: RemotePlugin, error?: PluginError): C
     downloads,
     id,
     info: {
-      logos: {
-        small: `${config.appSubUrl}/api/gnet/plugins/${id}/versions/${version}/logos/small`,
-        large: `${config.appSubUrl}/api/gnet/plugins/${id}/versions/${version}/logos/large`,
-      },
+      logos: getRemotePluginLogos(id, version),
       keywords,
     },
     name,
@@ -229,10 +226,7 @@ export function mapToCatalogPlugin(local?: LocalPlugin, remote?: RemotePlugin, e
   };
 
   if (remote) {
-    logos = {
-      small: `${config.appSubUrl}/api/gnet/plugins/${id}/versions/${remote.version}/logos/small`,
-      large: `${config.appSubUrl}/api/gnet/plugins/${id}/versions/${remote.version}/logos/large`,
-    };
+    logos = getRemotePluginLogos(id, remote.version);
   } else if (local && local.info.logos) {
     logos = local.info.logos;
   }
@@ -286,7 +280,15 @@ export function mapToCatalogPlugin(local?: LocalPlugin, remote?: RemotePlugin, e
   };
 }
 
-export const getExternalManageLink = (pluginId: string) => `${config.pluginCatalogURL}${pluginId}`;
+function getRemotePluginLogos(id: string, version: string) {
+  const base = `${config.appSubUrl}/api/gnet/plugins/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`;
+  return {
+    small: `${base}/logos/small`,
+    large: `${base}/logos/large`,
+  };
+}
+
+export const getExternalManageLink = (pluginId: string) => `${config.pluginCatalogURL}${encodeURIComponent(pluginId)}`;
 
 export function isMarketplacePlugin(plugin: CatalogPlugin): boolean {
   return plugin.distributionType === 'marketplace';
@@ -389,6 +391,13 @@ export const hasInstallControlWarning = (
 export const isLocalPluginVisibleByConfig = (p: LocalPlugin) => isNotHiddenByConfig(p.id);
 
 export const isRemotePluginVisibleByConfig = (p: RemotePlugin) => isNotHiddenByConfig(p.slug);
+
+// Catalog slugs become path segments in links and requests, so anything that a browser could
+// read as a separator, dot segment, query or fragment would let the slug pick a different URL.
+const REMOTE_PLUGIN_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export const hasValidRemotePluginSlug = (p: RemotePlugin) =>
+  typeof p.slug === 'string' && REMOTE_PLUGIN_SLUG_PATTERN.test(p.slug);
 
 function isNotHiddenByConfig(id: string) {
   const { pluginCatalogHiddenPlugins }: { pluginCatalogHiddenPlugins: string[] } = config;

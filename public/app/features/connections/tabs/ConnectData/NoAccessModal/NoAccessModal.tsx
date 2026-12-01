@@ -75,7 +75,7 @@ export function NoAccessModal({ item, isOpen, onDismiss }: NoAccessModalProps) {
           <div>
             <Trans i18nKey="connections.no-access-modal.links">Links</Trans>
             <br />
-            <TextLink href={`https://grafana.com/grafana/plugins/${item.id}`} external>
+            <TextLink href={`https://grafana.com/grafana/plugins/${encodeURIComponent(item.id)}`} external>
               {item.name}
             </TextLink>
           </div>

@@ -34,7 +34,7 @@ function PluginListItemComponent({ plugin, pathName }: Props) {
   };
   return (
     <a
-      href={`${pathName}/${plugin.id}`}
+      href={`${pathName}/${encodeURIComponent(plugin.id)}`}
       className={cx(styles.container)}
       onClick={reportUserClickInteraction}
       data-testid={selectors.pages.PluginsList.listItem(plugin.id)}
