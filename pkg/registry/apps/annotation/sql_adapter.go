@@ -210,9 +210,10 @@ func (a *sqlAdapter) ListTags(ctx context.Context, namespace string, opts TagLis
 		tag = opts.Prefix
 	}
 	query := &annotations.TagsQuery{
-		OrgID: orgID,
-		Limit: int64(opts.Limit),
-		Tag:   tag,
+		OrgID:   orgID,
+		Limit:   int64(opts.Limit),
+		Tag:     tag,
+		CanRead: opts.CanRead,
 	}
 
 	result, err := a.repo.FindTags(ctx, query)

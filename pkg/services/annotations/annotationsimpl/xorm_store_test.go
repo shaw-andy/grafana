@@ -609,8 +609,9 @@ func TestIntegrationAnnotations(t *testing.T) {
 
 		t.Run("Should find tags by key", func(t *testing.T) {
 			result, err := store.GetTags(context.Background(), annotations.TagsQuery{
-				OrgID: 1,
-				Tag:   "SeRvEr", // Use mixed-case to test LIKE case-insensitivity
+				CanRead: readAllTagSources,
+				OrgID:   1,
+				Tag:     "SeRvEr", // Use mixed-case to test LIKE case-insensitivity
 			})
 			require.NoError(t, err)
 			require.Len(t, result.Tags, 1)
@@ -620,8 +621,9 @@ func TestIntegrationAnnotations(t *testing.T) {
 
 		t.Run("Should find tags by value", func(t *testing.T) {
 			result, err := store.GetTags(context.Background(), annotations.TagsQuery{
-				OrgID: 1,
-				Tag:   "Outage", // Use mixed-case to test LIKE case-insensitivity
+				CanRead: readAllTagSources,
+				OrgID:   1,
+				Tag:     "Outage", // Use mixed-case to test LIKE case-insensitivity
 			})
 			require.NoError(t, err)
 			require.Len(t, result.Tags, 2)
@@ -656,16 +658,16 @@ func TestIntegrationAnnotations(t *testing.T) {
 				return counts
 			}
 
-			alertTags := byTag(annotations.TagsQuery{OrgID: 1, Type: "alert"})
+			alertTags := byTag(annotations.TagsQuery{OrgID: 1, Type: "alert", CanRead: readAllTagSources})
 			assert.Equal(t, int64(1), alertTags["alert-only"])
 			assert.Equal(t, int64(1), alertTags["server:server-1"], "only the alert row contributes")
 			assert.NotContains(t, alertTags, "deploy", "org annotations are excluded")
 
-			userTags := byTag(annotations.TagsQuery{OrgID: 1, Type: "annotation"})
+			userTags := byTag(annotations.TagsQuery{OrgID: 1, Type: "annotation", CanRead: readAllTagSources})
 			assert.NotContains(t, userTags, "alert-only")
 			assert.Contains(t, userTags, "deploy")
 
-			allTags := byTag(annotations.TagsQuery{OrgID: 1})
+			allTags := byTag(annotations.TagsQuery{OrgID: 1, CanRead: readAllTagSources})
 			for tag, count := range allTags {
 				assert.Equal(t, count, alertTags[tag]+userTags[tag],
 					"alert and annotation counts should sum to the unfiltered count for %q", tag)
@@ -674,8 +676,9 @@ func TestIntegrationAnnotations(t *testing.T) {
 
 		t.Run("Should not find tags in other org", func(t *testing.T) {
 			result, err := store.GetTags(context.Background(), annotations.TagsQuery{
-				OrgID: 0,
-				Tag:   "server-1",
+				CanRead: readAllTagSources,
+				OrgID:   0,
+				Tag:     "server-1",
 			})
 			require.NoError(t, err)
 			require.Len(t, result.Tags, 0)
@@ -683,8 +686,9 @@ func TestIntegrationAnnotations(t *testing.T) {
 
 		t.Run("Should not find tags that do not exist", func(t *testing.T) {
 			result, err := store.GetTags(context.Background(), annotations.TagsQuery{
-				OrgID: 0,
-				Tag:   "unknown:tag",
+				CanRead: readAllTagSources,
+				OrgID:   0,
+				Tag:     "unknown:tag",
 			})
 			require.NoError(t, err)
 			require.Len(t, result.Tags, 0)
@@ -794,8 +798,9 @@ func benchmarkFindTags(b *testing.B, numAnnotations int) {
 	b.ResetTimer()
 	for range b.N {
 		result, err := store.GetTags(context.Background(), annotations.TagsQuery{
-			OrgID: 1,
-			Tag:   "outage",
+			CanRead: readAllTagSources,
+			OrgID:   1,
+			Tag:     "outage",
 		})
 		require.NoError(b, err)
 		require.Len(b, result.Tags, 2)
@@ -804,4 +809,12 @@ func benchmarkFindTags(b *testing.B, numAnnotations int) {
 		require.Equal(b, int64(1), result.Tags[0].Count)
 		require.Equal(b, int64(1), result.Tags[1].Count)
 	}
+}
+
+func readAllTagSources(_ context.Context, dashboardUIDs []string) (map[string]bool, error) {
+	readable := make(map[string]bool, len(dashboardUIDs))
+	for _, uid := range dashboardUIDs {
+		readable[uid] = true
+	}
+	return readable, nil
 }

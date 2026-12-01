@@ -493,9 +493,10 @@ func findAnnotationByID(ctx context.Context, repo annotations.Repository, annota
 // 500: internalServerError
 func (hs *HTTPServer) GetAnnotationTags(c *contextmodel.ReqContext) response.Response {
 	query := &annotations.TagsQuery{
-		OrgID: c.GetOrgID(),
-		Tag:   c.Query("tag"),
-		Limit: c.QueryInt64("limit"),
+		OrgID:   c.GetOrgID(),
+		Tag:     c.Query("tag"),
+		Limit:   c.QueryInt64("limit"),
+		CanRead: hs.annotationTagReadFilter(c.SignedInUser),
 	}
 
 	// Default limit if not specified
@@ -509,6 +510,30 @@ func (hs *HTTPServer) GetAnnotationTags(c *contextmodel.ReqContext) response.Res
 	}
 
 	return response.JSON(http.StatusOK, annotations.GetAnnotationTagsResponse{Result: result})
+}
+
+// annotationTagReadFilter limits tag counts to annotations user may read, using the same
+// annotations:read evaluation as reading a single annotation by ID.
+func (hs *HTTPServer) annotationTagReadFilter(user identity.Requester) annotations.TagReadFilter {
+	return func(ctx context.Context, dashboardUIDs []string) (map[string]bool, error) {
+		readable := make(map[string]bool, len(dashboardUIDs))
+		for _, uid := range dashboardUIDs {
+			scope := accesscontrol.ScopeAnnotationsTypeOrganization
+			if uid != "" {
+				scope = dashboards.ScopeDashboardsProvider.GetResourceScopeUID(uid)
+			}
+			ok, err := hs.AccessControl.Evaluate(ctx, user, accesscontrol.EvalPermission(accesscontrol.ActionAnnotationsRead, scope))
+			if err != nil {
+				// The dashboard scope resolver fails for a dashboard that no longer exists.
+				if errors.Is(err, dashboards.ErrDashboardNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			readable[uid] = ok
+		}
+		return readable, nil
+	}
 }
 
 // AnnotationTypeScopeResolver provides an ScopeAttributeResolver able to

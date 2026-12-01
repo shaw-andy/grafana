@@ -72,26 +72,76 @@ func canAccessAnnotations(ctx context.Context, tracer trace.Tracer, accessClient
 
 	checks := make([]authtypes.BatchCheckItem, 0, len(items))
 	for i, anno := range items {
-		var item authtypes.BatchCheckItem
-		item.CorrelationID = strconv.Itoa(i)
-		item.Verb = verb
-
-		if anno.Spec.DashboardUID == nil || *anno.Spec.DashboardUID == "" {
-			item.Group = "annotation.grafana.app"
-			item.Resource = "annotations"
-			item.Name = "organization"
-		} else {
-			item.Group = "dashboard.grafana.app"
-			item.Resource = "dashboards"
-			item.Subresource = "annotations"
-			item.Name = *anno.Spec.DashboardUID
-			item.Folder = folderByDash[*anno.Spec.DashboardUID]
+		dashboardUID := ""
+		if anno.Spec.DashboardUID != nil {
+			dashboardUID = *anno.Spec.DashboardUID
 		}
-
-		checks = append(checks, item)
+		checks = append(checks, annotationCheckItem(strconv.Itoa(i), verb, dashboardUID, folderByDash[dashboardUID]))
 	}
 
-	allowed := make([]bool, len(items))
+	return batchCheck(ctx, accessClient, authInfo, namespace, checks)
+}
+
+// canReadDashboardAnnotations reports which of dashboardUIDs the caller may read annotations on,
+// with "" standing for organization annotations. Without a folderResolver the checks carry no
+// folder, so only grants on the dashboard itself apply.
+func canReadDashboardAnnotations(ctx context.Context, tracer trace.Tracer, accessClient authtypes.AccessClient, folderResolver DashboardFolderResolver, namespace string, dashboardUIDs []string) (map[string]bool, error) {
+	ctx, span := tracer.Start(ctx, "annotation.authz.canReadDashboardAnnotations", trace.WithAttributes(
+		attribute.Int("dashboard_count", len(dashboardUIDs)),
+	))
+	defer span.End()
+
+	authInfo, ok := authtypes.AuthInfoFrom(ctx)
+	if !ok {
+		return nil, apierrors.NewUnauthorized("no identity found for request")
+	}
+
+	var folderByDash map[string]string
+	if folderResolver != nil {
+		var err error
+		if folderByDash, err = resolveFolders(ctx, tracer, folderResolver, namespace, dashboardUIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	checks := make([]authtypes.BatchCheckItem, 0, len(dashboardUIDs))
+	for i, uid := range dashboardUIDs {
+		checks = append(checks, annotationCheckItem(strconv.Itoa(i), utils.VerbList, uid, folderByDash[uid]))
+	}
+
+	allowed, err := batchCheck(ctx, accessClient, authInfo, namespace, checks)
+	if err != nil {
+		return nil, err
+	}
+	readable := make(map[string]bool, len(dashboardUIDs))
+	for i, uid := range dashboardUIDs {
+		readable[uid] = allowed[i]
+	}
+	return readable, nil
+}
+
+// annotationCheckItem builds the check for an annotation on dashboardUID, or for an
+// organization annotation when dashboardUID is "".
+func annotationCheckItem(correlationID, verb, dashboardUID, folder string) authtypes.BatchCheckItem {
+	item := authtypes.BatchCheckItem{CorrelationID: correlationID, Verb: verb}
+	if dashboardUID == "" {
+		item.Group = "annotation.grafana.app"
+		item.Resource = "annotations"
+		item.Name = "organization"
+	} else {
+		item.Group = "dashboard.grafana.app"
+		item.Resource = "dashboards"
+		item.Subresource = "annotations"
+		item.Name = dashboardUID
+		item.Folder = folder
+	}
+	return item
+}
+
+// batchCheck runs checks and returns the decisions aligned with checks. Each check's
+// CorrelationID must be its index.
+func batchCheck(ctx context.Context, accessClient authtypes.AccessClient, authInfo authtypes.AuthInfo, namespace string, checks []authtypes.BatchCheckItem) ([]bool, error) {
+	allowed := make([]bool, len(checks))
 	for start := 0; start < len(checks); start += authtypes.MaxBatchCheckItems {
 		end := min(start+authtypes.MaxBatchCheckItems, len(checks))
 		res, err := accessClient.BatchCheck(ctx, authInfo, authtypes.BatchCheckRequest{
@@ -102,7 +152,7 @@ func canAccessAnnotations(ctx context.Context, tracer trace.Tracer, accessClient
 			return nil, apierrors.NewInternalError(fmt.Errorf("batch authz check failed: %w", err))
 		}
 		for id, result := range res.Results {
-			if idx, err := strconv.Atoi(id); err == nil {
+			if idx, err := strconv.Atoi(id); err == nil && idx >= 0 && idx < len(allowed) {
 				allowed[idx] = result.Allowed
 			}
 		}
@@ -113,13 +163,24 @@ func canAccessAnnotations(ctx context.Context, tracer trace.Tracer, accessClient
 
 // resolveDashboardFolders maps dashboard UID -> parent folder UID for unique dashboards in items.
 func resolveDashboardFolders(ctx context.Context, tracer trace.Tracer, folderResolver DashboardFolderResolver, namespace string, items []annotationV0.Annotation) (map[string]string, error) {
+	uids := make([]string, 0, len(items))
+	for _, anno := range items {
+		if anno.Spec.DashboardUID != nil {
+			uids = append(uids, *anno.Spec.DashboardUID)
+		}
+	}
+	return resolveFolders(ctx, tracer, folderResolver, namespace, uids)
+}
+
+// resolveFolders maps dashboard UID -> parent folder UID for the unique, non-empty dashboardUIDs.
+func resolveFolders(ctx context.Context, tracer trace.Tracer, folderResolver DashboardFolderResolver, namespace string, dashboardUIDs []string) (map[string]string, error) {
 	ctx, span := tracer.Start(ctx, "annotation.authz.resolveDashboardFolders")
 	defer span.End()
 
 	uids := make(map[string]struct{})
-	for _, anno := range items {
-		if anno.Spec.DashboardUID != nil && *anno.Spec.DashboardUID != "" {
-			uids[*anno.Spec.DashboardUID] = struct{}{}
+	for _, uid := range dashboardUIDs {
+		if uid != "" {
+			uids[uid] = struct{}{}
 		}
 	}
 	if len(uids) == 0 {
@@ -137,27 +198,4 @@ func resolveDashboardFolders(ctx context.Context, tracer trace.Tracer, folderRes
 		out[uid] = folder
 	}
 	return out, nil
-}
-
-// authorizeReadOrganizationAnnotations gates organization-wide annotation reads such as the tags aggregate.
-func authorizeReadOrganizationAnnotations(ctx context.Context, accessClient authtypes.AccessClient, namespace string) error {
-	authInfo, ok := authtypes.AuthInfoFrom(ctx)
-	if !ok {
-		return apierrors.NewUnauthorized("no identity found for request")
-	}
-
-	resp, err := accessClient.Check(ctx, authInfo, authtypes.CheckRequest{
-		Namespace: namespace,
-		Group:     "annotation.grafana.app",
-		Resource:  "annotations",
-		Name:      "organization",
-		Verb:      utils.VerbList,
-	}, "") // organization-scoped annotations have no parent folder
-	if err != nil {
-		return apierrors.NewInternalError(fmt.Errorf("annotation authz check failed: %w", err))
-	}
-	if !resp.Allowed {
-		return apierrors.NewForbidden(annotationGR, "tags", fmt.Errorf("requires the annotations:read permission with the organization scope"))
-	}
-	return nil
 }

@@ -352,30 +352,36 @@ func TestK8sRESTAdapter_ListFiltersUnauthorized(t *testing.T) {
 	})
 }
 
-func TestAuthorizeReadOrganizationAnnotations(t *testing.T) {
+func TestCanReadDashboardAnnotations(t *testing.T) {
 	ctx := identity.WithServiceIdentityContext(t.Context(), 1)
 
-	t.Run("allows when org annotation read is permitted", func(t *testing.T) {
+	t.Run("checks organization and dashboard annotations separately", func(t *testing.T) {
 		ac := &fakeAccessClient{fn: func(item authtypes.BatchCheckItem) bool {
-			return item.Group == "annotation.grafana.app" &&
-				item.Resource == "annotations" &&
-				item.Name == "organization" &&
-				item.Verb == utils.VerbList
+			if item.Verb != utils.VerbList {
+				return false
+			}
+			if item.Group == "annotation.grafana.app" {
+				return item.Resource == "annotations" && item.Name == "organization"
+			}
+			return item.Group == "dashboard.grafana.app" && item.Subresource == "annotations" && item.Folder == "folder-a"
 		}}
-		require.NoError(t, authorizeReadOrganizationAnnotations(ctx, ac, "default"))
+		folders := newFakeFolderResolver(map[string]string{"dash-a": "folder-a", "dash-b": "folder-b"})
+
+		readable, err := canReadDashboardAnnotations(ctx, testTracer, ac, folders, "default", []string{"", "dash-a", "dash-b"})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{"": true, "dash-a": true, "dash-b": false}, readable)
 	})
 
-	t.Run("forbids when org annotation read is denied", func(t *testing.T) {
+	t.Run("denies everything when all checks are denied", func(t *testing.T) {
 		ac := &fakeAccessClient{fn: func(authtypes.BatchCheckItem) bool { return false }}
-		err := authorizeReadOrganizationAnnotations(ctx, ac, "default")
-		require.Error(t, err)
-		assert.True(t, apierrors.IsForbidden(err), "expected Forbidden, got %v", err)
-		assert.ErrorContains(t, err, "requires the annotations:read permission with the organization scope")
+		readable, err := canReadDashboardAnnotations(ctx, testTracer, ac, nil, "default", []string{"", "dash-a"})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{"": false, "dash-a": false}, readable)
 	})
 
 	t.Run("unauthorized when no identity is present", func(t *testing.T) {
 		ac := &fakeAccessClient{fn: func(authtypes.BatchCheckItem) bool { return true }}
-		err := authorizeReadOrganizationAnnotations(t.Context(), ac, "default")
+		_, err := canReadDashboardAnnotations(t.Context(), testTracer, ac, nil, "default", []string{""})
 		require.Error(t, err)
 		assert.True(t, apierrors.IsUnauthorized(err), "expected Unauthorized, got %v", err)
 	})

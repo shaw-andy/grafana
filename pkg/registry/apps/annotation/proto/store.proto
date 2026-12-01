@@ -138,13 +138,21 @@ message TagListOptions {
   string prefix = 1;
   int32 limit = 2;
   string contains = 3;
+  // by_dashboard asks for one Tag per dashboard and tag name, so that the client can count
+  // only the annotations its caller may read. limit does not apply to such a response.
+  bool by_dashboard = 4;
 }
 
 message ListTagsResponse {
   repeated Tag tags = 1;
+  // by_dashboard confirms that tags are counted per dashboard as requested.
+  bool by_dashboard = 2;
 }
 
 message Tag {
   string name = 1;
   int64 count = 2;
+  // dashboard_uid is the dashboard of the counted annotations, empty for organization
+  // annotations. Set only in a by_dashboard response.
+  string dashboard_uid = 3;
 }

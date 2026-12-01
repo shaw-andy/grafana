@@ -8,13 +8,16 @@ import (
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
+
+	"github.com/grafana/grafana/pkg/services/annotations"
 )
 
 // likeEscaper escapes LIKE/ILIKE pattern metacharacters so a query value is
 // matched as a literal substring rather than a wildcard pattern.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-// tagCache is an LRU cache with TTL for tag queries
+// tagCache is an LRU cache with TTL for tag queries. It holds per-dashboard counts, which
+// are the same for every caller; authorization is applied after reading from it.
 type tagCache struct {
 	cache *lru.Cache[string, *cachedTagResult]
 	ttl   time.Duration
@@ -23,7 +26,7 @@ type tagCache struct {
 
 // cachedTagResult holds cached tag results with expiration time
 type cachedTagResult struct {
-	tags      []Tag
+	tags      []dashboardTagCount
 	expiresAt time.Time
 }
 
@@ -41,7 +44,7 @@ func newTagCache(size int, ttl time.Duration) (*tagCache, error) {
 }
 
 // get retrieves tags from cache if valid
-func (c *tagCache) get(key string) ([]Tag, bool) {
+func (c *tagCache) get(key string) ([]dashboardTagCount, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -59,7 +62,7 @@ func (c *tagCache) get(key string) ([]Tag, bool) {
 }
 
 // set stores tags in cache with TTL
-func (c *tagCache) set(key string, tags []Tag) {
+func (c *tagCache) set(key string, tags []dashboardTagCount) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -70,15 +73,27 @@ func (c *tagCache) set(key string, tags []Tag) {
 }
 
 // cacheKey generates a cache key for tag queries
-func tagCacheKey(namespace, prefix, contains string, limit int) string {
-	return fmt.Sprintf("%s:%s:%s:%d", namespace, prefix, contains, limit)
+func tagCacheKey(namespace, prefix, contains string) string {
+	return fmt.Sprintf("%s:%q:%q", namespace, prefix, contains)
 }
 
 // ListTags implements the TagProvider interface.
-// We use a cache here because tag queries can be expensive, and they don't change frequently.
 func (s *PostgreSQLStore) ListTags(ctx context.Context, namespace string, opts TagListOptions) ([]Tag, error) {
+	if opts.CanRead == nil {
+		return nil, annotations.ErrTagReadFilterRequired
+	}
+	counts, err := s.dashboardTagCounts(ctx, namespace, opts)
+	if err != nil {
+		return nil, err
+	}
+	return countReadableTags(ctx, counts, opts.CanRead, opts.Limit)
+}
+
+// dashboardTagCounts counts the tags matching opts per dashboard.
+// We use a cache here because tag queries can be expensive, and they don't change frequently.
+func (s *PostgreSQLStore) dashboardTagCounts(ctx context.Context, namespace string, opts TagListOptions) ([]dashboardTagCount, error) {
 	// Try cache first
-	cacheKey := tagCacheKey(namespace, opts.Prefix, opts.Contains, opts.Limit)
+	cacheKey := tagCacheKey(namespace, opts.Prefix, opts.Contains)
 	if cached, ok := s.tagCache.get(cacheKey); ok {
 		if s.metrics != nil {
 			s.metrics.TagCacheHits.Inc()
@@ -91,38 +106,28 @@ func (s *PostgreSQLStore) ListTags(ctx context.Context, namespace string, opts T
 
 	// Build query
 	query := `
-		SELECT tag, COUNT(*) as count
+		SELECT COALESCE(dashboard_uid, '') as dashboard_uid, tag, COUNT(*) as count
 		FROM annotations, unnest(tags) as tag
 		WHERE namespace = $1 AND deleted_at IS NULL
 	`
 
 	args := []any{namespace}
-	argNum := 2
 
 	// Add prefix/contains filter if specified.
 	switch {
 	case opts.Prefix != "":
-		query += fmt.Sprintf(" AND tag LIKE $%d", argNum)
+		query += " AND tag LIKE $2"
 		args = append(args, likeEscaper.Replace(opts.Prefix)+"%")
-		argNum++
 	case opts.Contains != "":
-		query += fmt.Sprintf(" AND tag ILIKE $%d", argNum)
+		query += " AND tag ILIKE $2"
 		args = append(args, "%"+likeEscaper.Replace(opts.Contains)+"%")
-		argNum++
 	}
 
+	// No LIMIT: the limit applies to the tags the caller can read, which is only known
+	// once the dashboards in this result have been authorized.
 	query += `
-		GROUP BY tag
-		ORDER BY tag
+		GROUP BY COALESCE(dashboard_uid, ''), tag
 	`
-
-	// Add limit
-	limit := opts.Limit
-	if limit == 0 {
-		limit = 100 // default
-	}
-	query += fmt.Sprintf(" LIMIT $%d", argNum)
-	args = append(args, limit)
 
 	// Execute query
 	rows, err := s.pool.Query(ctx, query, args...)
@@ -131,10 +136,10 @@ func (s *PostgreSQLStore) ListTags(ctx context.Context, namespace string, opts T
 	}
 	defer rows.Close()
 
-	var tags []Tag
+	tags := []dashboardTagCount{}
 	for rows.Next() {
-		var tag Tag
-		if err := rows.Scan(&tag.Name, &tag.Count); err != nil {
+		var tag dashboardTagCount
+		if err := rows.Scan(&tag.DashboardUID, &tag.Tag, &tag.Count); err != nil {
 			return nil, fmt.Errorf("failed to scan tag row: %w", err)
 		}
 		tags = append(tags, tag)

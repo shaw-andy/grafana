@@ -222,10 +222,16 @@ func (m *memoryStore) Delete(ctx context.Context, namespace, name string) error 
 }
 
 func (m *memoryStore) ListTags(ctx context.Context, namespace string, opts TagListOptions) ([]Tag, error) {
+	return countReadableTags(ctx, m.dashboardTagCounts(namespace, opts), opts.CanRead, opts.Limit)
+}
+
+// dashboardTagCounts counts the tags matching opts per dashboard.
+func (m *memoryStore) dashboardTagCounts(namespace string, opts TagListOptions) []dashboardTagCount {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	tagCounts := make(map[string]int64)
+	type key struct{ dashboardUID, tag string }
+	tagCounts := make(map[key]int64)
 
 	for _, anno := range m.data {
 		if anno.Namespace != namespace {
@@ -234,33 +240,28 @@ func (m *memoryStore) ListTags(ctx context.Context, namespace string, opts TagLi
 		if anno.DeletionTimestamp != nil {
 			continue
 		}
+		dashboardUID := ""
+		if anno.Spec.DashboardUID != nil {
+			dashboardUID = *anno.Spec.DashboardUID
+		}
 		for _, tag := range anno.Spec.Tags {
 			switch {
 			case opts.Prefix != "":
-				if strings.HasPrefix(tag, opts.Prefix) {
-					tagCounts[tag]++
+				if !strings.HasPrefix(tag, opts.Prefix) {
+					continue
 				}
 			case opts.Contains != "":
-				if strings.Contains(strings.ToLower(tag), strings.ToLower(opts.Contains)) {
-					tagCounts[tag]++
+				if !strings.Contains(strings.ToLower(tag), strings.ToLower(opts.Contains)) {
+					continue
 				}
-			default:
-				tagCounts[tag]++
 			}
+			tagCounts[key{dashboardUID, tag}]++
 		}
 	}
 
-	tags := make([]Tag, 0, len(tagCounts))
-	for name, count := range tagCounts {
-		tags = append(tags, Tag{Name: name, Count: count})
+	counts := make([]dashboardTagCount, 0, len(tagCounts))
+	for k, count := range tagCounts {
+		counts = append(counts, dashboardTagCount{DashboardUID: k.dashboardUID, Tag: k.tag, Count: count})
 	}
-	slices.SortFunc(tags, func(a, b Tag) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
-
-	if opts.Limit > 0 && len(tags) > opts.Limit {
-		tags = tags[:opts.Limit]
-	}
-
-	return tags, nil
+	return counts
 }

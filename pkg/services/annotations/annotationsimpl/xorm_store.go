@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -507,7 +508,8 @@ func (r *xormRepositoryImpl) getAccessControlFilter(accessResources *accesscontr
 	var params []any
 
 	if accessResources.CanAccessOrgAnnotations {
-		filters = append(filters, "a.dashboard_id = 0")
+		// Annotations written through the annotation app carry a dashboard UID without an ID.
+		filters = append(filters, "(a.dashboard_id = 0 AND (a.dashboard_uid IS NULL OR a.dashboard_uid = ''))")
 	}
 
 	if len(accessResources.Dashboards) == 0 {
@@ -576,20 +578,36 @@ func (r *xormRepositoryImpl) Delete(ctx context.Context, params *annotations.Del
 	})
 }
 
-func (r *xormRepositoryImpl) GetTags(ctx context.Context, query annotations.TagsQuery) (annotations.FindTagsResult, error) {
-	var items []*annotations.Tag
-	err := r.db.WithDbSession(ctx, func(dbSession *db.Session) error {
-		if query.Limit == 0 {
-			query.Limit = 100
-		}
+// dashboardTag is a tag count for the annotations of one dashboard. Annotations with
+// neither a dashboard UID nor a dashboard ID are organization annotations.
+type dashboardTag struct {
+	DashboardUID string `xorm:"dashboard_uid"`
+	DashboardID  int64  `xorm:"dashboard_id"`
+	Key          string
+	Value        string
+	Count        int64
+}
 
+func (r *xormRepositoryImpl) GetTags(ctx context.Context, query annotations.TagsQuery) (annotations.FindTagsResult, error) {
+	if query.CanRead == nil {
+		return annotations.FindTagsResult{Tags: []*annotations.TagsDTO{}}, annotations.ErrTagReadFilterRequired
+	}
+	if query.Limit == 0 {
+		query.Limit = 100
+	}
+
+	var items []*dashboardTag
+	err := r.db.WithDbSession(ctx, func(dbSession *db.Session) error {
 		var sql bytes.Buffer
 		params := make([]interface{}, 0) //nolint:prealloc
 		tagKey := `tag.` + r.db.GetDialect().Quote("key")
 		tagValue := `tag.` + r.db.GetDialect().Quote("value")
+		dashboardUID := `COALESCE(annotation.dashboard_uid, '')`
 
 		sql.WriteString(`
 		SELECT
+			` + dashboardUID + ` as dashboard_uid,
+			annotation.dashboard_id,
 			` + tagKey + `,
 			` + tagValue + `,
 			count(*) as count
@@ -619,9 +637,9 @@ func (r *xormRepositoryImpl) GetTags(ctx context.Context, query annotations.Tags
 		params = append(params, p)
 		sql.WriteString(")")
 
-		sql.WriteString(` GROUP BY ` + tagKey + `,` + tagValue)
-		sql.WriteString(` ORDER BY ` + tagKey + `,` + tagValue)
-		sql.WriteString(` ` + r.db.GetDialect().Limit(query.Limit))
+		// No LIMIT: the limit applies to the tags the caller can read, which is only known
+		// once the dashboards below have been authorized.
+		sql.WriteString(` GROUP BY ` + dashboardUID + `, annotation.dashboard_id, ` + tagKey + `,` + tagValue)
 
 		err := dbSession.SQL(sql.String(), params...).Find(&items)
 		return err
@@ -629,19 +647,65 @@ func (r *xormRepositoryImpl) GetTags(ctx context.Context, query annotations.Tags
 	if err != nil {
 		return annotations.FindTagsResult{Tags: []*annotations.TagsDTO{}}, err
 	}
-	tags := make([]*annotations.TagsDTO, 0)
+
+	readable, err := readableTagSources(ctx, items, query.CanRead)
+	if err != nil {
+		return annotations.FindTagsResult{Tags: []*annotations.TagsDTO{}}, err
+	}
+
+	counts := make(map[string]int64)
 	for _, item := range items {
+		source, ok := tagSource(item)
+		if !ok || !readable[source] {
+			continue
+		}
 		tag := item.Key
 		if len(item.Value) > 0 {
 			tag = item.Key + ":" + item.Value
 		}
-		tags = append(tags, &annotations.TagsDTO{
-			Tag:   tag,
-			Count: item.Count,
-		})
+		counts[tag] += item.Count
+	}
+
+	tags := make([]*annotations.TagsDTO, 0, len(counts))
+	for tag, count := range counts {
+		tags = append(tags, &annotations.TagsDTO{Tag: tag, Count: count})
+	}
+	sort.Sort(annotations.SortedTags(tags))
+	if int64(len(tags)) > query.Limit {
+		tags = tags[:query.Limit]
 	}
 
 	return annotations.FindTagsResult{Tags: tags}, nil
+}
+
+// tagSource returns the dashboard UID whose read permission governs item, or "" for an
+// organization annotation. It reports false for an annotation that names a dashboard only by
+// its ID, which no permission check can resolve.
+func tagSource(item *dashboardTag) (string, bool) {
+	if item.DashboardUID != "" {
+		return item.DashboardUID, true
+	}
+	return "", item.DashboardID == 0
+}
+
+func readableTagSources(ctx context.Context, items []*dashboardTag, canRead annotations.TagReadFilter) (map[string]bool, error) {
+	seen := make(map[string]struct{})
+	sources := make([]string, 0)
+	for _, item := range items {
+		source, ok := tagSource(item)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[source]; dup {
+			continue
+		}
+		seen[source] = struct{}{}
+		sources = append(sources, source)
+	}
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	return canRead(ctx, sources)
 }
 
 func (r *xormRepositoryImpl) validateItem(item *annotations.Item) error {
