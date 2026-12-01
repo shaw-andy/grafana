@@ -33,12 +33,13 @@ export function generateUniqueTitle(title: string | undefined, existingTitles: S
     if (titleMatch) {
       // If title ends with a number, increment it
       const baseTitle = titleMatch[1];
-      const currentNumber = parseInt(titleMatch[2], 10);
-      let newTitle = `${baseTitle}${currentNumber + 1}`;
+      // BigInt so that every increment yields a new title; Number stops changing at 2^53.
+      let nextNumber = BigInt(titleMatch[2]) + BigInt(1);
+      let newTitle = `${baseTitle}${nextNumber}`;
 
       // Keep incrementing until we find an unused title
       while (existingTitles.has(newTitle)) {
-        const nextNumber = parseInt(newTitle.match(/\d+$/)![0], 10) + 1;
+        nextNumber++;
         newTitle = `${baseTitle}${nextNumber}`;
       }
       return newTitle;
