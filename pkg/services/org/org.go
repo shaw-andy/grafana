@@ -18,6 +18,11 @@ type Service interface {
 	UpdateAddress(context.Context, *UpdateOrgAddressCommand) error
 	GetOrCreate(context.Context, string) (int64, error)
 	AddOrgUser(context.Context, *AddOrgUserCommand) error
+	// WithinOrgUserQuota runs fn in a transaction that write-locks the organization
+	// and returns ErrOrgUserQuotaReached instead of calling fn when the organization
+	// is at its org_user quota. Callers for the same organization are serialized
+	// until the transaction ends, so a membership fn adds is counted by the next one.
+	WithinOrgUserQuota(ctx context.Context, orgID int64, fn func(ctx context.Context) error) error
 	UpdateOrgUser(context.Context, *UpdateOrgUserCommand) error
 	RemoveOrgUser(context.Context, *RemoveOrgUserCommand) error
 	GetOrgUsers(context.Context, *GetOrgUsersQuery) ([]*OrgUserDTO, error)

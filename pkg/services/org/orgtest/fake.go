@@ -90,6 +90,10 @@ func (f *FakeOrgService) AddOrgUser(ctx context.Context, cmd *org.AddOrgUserComm
 	return f.ExpectedError
 }
 
+func (f *FakeOrgService) WithinOrgUserQuota(ctx context.Context, orgID int64, fn func(ctx context.Context) error) error {
+	return fn(ctx)
+}
+
 func (f *FakeOrgService) UpdateOrgUser(ctx context.Context, cmd *org.UpdateOrgUserCommand) error {
 	return f.ExpectedError
 }

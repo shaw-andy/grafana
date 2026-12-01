@@ -129,6 +129,13 @@ func (f *FakeOrgStore) AddOrgUser(ctx context.Context, cmd *org.AddOrgUserComman
 	return f.ExpectedError
 }
 
+func (f *FakeOrgStore) InTransactionWithOrgLock(ctx context.Context, orgID int64, fn func(ctx context.Context) error) error {
+	if f.ExpectedError != nil {
+		return f.ExpectedError
+	}
+	return fn(ctx)
+}
+
 func (f *FakeOrgStore) UpdateOrgUser(ctx context.Context, cmd *org.UpdateOrgUserCommand) error {
 	return f.ExpectedError
 }

@@ -446,6 +446,24 @@ func (_m *MockService) UpdateOrgUser(_a0 context.Context, _a1 *org.UpdateOrgUser
 	return r0
 }
 
+// WithinOrgUserQuota provides a mock function with given fields: ctx, orgID, fn
+func (_m *MockService) WithinOrgUserQuota(ctx context.Context, orgID int64, fn func(context.Context) error) error {
+	ret := _m.Called(ctx, orgID, fn)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithinOrgUserQuota")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, int64, func(context.Context) error) error); ok {
+		r0 = rf(ctx, orgID, fn)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
 // NewMockService creates a new instance of MockService. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewMockService(t interface {

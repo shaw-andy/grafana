@@ -69,6 +69,16 @@ func TestTemplates(t *testing.T) {
 					},
 				},
 			},
+			lockOrgTemplate: {
+				{
+					Name: "lock_org",
+					Data: lockOrgQuery{
+						SQLTemplate: queryTemplate(),
+						OrgTable:    dbHelper.Table("org"),
+						OrgID:       7,
+					},
+				},
+			},
 			orgUserExistsTemplate: {
 				{
 					Name: "org_user_exists",
