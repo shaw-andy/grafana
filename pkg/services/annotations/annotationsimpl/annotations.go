@@ -106,7 +106,9 @@ func (r *RepositoryImpl) Find(ctx context.Context, query *annotations.ItemQuery)
 		q.Limit = int64(len(res))
 	}
 
-	results := make([]*annotations.ItemDTO, 0, q.Limit)
+	// Grow from the rows actually read: q.Limit is caller-controlled and is not
+	// bounded on every path that reaches Find.
+	results := make([]*annotations.ItemDTO, 0)
 	// Page paginates dashboards (used in Authorize → SearchDashboards), not annotation rows (store uses Limit/Offset).
 	q.Page = 1
 
