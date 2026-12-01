@@ -116,6 +116,10 @@ func (r *DualReadWriter) Delete(ctx context.Context, opts DualWriteOptions) (*Pa
 		return nil, fmt.Errorf("parse file: %w", err)
 	}
 
+	if err = parsed.BindExisting(ctx); err != nil {
+		return nil, fmt.Errorf("load existing resource: %w", err)
+	}
+
 	if err = r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbDelete); err != nil {
 		return nil, fmt.Errorf("authorize delete resource: %w", err)
 	}
@@ -368,6 +372,12 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 		return nil, err
 	}
 
+	// The saved object must be known even when the dry run is skipped, so that
+	// authorization covers the folder it is currently stored in.
+	if err = parsed.BindExisting(ctx); err != nil {
+		return nil, fmt.Errorf("load existing resource: %w", err)
+	}
+
 	// Make sure the value is valid
 	if !opts.SkipDryRun {
 		if err := parsed.DryRun(ctx); err != nil {
@@ -385,7 +395,7 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 
 	// Verify that we can create (or update) the referenced resource
 	verb := utils.VerbUpdate
-	if parsed.Action == provisioning.ResourceActionCreate {
+	if parsed.Existing == nil {
 		verb = utils.VerbCreate
 	}
 	if err = r.authorizer.AuthorizeResource(ctx, parsed, verb); err != nil {
@@ -638,6 +648,10 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 		return nil, fmt.Errorf("parse original file: %w", err)
 	}
 
+	if err = parsed.BindExisting(ctx); err != nil {
+		return nil, fmt.Errorf("load existing resource for original file: %w", err)
+	}
+
 	// Authorize delete on the original path
 	if err = r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbDelete); err != nil {
 		return nil, fmt.Errorf("authorize delete original file: %w", err)
@@ -664,6 +678,10 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 		return nil, fmt.Errorf("parse new file: %w", err)
 	}
 
+	if err = newParsed.BindExisting(ctx); err != nil {
+		return nil, fmt.Errorf("load existing resource for new file: %w", err)
+	}
+
 	// Make sure the new resource is valid
 	if !opts.SkipDryRun {
 		if err := newParsed.DryRun(ctx); err != nil {
@@ -679,7 +697,7 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 
 	// Authorize create on the new path
 	verb := utils.VerbCreate
-	if newParsed.Action == provisioning.ResourceActionUpdate {
+	if newParsed.Existing != nil {
 		verb = utils.VerbUpdate
 	}
 	if err = r.authorizer.AuthorizeResource(ctx, newParsed, verb); err != nil {
@@ -728,8 +746,7 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 
 		// Delete the old resource from grafana if name changed
 		if newParsed.Obj.GetName() != parsed.Obj.GetName() {
-			err = parsed.Client.Delete(ctx, parsed.Obj.GetName(), metav1.DeleteOptions{})
-			if err != nil && !apierrors.IsNotFound(err) {
+			if err = parsed.deleteExisting(ctx); err != nil {
 				return nil, fmt.Errorf("delete original resource from storage: %w", err)
 			}
 		}
