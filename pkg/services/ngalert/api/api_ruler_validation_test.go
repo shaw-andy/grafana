@@ -1130,6 +1130,20 @@ func TestValidateRuleNodeEditorSettings(t *testing.T) {
 	}
 }
 
+func TestValidateRuleNodeRejectsManagedRouteLabel(t *testing.T) {
+	cfg := config(t)
+	limits := makeLimits(cfg)
+
+	r := validRule()
+	r.Labels = map[string]string{
+		models.NamedRouteLabel: "restricted-policy",
+		"host":                 "web-1",
+	}
+	_, err := ValidateRuleNode(&r, util.GenerateShortUID(), cfg.BaseInterval, rand.Int64(), randFolder().UID, limits)
+	require.Error(t, err)
+	require.ErrorContains(t, err, models.NamedRouteLabel)
+}
+
 func TestValidateRuleNodeReservedLabels(t *testing.T) {
 	cfg := config(t)
 	limits := makeLimits(cfg)
