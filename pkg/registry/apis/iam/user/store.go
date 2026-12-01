@@ -165,12 +165,15 @@ func (s *LegacyStore) List(ctx context.Context, options *internalversion.ListOpt
 	query := legacy.ListUserQuery{}
 
 	if options.FieldSelector != nil {
-		if email, ok := options.FieldSelector.RequiresExactMatch("spec.email"); ok {
-			query.Email = email
+		email, hasEmail := options.FieldSelector.RequiresExactMatch("spec.email")
+		login, hasLogin := options.FieldSelector.RequiresExactMatch("spec.login")
+		// The legacy query treats an empty email or login as "no filter", so an
+		// exact match on an empty value must not fall through to listing everyone.
+		if (hasEmail && email == "") || (hasLogin && login == "") {
+			return &iamv0alpha1.UserList{}, nil
 		}
-		if login, ok := options.FieldSelector.RequiresExactMatch("spec.login"); ok {
-			query.Login = login
-		}
+		query.Email = email
+		query.Login = login
 	}
 
 	query.ID = getDeprecatedInternalIDFromLabelSelectors(options)
