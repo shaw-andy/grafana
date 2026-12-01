@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
@@ -823,17 +825,44 @@ func (s *UserK8sService) getByInternalID(ctx context.Context, logger log.Logger,
 }
 
 func (s *UserK8sService) getByFieldSelectorRaw(ctx context.Context, logger log.Logger, client *iamv0alpha1.UserClient, field, value, namespace string) (*iamv0alpha1.User, error) {
+	fieldValue, ok := userFieldGetters[field]
+	if !ok {
+		return nil, fmt.Errorf("unsupported user field selector %q", field)
+	}
+	if value == "" {
+		return nil, user.ErrUserNotFound
+	}
+
 	list, err := client.List(ctx, namespace, resource.ListOptions{
-		FieldSelectors: []string{field + "=" + value},
+		FieldSelectors: []string{fields.OneTermEqualSelector(field, value).String()},
 	})
 	if err != nil {
 		logger.Error("k8s user list failed", "field", field, "value", value, "err", err)
 		return nil, err
 	}
-	if len(list.Items) == 0 {
+
+	// The server may ignore or loosen a selector it cannot apply, so only accept
+	// items whose field is exactly the requested value.
+	var match *iamv0alpha1.User
+	for i := range list.Items {
+		if !strings.EqualFold(fieldValue(&list.Items[i]), value) {
+			continue
+		}
+		if match != nil {
+			logger.Error("multiple users found with same field value", "namespace", namespace, "field", field)
+			return nil, errors.New("multiple users found")
+		}
+		match = &list.Items[i]
+	}
+	if match == nil {
 		return nil, user.ErrUserNotFound
 	}
-	return &list.Items[0], nil
+	return match, nil
+}
+
+var userFieldGetters = map[string]func(*iamv0alpha1.User) string{
+	"spec.email": func(u *iamv0alpha1.User) string { return u.Spec.Email },
+	"spec.login": func(u *iamv0alpha1.User) string { return u.Spec.Login },
 }
 
 func (s *UserK8sService) getByFieldSelector(ctx context.Context, logger log.Logger, client *iamv0alpha1.UserClient, field, value, namespace string, orgID int64) (*user.User, error) {
