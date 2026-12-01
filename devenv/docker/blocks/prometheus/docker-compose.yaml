@@ -1,3 +1,5 @@
+  # Basic-auth credentials are generated into docker/blocks/prometheus/runtime/auth.env
+  # by render-auth.sh when create_docker_compose.sh assembles this block.
   prometheus:
     build: docker/blocks/prometheus
     ports:

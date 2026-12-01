@@ -169,7 +169,9 @@ Do not resolve a production collision by catching and ignoring the error, reusin
    make devenv sources=prometheus
    ```
 
-1. Run Grafana, and then create a Prometheus data source if you do not have one yet. Set the server URL to `http://localhost:9090`, enable basic authentication, and enter the same authentication you have for local Grafana.
+   This generates a random basic-auth password for Prometheus and writes it, with the username, to `devenv/docker/blocks/prometheus/runtime/auth.env`. The file is not tracked by Git. Delete it and run the command again to rotate the password.
+
+1. Run Grafana, and then create a Prometheus data source if you do not have one yet. Set the server URL to `http://localhost:9090`, enable basic authentication, and enter the `PROMETHEUS_USERNAME` and `PROMETHEUS_PASSWORD` values from `auth.env`. If you provision the `gdev-prometheus` data source from `devenv/datasources.yaml`, load the file into your shell before you start Grafana, for example `set -a; . devenv/docker/blocks/prometheus/runtime/auth.env; set +a`.
 1. Use Grafana Explore or dashboards to query any exported Grafana metrics. You can also view them at `http://localhost:3000/metrics`.
 
 ## Traces
