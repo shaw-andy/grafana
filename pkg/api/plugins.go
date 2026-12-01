@@ -474,6 +474,12 @@ func (hs *HTTPServer) InstallPlugin(c *contextmodel.ReqContext) response.Respons
 
 	hs.log.Info("Plugin install/update requested", "pluginId", pluginID, "user", c.Login)
 
+	// The installer resolves alias IDs to the installed plugin, so the pin check
+	// and the install must both use the canonical ID.
+	if installed, exists := hs.pluginStore.Plugin(c.Req.Context(), pluginID); exists {
+		pluginID = installed.ID
+	}
+
 	for hs.pluginPreinstall.IsPinned(pluginID) {
 		return response.Error(http.StatusConflict, "Cannot update a pinned pre-installed plugin", nil)
 	}
@@ -515,6 +521,7 @@ func (hs *HTTPServer) UninstallPlugin(c *contextmodel.ReqContext) response.Respo
 	if !exists {
 		return response.Error(http.StatusNotFound, "Plugin not installed", nil)
 	}
+	pluginID = plugin.ID
 
 	for hs.pluginPreinstall.IsPreinstalled(pluginID) {
 		return response.Error(http.StatusConflict, "Cannot uninstall a pre-installed plugin", nil)
