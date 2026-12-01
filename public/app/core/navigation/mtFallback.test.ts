@@ -61,5 +61,15 @@ describe('useMTFallback', () => {
 
       expect(result.current).toBe(true);
     });
+
+    it('treats a long slash run under an allow-listed splat as allowed without stalling', () => {
+      const pathname = `/dashboards/${'/'.repeat(50_000)}x`;
+      const started = performance.now();
+      const { result } = renderUseMTFallback(pathname);
+      const elapsedMs = performance.now() - started;
+
+      expect(result.current).toBe(false);
+      expect(elapsedMs).toBeLessThan(400);
+    }, 20_000);
   });
 });
