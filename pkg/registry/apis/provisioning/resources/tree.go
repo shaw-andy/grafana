@@ -114,12 +114,17 @@ func (t *folderTree) dirPath(folder, baseFolder string) (fid Folder, ok bool) {
 	fid.Path = safepath.SanitizeSegment(fid.Title, folder)
 	ok = baseFolder == ""
 
+	seen := map[string]bool{folder: true}
 	parent := t.tree[folder]
 	for parent != "" {
 		if parent == baseFolder {
 			ok = true
 			break
 		}
+		if seen[parent] {
+			return fid, false
+		}
+		seen[parent] = true
 		// Only prepend ancestors that are actually part of the tree. A parent that
 		// was skipped (e.g. a managed-folder boundary during a partial export) is
 		// absent from t.folders; using its UID as a segment here would wrongly root
@@ -163,10 +168,12 @@ func (t *folderTree) Remove(folderID string) {
 
 	// Collect the folder and all descendants.
 	toDelete := []string{folderID}
+	collected := map[string]bool{folderID: true}
 	for i := 0; i < len(toDelete); i++ {
 		current := toDelete[i]
 		for id, parent := range t.tree {
-			if parent == current {
+			if parent == current && !collected[id] {
+				collected[id] = true
 				toDelete = append(toDelete, id)
 			}
 		}

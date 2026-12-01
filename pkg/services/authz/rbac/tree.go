@@ -1,10 +1,14 @@
 package rbac
 
 import (
+	"errors"
+	"fmt"
 	"iter"
 
 	"github.com/grafana/grafana/pkg/services/authz/rbac/store"
 )
+
+var errFolderCycle = errors.New("folder tree contains a cycle")
 
 func newFolderTree(folders []store.Folder) folderTree {
 	t := folderTree{
@@ -69,40 +73,78 @@ func (t *folderTree) Insert(uid string, parentUID *string) int {
 	return i
 }
 
-// Ancestors returns an iterator that yields ancestors for uid
+// Ancestors returns an iterator that yields ancestors for uid.
+// Iteration stops early if the parent chain contains a cycle; use walkAncestors to detect that.
 func (t *folderTree) Ancestors(uid string) iter.Seq[folderNode] {
-	current, ok := t.Index[uid]
-	if !ok {
-		return func(yield func(folderNode) bool) {}
-	}
-
-	current = t.Nodes[current].Parent
 	return func(yield func(folderNode) bool) {
-		for {
-			if current == -1 || !yield(t.Nodes[current]) {
-				return
-			}
-
-			current = t.Nodes[current].Parent
-		}
+		_ = t.walkAncestors(uid, yield)
 	}
 }
 
-// Children returns an iterator that yields all children for uid
-func (t *folderTree) Children(uid string) iter.Seq[folderNode] {
+// walkAncestors calls yield for each ancestor of uid, starting with its parent.
+// Parent links are stored data and may form a cycle, so a repeated folder returns errFolderCycle.
+func (t *folderTree) walkAncestors(uid string, yield func(folderNode) bool) error {
 	current, ok := t.Index[uid]
 	if !ok {
-		return func(yield func(folderNode) bool) {}
+		return nil
 	}
 
-	queue := t.Nodes[current].Children
-	return func(yield func(folderNode) bool) {
-		for len(queue) > 0 {
-			current, queue = queue[0], queue[1:]
-			if !yield(t.Nodes[current]) {
-				return
-			}
-			queue = append(queue, t.Nodes[current].Children...)
+	visited := map[int]struct{}{current: {}}
+	for current = t.Nodes[current].Parent; current != -1; current = t.Nodes[current].Parent {
+		if _, seen := visited[current]; seen {
+			return fmt.Errorf("%w: folder %s", errFolderCycle, t.Nodes[current].UID)
+		}
+		visited[current] = struct{}{}
+		if !yield(t.Nodes[current]) {
+			return nil
 		}
 	}
+	return nil
+}
+
+// Children returns an iterator that yields all children for uid.
+// Iteration stops early if uid is part of a cycle; use walkChildren to detect that.
+func (t *folderTree) Children(uid string) iter.Seq[folderNode] {
+	return func(yield func(folderNode) bool) {
+		_ = t.walkChildren(uid, yield)
+	}
+}
+
+// walkChildren calls yield for each descendant of uid, breadth first.
+// Each folder is yielded at most once, and reaching uid again returns errFolderCycle.
+func (t *folderTree) walkChildren(uid string, yield func(folderNode) bool) error {
+	start, ok := t.Index[uid]
+	if !ok {
+		return nil
+	}
+
+	visited := map[int]struct{}{start: {}}
+	queue := t.childrenOf(start, nil)
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if current == start {
+			return fmt.Errorf("%w: folder %s", errFolderCycle, uid)
+		}
+		if _, seen := visited[current]; seen {
+			continue
+		}
+		visited[current] = struct{}{}
+		if !yield(t.Nodes[current]) {
+			return nil
+		}
+		queue = t.childrenOf(current, queue)
+	}
+	return nil
+}
+
+// childrenOf appends the children of node i to queue. Entries whose Parent no longer
+// points at i are skipped, so a folder inserted twice cannot be reached through a stale parent.
+func (t *folderTree) childrenOf(i int, queue []int) []int {
+	for _, c := range t.Nodes[i].Children {
+		if t.Nodes[c].Parent == i {
+			queue = append(queue, c)
+		}
+	}
+	return queue
 }
