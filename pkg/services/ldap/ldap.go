@@ -197,7 +197,6 @@ func (server *Server) Login(query *login.LoginUserQuery) (
 	*login.ExternalUserInfo, error,
 ) {
 	var err error
-	var authAndBind bool
 
 	// Check if we can use a search user
 	switch {
@@ -206,14 +205,7 @@ func (server *Server) Login(query *login.LoginUserQuery) (
 			return nil, err
 		}
 	case server.shouldSingleBind():
-		authAndBind = true
-		err = server.UserBind(
-			server.singleBindDN(query.Username),
-			query.Password,
-		)
-		if err != nil {
-			return nil, err
-		}
+		return server.singleBindLogin(query)
 	default:
 		err := server.Connection.UnauthenticatedBind(server.Config.BindDN)
 		if err != nil {
@@ -238,15 +230,119 @@ func (server *Server) Login(query *login.LoginUserQuery) (
 		return nil, err
 	}
 
-	if !authAndBind {
-		// Authenticate user
-		err = server.UserBind(user.AuthId, query.Password)
-		if err != nil {
+	// Authenticate user
+	err = server.UserBind(user.AuthId, query.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	return user, nil
+}
+
+// singleBindLogin binds with the name produced by the bind template and
+// builds the user from the search entry that this bind authenticated.
+func (server *Server) singleBindLogin(query *login.LoginUserQuery) (*login.ExternalUserInfo, error) {
+	// Without the username in the filter the search returns entries that
+	// are unrelated to the account that binds.
+	if !strings.Contains(server.Config.SearchFilter, "%s") {
+		server.log.Error("Single bind requires the search filter to contain the username placeholder %s")
+		return nil, ErrInvalidCredentials
+	}
+
+	bindName, bindDN := server.singleBindDN(query.Username)
+	if err := server.UserBind(bindName, query.Password); err != nil {
+		return nil, err
+	}
+
+	results, err := server.users([]string{query.Username})
+	if err != nil {
+		return nil, err
+	}
+
+	var entry *ldap.Entry
+	for _, entries := range results {
+		for _, candidate := range entries {
+			if !server.isSingleBindEntry(candidate, bindDN, query.Username) {
+				continue
+			}
+			if entry != nil {
+				server.log.Warn("Single bind matched more than one LDAP entry", "username", query.Username)
+				return nil, ErrInvalidCredentials
+			}
+			entry = candidate
+		}
+	}
+
+	if entry == nil {
+		return nil, ErrCouldNotFindUser
+	}
+
+	// A bind name that is not a DN, such as an Active Directory "DOMAIN\user"
+	// logon name, does not identify a search entry, so authenticate the entry
+	// itself before using it.
+	if bindDN == nil {
+		if err := server.UserBind(entry.DN, query.Password); err != nil {
 			return nil, err
 		}
 	}
 
+	user, err := server.buildGrafanaUser(entry)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := server.validateGrafanaUser(user); err != nil {
+		return nil, err
+	}
+
 	return user, nil
+}
+
+// isSingleBindEntry reports whether a search entry belongs to the account
+// that authenticated with the single bind.
+func (server *Server) isSingleBindEntry(entry *ldap.Entry, bindDN *ldap.DN, username string) bool {
+	if !strings.EqualFold(getAttribute(server.Config.Attr.Username, entry), username) {
+		return false
+	}
+
+	if bindDN == nil {
+		return true
+	}
+
+	entryDN, err := parseDN(entry.DN)
+	if err != nil {
+		return false
+	}
+
+	return bindDN.EqualFold(entryDN)
+}
+
+// parseDN parses a DN after escaping "=" characters inside attribute values,
+// which ldap.ParseDN would otherwise read as the start of another value and
+// so lose the attribute type.
+func parseDN(dn string) (*ldap.DN, error) {
+	var normalized strings.Builder
+	inValue := false
+	for i := 0; i < len(dn); i++ {
+		char := dn[i]
+		switch {
+		case char == '\\' && i+1 < len(dn):
+			normalized.WriteByte(char)
+			normalized.WriteByte(dn[i+1])
+			i++
+		case char == '=' && inValue:
+			normalized.WriteString(`\=`)
+		case char == '=':
+			normalized.WriteByte(char)
+			inValue = true
+		case char == ',' || char == '+' || char == ';':
+			normalized.WriteByte(char)
+			inValue = false
+		default:
+			normalized.WriteByte(char)
+		}
+	}
+	return ldap.ParseDN(normalized.String())
 }
 
 // shouldAdminBind checks if we should use
@@ -256,9 +352,43 @@ func (server *Server) shouldAdminBind() bool {
 }
 
 // singleBindDN combines the bind with the username
-// in order to get the proper path
-func (server *Server) singleBindDN(username string) string {
-	return fmt.Sprintf(server.Config.BindDN, username)
+// in order to get the proper path. When the bind template is a DN the username
+// is escaped as an attribute value and the parsed DN is returned as well;
+// otherwise, for example for an Active Directory "DOMAIN\%s" template, the
+// returned DN is nil.
+func (server *Server) singleBindDN(username string) (string, *ldap.DN) {
+	if _, err := parseDN(fmt.Sprintf(server.Config.BindDN, "x")); err != nil {
+		return fmt.Sprintf(server.Config.BindDN, username), nil
+	}
+
+	name := fmt.Sprintf(server.Config.BindDN, escapeDNValue(username))
+	dn, err := parseDN(name)
+	if err != nil {
+		return name, nil
+	}
+
+	return name, dn
+}
+
+// escapeDNValue escapes a string for use as an attribute value in a DN,
+// as described in RFC 4514, section 2.4.
+func escapeDNValue(value string) string {
+	var escaped strings.Builder
+	for i := 0; i < len(value); i++ {
+		char := value[i]
+		switch {
+		case char == 0:
+			escaped.WriteString(`\00`)
+		case strings.IndexByte(`"+,;<>\`, char) >= 0,
+			i == 0 && (char == ' ' || char == '#'),
+			i == len(value)-1 && char == ' ':
+			escaped.WriteByte('\\')
+			escaped.WriteByte(char)
+		default:
+			escaped.WriteByte(char)
+		}
+	}
+	return escaped.String()
 }
 
 // shouldSingleBind checks if we can use "single bind" approach

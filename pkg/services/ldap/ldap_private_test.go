@@ -248,7 +248,9 @@ func TestServer_binds(t *testing.T) {
 		}
 
 		assert.True(t, server.shouldSingleBind())
-		assert.Equal(t, "cn=test,dc=grafana,dc=org", server.singleBindDN("test"))
+		name, dn := server.singleBindDN("test")
+		assert.Equal(t, "cn=test,dc=grafana,dc=org", name)
+		assert.NotNil(t, dn)
 	})
 
 	t.Run("don't single bind", func(t *testing.T) {
