@@ -72,6 +72,10 @@ datasources:
     type: elasticsearch
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: elastic
+    secureJsonData:
+      basicAuthPassword: $ELASTIC_PASSWORD
     jsonData:
       index: "[logs-]YYYY.MM.DD"
       interval: Daily
@@ -81,6 +85,10 @@ datasources:
     type: elasticsearch
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: elastic
+    secureJsonData:
+      basicAuthPassword: $ELASTIC_PASSWORD
     jsonData:
       index: "[filebeat-]YYYY.MM.DD"
       interval: Daily
@@ -93,6 +101,10 @@ datasources:
     type: elasticsearch
     access: proxy
     url: http://elasticsearch:9200
+    basicAuth: true
+    basicAuthUser: elastic
+    secureJsonData:
+      basicAuthPassword: $ELASTIC_PASSWORD
     jsonData:
       index: "[metricbeat-]YYYY.MM.DD"
       interval: Daily
