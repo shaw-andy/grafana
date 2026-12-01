@@ -1,9 +1,13 @@
 package usermig
 
 import (
+	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/grafana/grafana/pkg/services/sqlstore/migrator"
+	"github.com/grafana/grafana/pkg/util"
 	"github.com/grafana/grafana/pkg/util/xorm"
 )
 
@@ -30,53 +34,114 @@ func (p *ServiceAccountsSameLoginCrossOrgs) SQL(dialect migrator.Dialect) string
 	return "code migration"
 }
 
+const (
+	serviceAccountLoginMaxLength      = 190
+	serviceAccountLoginRenameAttempts = 10
+	serviceAccountLoginSuffixLength   = 8
+	serviceAccountLoginSuffixAlphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+	serviceAccountLoginSavepoint      = "sa_login_org_prefix"
+)
+
+type serviceAccountLogin struct {
+	ID    int64  `xorm:"id"`
+	OrgID int64  `xorm:"org_id"`
+	Login string `xorm:"login"`
+}
+
 func (p *ServiceAccountsSameLoginCrossOrgs) Exec(sess *xorm.Session, mg *migrator.Migrator) error {
 	p.sess = sess
 	p.dialect = mg.Dialect
-	var err error
 	switch p.dialect.DriverName() {
-	case migrator.Postgres:
-		_, err = p.sess.Exec(`
-            UPDATE "user"
-            SET login = 'sa-' || org_id::text || '-' ||
-                CASE
-                    WHEN login LIKE 'sa-%' THEN SUBSTRING(login FROM 4)
-                    ELSE login
-                END
-            WHERE login IS NOT NULL
-              AND is_service_account = true
-              AND login NOT LIKE 'sa-' || org_id::text || '-%';
-        `)
-	case migrator.MySQL:
-		_, err = p.sess.Exec(`
-            UPDATE user
-            SET login = CONCAT('sa-', CAST(org_id AS CHAR), '-',
-                CASE
-                    WHEN login LIKE 'sa-%' THEN SUBSTRING(login, 4)
-                    ELSE login
-                END
-            )
-            WHERE login IS NOT NULL
-              AND is_service_account = 1
-              AND login NOT LIKE CONCAT('sa-', org_id, '-%');
-        `)
-	case migrator.SQLite:
-		_, err = p.sess.Exec(`
-            UPDATE ` + p.dialect.Quote("user") + `
-            SET login = 'sa-' || CAST(org_id AS TEXT) || '-' ||
-                CASE
-                    WHEN SUBSTR(login, 1, 3) = 'sa-' THEN SUBSTR(login, 4)
-                    ELSE login
-                END
-            WHERE login IS NOT NULL
-              AND is_service_account = 1
-              AND login NOT LIKE 'sa-' || CAST(org_id AS TEXT) || '-%';
-        `)
-
+	case migrator.Postgres, migrator.MySQL, migrator.SQLite:
 	default:
 		return fmt.Errorf("dialect not supported: %s", p.dialect)
 	}
-	return err
+
+	var accounts []serviceAccountLogin
+	err := sess.SQL("SELECT id, org_id, login FROM " + p.dialect.Quote("user") +
+		" WHERE is_service_account = " + p.dialect.BooleanStr(true) +
+		" AND login IS NOT NULL ORDER BY id").Find(&accounts)
+	if err != nil {
+		return err
+	}
+
+	for _, sa := range accounts {
+		prefix := fmt.Sprintf("sa-%d-", sa.OrgID)
+		if hasPrefixFold(sa.Login, prefix) {
+			continue
+		}
+		name := sa.Login
+		if hasPrefixFold(name, "sa-") {
+			name = name[len("sa-"):]
+		}
+		if err := p.renameServiceAccount(mg, sa, prefix, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Any user can hold the login a service account is about to receive, so a taken
+// login must never abort the migration. The unique index is the only reliable
+// arbiter of whether a login is free, so each rename is attempted and, on a
+// unique violation, retried with a random suffix the holder cannot predict.
+func (p *ServiceAccountsSameLoginCrossOrgs) renameServiceAccount(mg *migrator.Migrator, sa serviceAccountLogin, prefix, name string) error {
+	for attempt := 0; attempt < serviceAccountLoginRenameAttempts; attempt++ {
+		suffix := ""
+		if attempt > 0 {
+			random, err := util.GetRandomString(serviceAccountLoginSuffixLength, []byte(serviceAccountLoginSuffixAlphabet)...)
+			if err != nil {
+				return err
+			}
+			suffix = "-" + random
+		}
+
+		renamed, err := p.tryRenameServiceAccount(sa, buildServiceAccountLogin(prefix, name, suffix))
+		if err != nil {
+			return err
+		}
+		if renamed {
+			return nil
+		}
+	}
+
+	mg.Logger.Warn("Could not find a free login for service account, leaving its login unchanged", "id", sa.ID, "orgId", sa.OrgID)
+	return nil
+}
+
+// Postgres aborts the whole transaction on a failed statement, so each attempt
+// runs inside a savepoint that is rolled back when the login is already taken.
+func (p *ServiceAccountsSameLoginCrossOrgs) tryRenameServiceAccount(sa serviceAccountLogin, newLogin string) (bool, error) {
+	if _, err := p.sess.Exec("SAVEPOINT " + serviceAccountLoginSavepoint); err != nil {
+		return false, err
+	}
+
+	_, err := p.sess.Exec("UPDATE "+p.dialect.Quote("user")+" SET login = ? WHERE id = ? AND login = ?", newLogin, sa.ID, sa.Login)
+	if err != nil {
+		if !p.dialect.IsUniqueConstraintViolation(err) {
+			return false, err
+		}
+		if _, rbErr := p.sess.Exec("ROLLBACK TO SAVEPOINT " + serviceAccountLoginSavepoint); rbErr != nil {
+			return false, errors.Join(err, rbErr)
+		}
+	}
+
+	if _, relErr := p.sess.Exec("RELEASE SAVEPOINT " + serviceAccountLoginSavepoint); relErr != nil {
+		return false, relErr
+	}
+	return err == nil, nil
+}
+
+func buildServiceAccountLogin(prefix, name, suffix string) string {
+	maxNameLength := serviceAccountLoginMaxLength - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(suffix)
+	if utf8.RuneCountInString(name) > maxNameLength {
+		name = string([]rune(name)[:maxNameLength])
+	}
+	return prefix + name + suffix
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 type ServiceAccountsDeduplicateOrgInLogin struct {
