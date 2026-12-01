@@ -410,7 +410,12 @@ func (s *Service) supportItemFromFolders(folders []*folder.Folder) (*supportbund
 	// Find depths of each folder
 	for _, f := range folders {
 		depth := 0
+		seen := make(map[string]bool)
 		for uid := f.UID; uid != ""; uid = parents[uid] {
+			if seen[uid] {
+				return nil, folder.ErrCyclicReference.Errorf("cyclic folder references found: %s", uid)
+			}
+			seen[uid] = true
 			depth++
 		}
 		stats.Depths[depth] += 1
