@@ -1917,7 +1917,9 @@ The Redis database. The default value is `0`.
 
 #### `ha_redis_prefix`
 
-A prefix that is used for every key or channel that is created on the Redis server as part of HA for alerting. Useful if you plan to share Redis with multiple Grafana instances.
+A prefix that is used for every key or channel that is created on the Redis server as part of HA for alerting. Useful if you plan to share Redis with multiple Grafana instances. The default value is `grafana_alerting`.
+
+The prefix must not be empty. Grafana discovers cluster peers by scanning the keys under this prefix, so it refuses to start Redis-based clustering when the prefix is empty. Use a prefix that no other application writes keys under.
 
 #### `ha_redis_peer_name`
 
