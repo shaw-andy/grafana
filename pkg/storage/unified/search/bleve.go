@@ -2678,6 +2678,9 @@ func (b *bleveIndex) toBleveSearchRequest(ctx context.Context, req *resourcepb.R
 		return nil, errResult
 	}
 	textQuery := b.buildTextQuery(searchrequest, req)
+	if errResult := validateWildcardQueries(append([]query.Query{textQuery}, filters...)...); errResult != nil {
+		return nil, errResult
+	}
 	expirationThreshold := int64(0)
 	if req.IsDeleted {
 		// An index that does not keep deleted documents cannot distinguish an empty
@@ -3207,20 +3210,30 @@ func (b *bleveIndex) buildTextQuery(searchrequest *bleve.SearchRequest, req *res
 	}
 
 	disjoin := bleve.NewDisjunctionQuery()
-	if strings.Contains(req.Query, "*") {
-		// Wildcard query is expensive, should be used with caution.
-		// When QueryFields is set, search across each named field (only Name is
-		// used; Boost is ignored because bleve wildcards don't support analyzers
-		// or meaningful relevance scoring).
-		// When QueryFields is empty, default to title.
-		if len(req.QueryFields) > 0 {
-			for _, field := range req.QueryFields {
-				addWildcardQueries(disjoin, req.Query, resolveFieldName(b.fields, field.Name))
+	text := req.Query
+	if strings.Contains(text, "*") {
+		pattern, ok := boundedWildcardPattern(text)
+		if ok {
+			// Wildcard query is expensive, should be used with caution.
+			// When QueryFields is set, search across each named field (only Name is
+			// used; Boost is ignored because bleve wildcards don't support analyzers
+			// or meaningful relevance scoring).
+			// When QueryFields is empty, default to title.
+			if len(req.QueryFields) > 0 {
+				for _, field := range req.QueryFields {
+					addWildcardQueries(disjoin, pattern, resolveFieldName(b.fields, field.Name))
+				}
+			} else {
+				addWildcardQueries(disjoin, pattern, resource.SEARCH_FIELD_TITLE)
 			}
-		} else {
-			addWildcardQueries(disjoin, req.Query, resource.SEARCH_FIELD_TITLE)
+			return disjoin
 		}
-		return disjoin
+		// Callers wrap whatever a user typed in '*', so a long or heavily wildcarded
+		// search still has to return results: search its words as free text.
+		text = wildcardFreeText(text)
+		if len(text) <= 1 {
+			return nil
+		}
 	}
 
 	// Free-text search uses explicit query fields so each title field can use the query type that matches its analyzer.
@@ -3234,7 +3247,7 @@ func (b *bleveIndex) buildTextQuery(searchrequest *bleve.SearchRequest, req *res
 		switch kind {
 		case textQueryTerm, textQueryTermLowered:
 			// Bleve TermQuery is an exact token lookup: it does not analyze or lowercase the query.
-			term := req.Query
+			term := text
 			if kind == textQueryTermLowered {
 				term = strings.ToLower(term)
 			}
@@ -3244,7 +3257,7 @@ func (b *bleveIndex) buildTextQuery(searchrequest *bleve.SearchRequest, req *res
 			disjoin.AddQuery(q)
 
 		case textQueryNgram, textQueryStandard:
-			q := bleve.NewMatchQuery(removeSmallTerms(req.Query)) // removeSmallTerms should be part of the analyzer
+			q := bleve.NewMatchQuery(removeSmallTerms(text)) // removeSmallTerms should be part of the analyzer
 			q.SetBoost(float64(field.Boost))
 			q.SetField(field.Name)
 			// Match the analyzer used to index each field: the ngram variant
@@ -3984,8 +3997,9 @@ func splitTermCharacters(value string) string {
 
 // fieldWildcardQuery builds a wildcard query against one concrete Bleve field.
 func fieldWildcardQuery(key string, value string) query.Query {
-	// wildcard query is expensive - should be used with caution
-	q := bleve.NewWildcardQuery(value)
+	// wildcard query is expensive - should be used with caution; validateWildcardQueries bounds it
+	pattern, _ := boundedWildcardPattern(value)
+	q := bleve.NewWildcardQuery(pattern)
 	q.SetField(key)
 	return q
 }
