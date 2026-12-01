@@ -3,6 +3,7 @@ package notifier
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"slices"
 	"sort"
 	"strconv"
@@ -57,7 +58,17 @@ const (
 	defaultPoolSize         = 5
 	// The duration we want to return the members if the network is down.
 	membersValidFor = time.Minute
+	// The maximum number of keys a single membership scan keeps. Every key under
+	// the prefix is treated as a possible peer, so this bounds the work and memory
+	// spent on a prefix that is shared with, or flooded by, other clients.
+	maxMembers = 100
+	// COUNT hint for each SCAN call.
+	membersScanCount = 100
+	// Heartbeat values are Unix timestamps; anything longer is not a heartbeat.
+	maxHeartbeatValueLen = 32
 )
+
+var errRedisPrefixRequired = errors.New("ha_redis_prefix must not be empty: the redis peer discovers members by scanning every key under this prefix")
 
 type redisPeer struct {
 	name      string
@@ -91,6 +102,9 @@ type redisPeer struct {
 
 func newRedisPeer(cfg redisConfig, logger log.Logger, reg prometheus.Registerer,
 	pushPullInterval time.Duration) (*redisPeer, error) {
+	if cfg.prefix == "" {
+		return nil, errRedisPrefixRequired
+	}
 	name := "peer-" + uuid.New().String()
 	// If a specific name is provided, overwrite default one.
 	if cfg.name != "" {
@@ -134,7 +148,7 @@ func newRedisPeer(cfg redisConfig, logger log.Logger, reg prometheus.Registerer,
 	}
 
 	// Make sure that the prefix uses a colon at the end as deliminator.
-	if cfg.prefix != "" && cfg.prefix[len(cfg.prefix)-1] != ':' {
+	if cfg.prefix[len(cfg.prefix)-1] != ':' {
 		cfg.prefix = cfg.prefix + ":"
 	}
 	p := &redisPeer{
@@ -283,7 +297,7 @@ func (p *redisPeer) membersSync() {
 	startTime := time.Now()
 	members, err := p.membersScan()
 	if err != nil {
-		p.logger.Error("Error getting keys from redis", "err", err, "pattern", p.withPrefix(peerPattern))
+		p.logger.Error("Error getting keys from redis", "err", err, "pattern", p.membersPattern())
 		// To prevent a spike of duplicate messages, we return for the duration of
 		// membersValidFor the last known members and only empty the list if we do
 		// not eventually recover.
@@ -303,13 +317,10 @@ func (p *redisPeer) membersSync() {
 		p.membersMtx.Unlock()
 		return
 	}
-	values := p.redis.MGet(context.Background(), members...)
-	if values.Err() != nil {
-		p.logger.Error("Error getting values from redis", "err", values.Err(), "keys", members)
-	}
+	values := p.heartbeatValues(members)
 	// After getting the list of possible members from redis, we filter
 	// those out that have failed to send a heartbeat during the heartbeatTimeout.
-	peers := p.filterUnhealthyMembers(members, values.Val())
+	peers := p.filterUnhealthyMembers(members, values)
 	sort.Strings(peers)
 
 	// Redis Scan may return duplicate elements
@@ -324,28 +335,83 @@ func (p *redisPeer) membersSync() {
 	p.membersFetchedAt = time.Now()
 }
 
+// membersPattern is the SCAN MATCH pattern for heartbeat keys. The prefix is
+// escaped so that glob characters in it cannot widen the match.
+func (p *redisPeer) membersPattern() string {
+	return escapeRedisGlob(p.prefix) + peerPattern
+}
+
+// membersScan returns at most maxMembers distinct keys under the prefix.
 func (p *redisPeer) membersScan() ([]string, error) {
+	if p.prefix == "" {
+		return []string{}, errRedisPrefixRequired
+	}
 	var (
 		cursor  uint64
-		err     error
-		members = []string{}
-		keys    []string
+		members = make([]string, 0)
+		seen    = make(map[string]struct{})
+		pattern = p.membersPattern()
 	)
-	// The 100 is a hint for the server, how many records there might be for the
-	// provided pattern. It _might_ only return the first 100 records, which should
-	// be more than enough for our use case.
+	// COUNT is only a hint, so the number of keys returned per call is not
+	// bounded by it; the limit is applied to the keys kept below.
 	// More here: https://redis.io/commands/scan/
 	for {
-		keys, cursor, err = p.redis.Scan(context.Background(), cursor, p.withPrefix(peerPattern), 100).Result()
+		keys, next, err := p.redis.Scan(context.Background(), cursor, pattern, membersScanCount).Result()
 		if err != nil {
 			return []string{}, err
 		}
-		members = append(members, keys...)
+		for _, key := range keys {
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			if len(members) >= maxMembers {
+				p.logger.Warn("Too many keys under the redis prefix, ignoring the rest; use a ha_redis_prefix that is not shared with other clients",
+					"pattern", pattern, "limit", maxMembers)
+				return members, nil
+			}
+			seen[key] = struct{}{}
+			members = append(members, key)
+		}
+		cursor = next
 		if cursor == 0 {
 			break
 		}
 	}
 	return members, nil
+}
+
+// heartbeatValues reads a bounded prefix of each member's value, so a large
+// value stored under the prefix cannot be pulled into memory. Missing or
+// unreadable values are returned as nil.
+func (p *redisPeer) heartbeatValues(members []string) []any {
+	ctx := context.Background()
+	pipe := p.redis.Pipeline()
+	cmds := make([]*redis.StringCmd, len(members))
+	for i, member := range members {
+		cmds[i] = pipe.GetRange(ctx, member, 0, maxHeartbeatValueLen-1)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		p.logger.Error("Error getting values from redis", "err", err, "keys", members)
+	}
+	values := make([]any, len(members))
+	for i, cmd := range cmds {
+		if val, err := cmd.Result(); err == nil && val != "" {
+			values[i] = val
+		}
+	}
+	return values
+}
+
+func escapeRedisGlob(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '*', '?', '[', ']', '\\':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // filterUnhealthyMembers will filter out the members that have failed to send
@@ -387,7 +453,7 @@ func (p *redisPeer) Position() int {
 func (p *redisPeer) ClusterSize() int {
 	members, err := p.membersScan()
 	if err != nil {
-		p.logger.Error("Error getting keys from redis", "err", err, "pattern", p.withPrefix(peerPattern))
+		p.logger.Error("Error getting keys from redis", "err", err, "pattern", p.membersPattern())
 		return 0
 	}
 	return len(members)
