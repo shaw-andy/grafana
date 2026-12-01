@@ -17,9 +17,11 @@ import (
 )
 
 var (
-	errInvalidOrg  = errutil.Unauthorized("anonymous.invalid-org")
-	errInvalidID   = errutil.Unauthorized("anonymous.invalid-id")
-	errDeviceLimit = errutil.Unauthorized("anonymous.device-limit-reached", errutil.WithPublicMessage("Anonymous device limit reached. Contact Administrator"))
+	errInvalidOrg    = errutil.Unauthorized("anonymous.invalid-org")
+	errInvalidID     = errutil.Unauthorized("anonymous.invalid-id")
+	errDeviceLimit   = errutil.Unauthorized("anonymous.device-limit-reached", errutil.WithPublicMessage("Anonymous device limit reached. Contact Administrator"))
+	errInvalidDevice = errutil.Unauthorized("anonymous.invalid-device", errutil.WithPublicMessage("Invalid anonymous device"))
+	errDeviceTag     = errutil.Unauthorized("anonymous.device-tag-failed", errutil.WithPublicMessage("Failed to register anonymous device. Contact Administrator"))
 )
 
 var (
@@ -55,6 +57,16 @@ func (a *Anonymous) Authenticate(ctx context.Context, r *authn.Request) (*authn.
 	if err := a.anonDeviceService.TagDevice(ctx, httpReqCopy, anonymous.AnonDeviceUI); err != nil {
 		if errors.Is(err, anonstore.ErrDeviceLimitReached) {
 			return nil, errDeviceLimit.Errorf("limit reached for anonymous devices: %w", err)
+		}
+
+		if errors.Is(err, anonstore.ErrInvalidDevice) {
+			return nil, errInvalidDevice.Errorf("invalid anonymous device: %w", err)
+		}
+
+		// An untagged device is not counted, so with a device limit any
+		// tagging failure must fail the sign-in.
+		if a.cfg.Anonymous.DeviceLimit > 0 {
+			return nil, errDeviceTag.Errorf("failed to tag anonymous device: %w", err)
 		}
 
 		a.log.Warn("Failed to tag anonymous session", "error", err)
