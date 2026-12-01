@@ -109,7 +109,7 @@ func RequestMetrics(features featuremgmt.FeatureToggles, cfg *setting.Cfg, promR
 				}
 			}
 
-			labelValues := []string{handler, code, r.Method}
+			labelValues := []string{handler, code, sanitizeMethod(r.Method)}
 			rmd := requestmeta.GetRequestMetaData(r.Context())
 
 			labelValues = append(labelValues, string(rmd.StatusSource), string(rmd.SLOGroup))
@@ -191,6 +191,31 @@ func countProxyRequests(status int) {
 		metrics.MProxyStatus.WithLabelValues("500").Inc()
 	default:
 		metrics.MProxyStatus.WithLabelValues("unknown").Inc()
+	}
+}
+
+// sanitizeMethod maps the request method onto a fixed set of label values.
+// The method is client-controlled and recorded before authentication, so any
+// value outside the allowlist must share one bucket to keep the number of
+// series bounded.
+func sanitizeMethod(m string) string {
+	switch m {
+	case http.MethodGet:
+		return http.MethodGet
+	case http.MethodPost:
+		return http.MethodPost
+	case http.MethodPut:
+		return http.MethodPut
+	case http.MethodPatch:
+		return http.MethodPatch
+	case http.MethodDelete:
+		return http.MethodDelete
+	case http.MethodHead:
+		return http.MethodHead
+	case http.MethodOptions:
+		return http.MethodOptions
+	default:
+		return "other"
 	}
 }
 
