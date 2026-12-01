@@ -57,6 +57,19 @@ const (
 	DeletedOnly                         // tombstones only
 )
 
+// maxListLimit bounds how many annotations a single list or search request may
+// ask the store for. Callers page past it with the continue token.
+const maxListLimit int64 = 100
+
+// clampListLimit returns the store limit for a caller-requested limit: the
+// maximum when unset or above the maximum, the requested value otherwise.
+func clampListLimit(requested int64) int64 {
+	if requested <= 0 || requested > maxListLimit {
+		return maxListLimit
+	}
+	return requested
+}
+
 type AnnotationList struct {
 	Items    []annotationV0.Annotation
 	Continue string

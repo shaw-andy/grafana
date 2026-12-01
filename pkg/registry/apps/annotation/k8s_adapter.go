@@ -174,11 +174,7 @@ func (s *k8sRESTAdapter) List(ctx context.Context, options *internalversion.List
 		To:           ff.To,
 		// from label selector
 		LegacyID: lf.LegacyID,
-	}
-
-	opts.Limit = 100
-	if options.Limit > 0 {
-		opts.Limit = options.Limit
+		Limit:    clampListLimit(options.Limit),
 	}
 
 	// Extract continue token from request
