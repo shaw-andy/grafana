@@ -74,7 +74,7 @@ const injectedRtkApi = api
       }),
       getConfig: build.query<GetConfigApiResponse, GetConfigApiArg>({
         query: (queryArg) => ({
-          url: `/configs/${queryArg.name}`,
+          url: `/configs/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -83,7 +83,7 @@ const injectedRtkApi = api
       }),
       replaceConfig: build.mutation<ReplaceConfigApiResponse, ReplaceConfigApiArg>({
         query: (queryArg) => ({
-          url: `/configs/${queryArg.name}`,
+          url: `/configs/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.config,
           params: {
@@ -97,7 +97,7 @@ const injectedRtkApi = api
       }),
       deleteConfig: build.mutation<DeleteConfigApiResponse, DeleteConfigApiArg>({
         query: (queryArg) => ({
-          url: `/configs/${queryArg.name}`,
+          url: `/configs/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -112,7 +112,7 @@ const injectedRtkApi = api
       }),
       updateConfig: build.mutation<UpdateConfigApiResponse, UpdateConfigApiArg>({
         query: (queryArg) => ({
-          url: `/configs/${queryArg.name}`,
+          url: `/configs/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -127,7 +127,7 @@ const injectedRtkApi = api
       }),
       getConfigStatus: build.query<GetConfigStatusApiResponse, GetConfigStatusApiArg>({
         query: (queryArg) => ({
-          url: `/configs/${queryArg.name}/status`,
+          url: `/configs/${encodeURIComponent(String(queryArg.name))}/status`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -136,7 +136,7 @@ const injectedRtkApi = api
       }),
       replaceConfigStatus: build.mutation<ReplaceConfigStatusApiResponse, ReplaceConfigStatusApiArg>({
         query: (queryArg) => ({
-          url: `/configs/${queryArg.name}/status`,
+          url: `/configs/${encodeURIComponent(String(queryArg.name))}/status`,
           method: 'PUT',
           body: queryArg.config,
           params: {
@@ -150,7 +150,7 @@ const injectedRtkApi = api
       }),
       updateConfigStatus: build.mutation<UpdateConfigStatusApiResponse, UpdateConfigStatusApiArg>({
         query: (queryArg) => ({
-          url: `/configs/${queryArg.name}/status`,
+          url: `/configs/${encodeURIComponent(String(queryArg.name))}/status`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -222,7 +222,7 @@ const injectedRtkApi = api
       }),
       getInhibitionRule: build.query<GetInhibitionRuleApiResponse, GetInhibitionRuleApiArg>({
         query: (queryArg) => ({
-          url: `/inhibitionrules/${queryArg.name}`,
+          url: `/inhibitionrules/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -231,7 +231,7 @@ const injectedRtkApi = api
       }),
       replaceInhibitionRule: build.mutation<ReplaceInhibitionRuleApiResponse, ReplaceInhibitionRuleApiArg>({
         query: (queryArg) => ({
-          url: `/inhibitionrules/${queryArg.name}`,
+          url: `/inhibitionrules/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.inhibitionRule,
           params: {
@@ -245,7 +245,7 @@ const injectedRtkApi = api
       }),
       deleteInhibitionRule: build.mutation<DeleteInhibitionRuleApiResponse, DeleteInhibitionRuleApiArg>({
         query: (queryArg) => ({
-          url: `/inhibitionrules/${queryArg.name}`,
+          url: `/inhibitionrules/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -260,7 +260,7 @@ const injectedRtkApi = api
       }),
       updateInhibitionRule: build.mutation<UpdateInhibitionRuleApiResponse, UpdateInhibitionRuleApiArg>({
         query: (queryArg) => ({
-          url: `/inhibitionrules/${queryArg.name}`,
+          url: `/inhibitionrules/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -332,7 +332,7 @@ const injectedRtkApi = api
       }),
       getReceiver: build.query<GetReceiverApiResponse, GetReceiverApiArg>({
         query: (queryArg) => ({
-          url: `/receivers/${queryArg.name}`,
+          url: `/receivers/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -341,7 +341,7 @@ const injectedRtkApi = api
       }),
       replaceReceiver: build.mutation<ReplaceReceiverApiResponse, ReplaceReceiverApiArg>({
         query: (queryArg) => ({
-          url: `/receivers/${queryArg.name}`,
+          url: `/receivers/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.receiver,
           params: {
@@ -355,7 +355,7 @@ const injectedRtkApi = api
       }),
       deleteReceiver: build.mutation<DeleteReceiverApiResponse, DeleteReceiverApiArg>({
         query: (queryArg) => ({
-          url: `/receivers/${queryArg.name}`,
+          url: `/receivers/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -370,7 +370,7 @@ const injectedRtkApi = api
       }),
       updateReceiver: build.mutation<UpdateReceiverApiResponse, UpdateReceiverApiArg>({
         query: (queryArg) => ({
-          url: `/receivers/${queryArg.name}`,
+          url: `/receivers/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -384,7 +384,7 @@ const injectedRtkApi = api
         invalidatesTags: ['Receiver'],
       }),
       createReceiverTest: build.mutation<CreateReceiverTestApiResponse, CreateReceiverTestApiArg>({
-        query: (queryArg) => ({ url: `/receivers/${queryArg.name}/test`, method: 'POST' }),
+        query: (queryArg) => ({ url: `/receivers/${encodeURIComponent(String(queryArg.name))}/test`, method: 'POST' }),
         invalidatesTags: ['Receiver'],
       }),
       listRoutingTree: build.query<ListRoutingTreeApiResponse, ListRoutingTreeApiArg>({
@@ -446,7 +446,7 @@ const injectedRtkApi = api
       }),
       getRoutingTree: build.query<GetRoutingTreeApiResponse, GetRoutingTreeApiArg>({
         query: (queryArg) => ({
-          url: `/routingtrees/${queryArg.name}`,
+          url: `/routingtrees/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -455,7 +455,7 @@ const injectedRtkApi = api
       }),
       replaceRoutingTree: build.mutation<ReplaceRoutingTreeApiResponse, ReplaceRoutingTreeApiArg>({
         query: (queryArg) => ({
-          url: `/routingtrees/${queryArg.name}`,
+          url: `/routingtrees/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.routingTree,
           params: {
@@ -469,7 +469,7 @@ const injectedRtkApi = api
       }),
       deleteRoutingTree: build.mutation<DeleteRoutingTreeApiResponse, DeleteRoutingTreeApiArg>({
         query: (queryArg) => ({
-          url: `/routingtrees/${queryArg.name}`,
+          url: `/routingtrees/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -484,7 +484,7 @@ const injectedRtkApi = api
       }),
       updateRoutingTree: build.mutation<UpdateRoutingTreeApiResponse, UpdateRoutingTreeApiArg>({
         query: (queryArg) => ({
-          url: `/routingtrees/${queryArg.name}`,
+          url: `/routingtrees/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -556,7 +556,7 @@ const injectedRtkApi = api
       }),
       getTemplateGroup: build.query<GetTemplateGroupApiResponse, GetTemplateGroupApiArg>({
         query: (queryArg) => ({
-          url: `/templategroups/${queryArg.name}`,
+          url: `/templategroups/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -565,7 +565,7 @@ const injectedRtkApi = api
       }),
       replaceTemplateGroup: build.mutation<ReplaceTemplateGroupApiResponse, ReplaceTemplateGroupApiArg>({
         query: (queryArg) => ({
-          url: `/templategroups/${queryArg.name}`,
+          url: `/templategroups/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.templateGroup,
           params: {
@@ -579,7 +579,7 @@ const injectedRtkApi = api
       }),
       deleteTemplateGroup: build.mutation<DeleteTemplateGroupApiResponse, DeleteTemplateGroupApiArg>({
         query: (queryArg) => ({
-          url: `/templategroups/${queryArg.name}`,
+          url: `/templategroups/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -594,7 +594,7 @@ const injectedRtkApi = api
       }),
       updateTemplateGroup: build.mutation<UpdateTemplateGroupApiResponse, UpdateTemplateGroupApiArg>({
         query: (queryArg) => ({
-          url: `/templategroups/${queryArg.name}`,
+          url: `/templategroups/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -666,7 +666,7 @@ const injectedRtkApi = api
       }),
       getTimeInterval: build.query<GetTimeIntervalApiResponse, GetTimeIntervalApiArg>({
         query: (queryArg) => ({
-          url: `/timeintervals/${queryArg.name}`,
+          url: `/timeintervals/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -675,7 +675,7 @@ const injectedRtkApi = api
       }),
       replaceTimeInterval: build.mutation<ReplaceTimeIntervalApiResponse, ReplaceTimeIntervalApiArg>({
         query: (queryArg) => ({
-          url: `/timeintervals/${queryArg.name}`,
+          url: `/timeintervals/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.timeInterval,
           params: {
@@ -689,7 +689,7 @@ const injectedRtkApi = api
       }),
       deleteTimeInterval: build.mutation<DeleteTimeIntervalApiResponse, DeleteTimeIntervalApiArg>({
         query: (queryArg) => ({
-          url: `/timeintervals/${queryArg.name}`,
+          url: `/timeintervals/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -704,7 +704,7 @@ const injectedRtkApi = api
       }),
       updateTimeInterval: build.mutation<UpdateTimeIntervalApiResponse, UpdateTimeIntervalApiArg>({
         query: (queryArg) => ({
-          url: `/timeintervals/${queryArg.name}`,
+          url: `/timeintervals/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
