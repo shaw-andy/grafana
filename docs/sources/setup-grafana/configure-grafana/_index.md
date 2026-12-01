@@ -1901,7 +1901,7 @@ The username that should be used to authenticate with Redis.
 
 #### `ha_redis_password`
 
-The password that should be used to authenticate with Redis.
+The password that should be used to authenticate with Redis. Required when `ha_redis_address` is set.
 
 #### `ha_redis_sentinel_username`
 
@@ -1929,7 +1929,7 @@ The maximum number of simultaneous Redis connections.
 
 #### `ha_redis_tls_enabled`
 
-Enable TLS on the client used to communicate with the Redis server. This should be set to `true` if using any of the other `ha_redis_tls_*` fields.
+Enable TLS on the client used to communicate with the Redis server. This should be set to `true` if using any of the other `ha_redis_tls_*` fields. Must be `true` when `ha_redis_address` is set.
 
 #### `ha_redis_tls_cert_path`
 

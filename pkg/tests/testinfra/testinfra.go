@@ -727,6 +727,22 @@ func createGrafDir(t *testing.T, tmpDir string, opts GrafanaOpts) (string, strin
 		_, err = unifiedAlertingSection.NewKey("ha_redis_address", opts.HARedisAddr)
 		require.NoError(t, err)
 	}
+	if opts.HARedisPassword != "" {
+		unifiedAlertingSection, err := getOrCreateSection("unified_alerting")
+		require.NoError(t, err)
+		_, err = unifiedAlertingSection.NewKey("ha_redis_password", opts.HARedisPassword)
+		require.NoError(t, err)
+	}
+	if opts.HARedisTLSCAPath != "" {
+		unifiedAlertingSection, err := getOrCreateSection("unified_alerting")
+		require.NoError(t, err)
+		_, err = unifiedAlertingSection.NewKey("ha_redis_tls_enabled", "true")
+		require.NoError(t, err)
+		_, err = unifiedAlertingSection.NewKey("ha_redis_tls_ca_path", opts.HARedisTLSCAPath)
+		require.NoError(t, err)
+		_, err = unifiedAlertingSection.NewKey("ha_redis_tls_server_name", opts.HARedisTLSServerName)
+		require.NoError(t, err)
+	}
 	if opts.HARedisPeerName != "" {
 		unifiedAlertingSection, err := getOrCreateSection("unified_alerting")
 		require.NoError(t, err)
@@ -1231,6 +1247,9 @@ type GrafanaOpts struct {
 	// Alerting High Availability configuration
 	HARedisAddr            string
 	HARedisPeerName        string
+	HARedisPassword        string
+	HARedisTLSCAPath       string
+	HARedisTLSServerName   string
 	HASingleNodeEvaluation bool
 
 	// Annotation app platform configuration

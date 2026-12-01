@@ -2,6 +2,7 @@ package alerting
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/madflojo/testcerts"
 	amv2 "github.com/prometheus/alertmanager/api/v2/models"
 	"github.com/prometheus/common/model"
 	promlabels "github.com/prometheus/prometheus/model/labels"
@@ -322,7 +324,7 @@ func TestIntegrationHAEvaluation_StartupBehaviorWithoutClustering(t *testing.T) 
 
 // setupHAGrafanas starts N Grafana instances configured for HA single-node evaluation,
 // creates a test user and alert rule, and waits for the rule to fire.
-func setupHAGrafanas(t *testing.T, count int, opts ...haSetupOption) ([]*haGrafana, *miniredis.Miniredis) {
+func setupHAGrafanas(t *testing.T, count int, opts ...haSetupOption) ([]*haGrafana, *haRedis) {
 	t.Helper()
 
 	cfg := &haSetupOpts{}
@@ -330,9 +332,7 @@ func setupHAGrafanas(t *testing.T, count int, opts ...haSetupOption) ([]*haGrafa
 		opt(cfg)
 	}
 
-	mr, err := miniredis.Run()
-	require.NoError(t, err)
-	t.Cleanup(mr.Close)
+	mr := startHARedis(t)
 
 	grafanas := make([]*haGrafana, 0, count)
 	singleNodeEvalEnabled := cfg.singleNodeEval == nil || *cfg.singleNodeEval
@@ -540,7 +540,7 @@ func getEvalTotal(t *testing.T, addr string) int {
 
 // setupHAGrafanaEnv creates a Grafana instance configured for HA clustering.
 // When singleNodeEvalEnabled is true, ha_single_node_evaluation is enabled.
-func setupHAGrafanaEnv(t *testing.T, mr *miniredis.Miniredis, peerName string, singleNodeEvalEnabled bool) (string, *server.TestEnv) {
+func setupHAGrafanaEnv(t *testing.T, mr *haRedis, peerName string, singleNodeEvalEnabled bool) (string, *server.TestEnv) {
 	t.Helper()
 
 	dir, p := testinfra.CreateGrafDir(t, testinfra.GrafanaOpts{
@@ -551,9 +551,47 @@ func setupHAGrafanaEnv(t *testing.T, mr *miniredis.Miniredis, peerName string, s
 		NGAlertSchedulerBaseInterval: 1 * time.Second,
 		HARedisAddr:                  mr.Addr(),
 		HARedisPeerName:              peerName,
+		HARedisPassword:              haRedisPassword,
+		HARedisTLSCAPath:             mr.caPath,
+		HARedisTLSServerName:         "localhost",
 		HASingleNodeEvaluation:       singleNodeEvalEnabled,
 	})
 
 	grafanaAddr, env := testinfra.StartGrafanaEnv(t, dir, p)
 	return grafanaAddr, env
+}
+
+// haRedisPassword is not a credential, only a stand-in for a configured Redis password.
+const haRedisPassword = "placeholder-not-a-secret"
+
+type haRedis struct {
+	*miniredis.Miniredis
+	caPath string
+}
+
+// startHARedis starts a Redis server that requires a password and TLS, as the
+// alerting high availability client refuses to connect otherwise.
+func startHARedis(t *testing.T) *haRedis {
+	t.Helper()
+
+	dir := t.TempDir()
+	ca := testcerts.NewCA()
+	caCert, _, err := ca.ToTempFile(dir)
+	require.NoError(t, err)
+	serverKp, err := ca.NewKeyPair("localhost")
+	require.NoError(t, err)
+	serverCert, serverKey, err := serverKp.ToTempFile(dir)
+	require.NoError(t, err)
+	cert, err := tls.LoadX509KeyPair(serverCert.Name(), serverKey.Name())
+	require.NoError(t, err)
+
+	mr, err := miniredis.RunTLS(&tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	})
+	require.NoError(t, err)
+	t.Cleanup(mr.Close)
+	mr.RequireAuth(haRedisPassword)
+
+	return &haRedis{Miniredis: mr, caPath: caCert.Name()}
 }
