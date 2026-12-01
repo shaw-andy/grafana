@@ -5,6 +5,7 @@ import { TestProvider } from 'test/helpers/TestProvider';
 import { PluginType } from '@grafana/data';
 import { config, locationService } from '@grafana/runtime';
 import { contextSrv } from 'app/core/services/context_srv';
+import { assertCatalogTargetKeepsSession } from 'app/features/plugins/admin/catalogSessionTarget';
 import { getCatalogPluginMock, getPluginsStateMock } from 'app/features/plugins/admin/mocks/mockHelpers';
 import { type CatalogPlugin } from 'app/features/plugins/admin/types';
 import { AccessControlAction } from 'app/types/accessControl';
@@ -278,5 +279,28 @@ describe('Filter sidebar', () => {
     await userEvent.click(await screen.findByLabelText('Filters'));
 
     expect(screen.getByRole('button', { name: /Clear/ })).toBeEnabled();
+  });
+});
+
+describe('legacy connection cards', () => {
+  beforeEach(() => {
+    config.featureToggles.connectionsFilterSidebar = false;
+  });
+
+  afterEach(() => {
+    config.featureToggles.connectionsFilterSidebar = true;
+  });
+
+  it('keeps a parent-directory app slug on the plugin path', async () => {
+    renderPage([
+      getCatalogPluginMock({
+        type: PluginType.app,
+        name: 'Charts',
+        id: '../logout',
+      }),
+    ]);
+
+    const link = await screen.findByRole('link', { name: 'Charts' });
+    assertCatalogTargetKeepsSession(link.getAttribute('href') ?? '');
   });
 });

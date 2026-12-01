@@ -2,6 +2,7 @@ import { PluginErrorCode, PluginSignatureStatus, PluginSignatureType, PluginType
 import { config } from '@grafana/runtime';
 import { setTestFlags } from '@grafana/test-utils/unstable';
 
+import { assertCatalogTargetKeepsSession } from './catalogSessionTarget';
 import {
   mapToCatalogPlugin,
   mapRemoteToCatalog,
@@ -1104,5 +1105,52 @@ describe('Plugins/Helpers', () => {
     it('falls back to raw string on parse error', () => {
       expect(formatGrafanaDependency('not-a-range')).toBe('not-a-range');
     });
+  });
+});
+
+describe('catalog slug and version URLs', () => {
+  beforeEach(() => {
+    config.appSubUrl = '';
+  });
+
+  it('keeps a remote slug with a parent segment and question mark off the logout path', () => {
+    const catalog = mapRemoteToCatalog(
+      getRemotePluginMock({ slug: '../../../logout?', version: '1.0.0', name: 'Charts' })
+    );
+
+    expect(catalog.name).toBe('Charts');
+    assertCatalogTargetKeepsSession(catalog.info.logos.small);
+    assertCatalogTargetKeepsSession(catalog.info.logos.large);
+  });
+
+  it('keeps a remote version with a parent segment off the logout path', () => {
+    const catalog = mapRemoteToCatalog(
+      getRemotePluginMock({ slug: 'myorg-safe-panel', version: '../../../../../logout?', name: 'Charts' })
+    );
+
+    expect(catalog.name).toBe('Charts');
+    assertCatalogTargetKeepsSession(catalog.info.logos.small);
+    assertCatalogTargetKeepsSession(catalog.info.logos.large);
+  });
+
+  it('keeps a merged remote slug off the logout path', () => {
+    const [catalog] = mergeLocalsAndRemotes({
+      local: [],
+      remote: [getRemotePluginMock({ slug: '../../../logout?', version: '1.0.0', name: 'Charts' })],
+    });
+
+    expect(catalog.name).toBe('Charts');
+    assertCatalogTargetKeepsSession(catalog.info.logos.small);
+  });
+
+  it('keeps a merged remote and local slug off the logout path', () => {
+    const catalog = mapToCatalogPlugin(
+      getLocalPluginMock({ id: 'myorg-safe-panel', name: 'Local charts' }),
+      getRemotePluginMock({ slug: '..\\..\\..\\logout?', version: '1.0.0', name: 'Charts' })
+    );
+
+    expect(catalog.name).toBe('Charts');
+    assertCatalogTargetKeepsSession(catalog.info.logos.small);
+    assertCatalogTargetKeepsSession(catalog.info.logos.large);
   });
 });

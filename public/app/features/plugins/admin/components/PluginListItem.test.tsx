@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 
 import { PluginErrorCode, PluginSignatureStatus, PluginType } from '@grafana/data';
 
+import { assertCatalogTargetKeepsSession } from '../catalogSessionTarget';
 import { type CatalogPlugin } from '../types';
 
 import { PluginListItem } from './PluginListItem';
@@ -95,6 +96,28 @@ describe('PluginListItem', () => {
     render(<PluginListItem plugin={appPlugin} pathName="" />);
 
     expect(screen.getByTitle(/app plugin/i)).toBeInTheDocument();
+  });
+
+  it.each(['../logout', '../../../logout?', '..\\logout', 'x?orgId=2'])(
+    'keeps catalog id %s from logging out or switching org',
+    (id) => {
+      render(<PluginListItem plugin={{ ...plugin, id, name: 'Charts' }} pathName="/plugins" />);
+
+      expect(screen.getByRole('heading', { name: 'Charts' })).toBeVisible();
+      assertCatalogTargetKeepsSession(screen.getByRole('link').getAttribute('href') ?? '');
+    }
+  );
+
+  it('keeps a subpath catalog id on the plugins path', () => {
+    render(<PluginListItem plugin={{ ...plugin, id: '../logout', name: 'Charts' }} pathName="/grafana/plugins" />);
+
+    assertCatalogTargetKeepsSession(screen.getByRole('link').getAttribute('href') ?? '', { appSubUrl: '/grafana' });
+  });
+
+  it('keeps a normal catalog id address under the plugins path', () => {
+    render(<PluginListItem plugin={plugin} pathName="/plugins" />);
+
+    expect(screen.getByRole('link')).toHaveAttribute('href', '/plugins/test-plugin');
   });
 
   it('renders a disabled plugin with a badge to indicate its error', () => {

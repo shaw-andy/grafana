@@ -4,6 +4,7 @@ import { PluginSignatureStatus, PluginSignatureType, PluginType } from '@grafana
 import { selectors } from '@grafana/e2e-selectors';
 import { config } from '@grafana/runtime';
 
+import { assertCatalogTargetKeepsSession } from '../catalogSessionTarget';
 import { type CatalogPlugin } from '../types';
 
 import { PluginList } from './PluginList';
@@ -97,5 +98,24 @@ describe('PluginList', () => {
 
     expect(screen.queryByText('All plugins are up to date')).not.toBeInTheDocument();
     expect(screen.getByText('Test Plugin')).toBeInTheDocument();
+  });
+
+  it.each(['../logout', 'x?orgId=2', '..\\logout'])(
+    'builds the browse card from pathname and catalog id %s without retargeting the session',
+    (id) => {
+      render(<PluginList plugins={[{ ...mockPlugin, id, name: 'Charts' }]} isLoading={false} />);
+
+      expect(screen.getByRole('heading', { name: 'Charts' })).toBeVisible();
+      assertCatalogTargetKeepsSession(screen.getByRole('link').getAttribute('href') ?? '');
+    }
+  );
+
+  it('prefixes the browse card with the app sub url', () => {
+    config.appSubUrl = '/grafana';
+    mockUseLocation.mockReturnValue({ pathname: '/plugins' });
+
+    render(<PluginList plugins={[{ ...mockPlugin, id: '../logout', name: 'Charts' }]} isLoading={false} />);
+
+    assertCatalogTargetKeepsSession(screen.getByRole('link').getAttribute('href') ?? '', { appSubUrl: '/grafana' });
   });
 });
