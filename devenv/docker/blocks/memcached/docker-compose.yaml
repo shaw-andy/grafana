@@ -1,5 +1,6 @@
   memcached:
     image: memcached:latest
     ports:
-      - "11211:11211"
+      # Memcached has no authentication; keep it off non-loopback host interfaces.
+      - "127.0.0.1:11211:11211"
 
