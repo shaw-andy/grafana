@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/services/correlations"
 	"github.com/grafana/grafana/pkg/services/datasources"
@@ -100,7 +101,10 @@ func (dc *DatasourceProvisioner) provisionCorrelations(ctx context.Context, cfg 
 			return err
 		}
 
-		if err := dc.correlationsStore.DeleteCorrelationsBySourceUID(ctx, correlations.DeleteCorrelationsBySourceUIDCommand{
+		// The correlations API only stores a correlation as provisioned when the caller is the service identity.
+		correlationsCtx := identity.WithServiceIdentityContext(ctx, dataSource.OrgID)
+
+		if err := dc.correlationsStore.DeleteCorrelationsBySourceUID(correlationsCtx, correlations.DeleteCorrelationsBySourceUIDCommand{
 			SourceUID:       dataSource.UID,
 			SourceType:      dataSource.Type,
 			OrgId:           dataSource.OrgID,
@@ -126,7 +130,7 @@ func (dc *DatasourceProvisioner) provisionCorrelations(ctx context.Context, cfg 
 				dc.log.Error("failed to parse correlation", "correlation", correlation)
 				return err
 			}
-			if _, err := dc.correlationsStore.CreateCorrelation(ctx, createCorrelationCmd); err != nil {
+			if _, err := dc.correlationsStore.CreateCorrelation(correlationsCtx, createCorrelationCmd); err != nil {
 				return fmt.Errorf("err=%s source=%s", err.Error(), createCorrelationCmd.SourceUID)
 			}
 		}

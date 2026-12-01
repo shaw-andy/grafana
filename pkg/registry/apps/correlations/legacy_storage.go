@@ -14,6 +14,7 @@ import (
 	"k8s.io/apiserver/pkg/registry/rest"
 
 	correlationsV0 "github.com/grafana/grafana/apps/correlations/pkg/apis/correlation/v0alpha1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
 	"github.com/grafana/grafana/pkg/services/correlations"
 )
@@ -170,6 +171,12 @@ func (s *legacyStorage) Create(ctx context.Context,
 	cmd, err := correlations.ToCreateCorrelationCommand(resource)
 	if err != nil {
 		return nil, err
+	}
+
+	// The manager annotation is client-controlled and the provisioned column makes the row
+	// read-only for everyone, so only Grafana's own provisioner may set it.
+	if !identity.IsServiceIdentity(ctx) {
+		cmd.Provisioned = false
 	}
 
 	out, err := s.service.CreateCorrelation(ctx, *cmd)
