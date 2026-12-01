@@ -284,14 +284,11 @@ func validateOnUpdate(ctx context.Context,
 	return checkSubtreeDepth(ctx, searcher, obj.Namespace, obj.Name, allowedDepth, maxDepth)
 }
 
-// folderTier is the Viewer/Editor/Admin level a user holds on a folder.
-// Comparing tiers across the move catches role-level escalations without
-// firing on per-verb churn.
-//
-// Only the folder tier is compared. Built-in roles bundle dashboard, library
-// panel, alert, and annotation actions with the folder tier, so a folder-tier
-// jump catches them transitively. Custom roles that grant sub-resource
-// actions directly at folder scope without folder access are not caught here.
+// folderTier is the Viewer/Editor/Admin level a user holds on the folder
+// object. Comparing tiers across the move catches role-level escalations on
+// the folder itself without firing on per-verb churn. Actions on objects
+// inside the folder are compared one by one via moveContentProbes, because
+// custom roles can grant them at folder scope independently of the tier.
 type folderTier int
 
 const (
@@ -330,6 +327,20 @@ var tierProbes = []struct {
 	{"setperms", utils.VerbSetPermissions},
 }
 
+// moveContentProbes are the folder-scoped actions on objects inside a folder
+// (dashboards, annotations, library panels, variables, notebooks, alert rules,
+// silences). They are inherited from every ancestor, so after a move the moved
+// folder and its descendants gain whatever the destination chain grants.
+var moveContentProbes = func() []folderProbe {
+	probes := make([]folderProbe, 0, len(folderAccessProbes))
+	for _, p := range folderAccessProbes {
+		if p.inFolder && p.group != folders.GROUP {
+			probes = append(probes, p)
+		}
+	}
+	return probes
+}()
+
 func checkMoveAccess(
 	ctx context.Context,
 	namespace string,
@@ -351,12 +362,18 @@ func checkMoveAccess(
 
 	// Separators must keep correlation IDs within OpenFGA's regex pattern ^[\w\d-]{1,36}$
 	const (
-		writeDestKey    = "writeDest"
-		newFolderPrefix = "newFolder-"
-		oldFolderPrefix = "oldFolder-"
+		writeDestKey      = "writeDest"
+		newFolderPrefix   = "newFolder-"
+		oldFolderPrefix   = "oldFolder-"
+		destContentPrefix = "dstContent-"
+		srcContentPrefix  = "srcContent-"
 	)
 
-	checks := make([]authlib.BatchCheckItem, 0, 1+2*len(tierProbes))
+	// Root-level folders have no inherited parent in the permission tree, so
+	// moving to the root cannot add content actions.
+	compareContent := !folder.IsRootFolderUID(newParentUID)
+
+	checks := make([]authlib.BatchCheckItem, 0, 1+2*len(tierProbes)+2*len(moveContentProbes))
 
 	// Destination-write check: can the user create folders under newParentUID?
 	checks = append(checks, authlib.BatchCheckItem{
@@ -387,6 +404,19 @@ func checkMoveAccess(
 				Folder:        oldParentUID,
 			},
 		)
+	}
+
+	// Content actions: objects inside the destination (granted by the
+	// destination and its ancestors) versus objects inside the moved folder
+	// today (granted by the folder itself and its current ancestors).
+	if compareContent {
+		for _, p := range moveContentProbes {
+			dest := p.item(newParentUID, "")
+			dest.CorrelationID = destContentPrefix + p.correlationID
+			src := p.item(sourceUID, "")
+			src.CorrelationID = srcContentPrefix + p.correlationID
+			checks = append(checks, dest, src)
+		}
 	}
 
 	batchResp, err := accessClient.BatchCheck(ctx, user, authlib.BatchCheckRequest{
@@ -434,6 +464,26 @@ func checkMoveAccess(
 
 	if resolveTier(newFolder) > resolveTier(oldFolder) {
 		return folder.ErrAccessEscalation.Errorf("user cannot move a folder to another folder where they have higher permissions")
+	}
+
+	if !compareContent {
+		return nil
+	}
+	for _, p := range moveContentProbes {
+		dest, destOk := batchResp.Results[destContentPrefix+p.correlationID]
+		src, srcOk := batchResp.Results[srcContentPrefix+p.correlationID]
+		if !destOk || !srcOk {
+			return fmt.Errorf("access escalation check returned no result for action %q", p.action)
+		}
+		if dest.Error != nil {
+			return dest.Error
+		}
+		if src.Error != nil {
+			return src.Error
+		}
+		if dest.Allowed && !src.Allowed {
+			return folder.ErrAccessEscalation.Errorf("user cannot move a folder to another folder where they have higher permissions: destination grants %s", p.action)
+		}
 	}
 
 	return nil

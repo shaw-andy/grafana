@@ -119,7 +119,8 @@ func (p folderProbe) item(name, parent string) authlib.BatchCheckItem {
 // from their folder role. The action list mirrors FolderViewActions /
 // FolderEditActions / FolderAdminActions and their dashboard and notebook
 // counterparts in pkg/services/accesscontrol/ossaccesscontrol/; keep in sync if
-// those bundles gain actions.
+// those bundles gain actions. The inFolder content probes also decide which
+// inherited actions a folder move may not add (see moveContentProbes).
 var folderAccessProbes = []folderProbe{
 	// This folder object.
 	{correlationID: "folder-get", group: foldersV1.GROUP, resource: foldersV1.RESOURCE, verb: utils.VerbGet, action: "folders:read"},
