@@ -89,6 +89,7 @@ func (q *query) continueAt(s string) *query { q.body.Continue = &s; return q }
 func runRuleSearchTests(t *testing.T, helper *apis.K8sTestHelper, mode rest.DualWriterMode) {
 	ctx := context.Background()
 	common.CreateTestFolder(t, helper, searchFolder)
+	common.CreateTestDashboard(t, helper, "foo", searchFolder, 1234, 4321, 1000)
 
 	alertClient := common.NewAlertRuleClient(t, helper.Org1.Admin)
 	recClient := common.NewRecordingRuleClient(t, helper.Org1.Admin)

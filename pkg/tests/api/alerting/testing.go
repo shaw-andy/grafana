@@ -380,6 +380,28 @@ func (a apiClient) CreateFolder(t *testing.T, uID string, title string, parentUI
 	a.ReloadCachedPermissions(t)
 }
 
+// CreateDashboard creates a dashboard with the given panels in a folder, so that alert rules can be linked to its panels.
+func (a apiClient) CreateDashboard(t *testing.T, uid string, folderUID string, panelIDs ...int64) {
+	t.Helper()
+	panels := make([]map[string]any, 0, len(panelIDs))
+	for _, id := range panelIDs {
+		panels = append(panels, map[string]any{"id": id, "type": "timeseries", "title": fmt.Sprintf("panel %d", id)})
+	}
+	blob, err := json.Marshal(map[string]any{
+		"dashboard": map[string]any{"uid": uid, "title": uid, "panels": panels},
+		"folderUid": folderUID,
+	})
+	require.NoError(t, err)
+
+	// nolint:gosec
+	resp, err := http.Post(fmt.Sprintf("%s/api/dashboards/db", a.url), "application/json", bytes.NewReader(blob))
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, resp.Body.Close())
+	}()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
 func (a apiClient) ReloadAlertingFileProvisioning(t *testing.T) {
 	t.Helper()
 

@@ -100,6 +100,7 @@ func (q *perKindQuery) continueAt(s string) *perKindQuery    { q.body.Continue =
 func runPerKindRuleSearchTests(t *testing.T, helper *apis.K8sTestHelper, mode rest.DualWriterMode) {
 	ctx := context.Background()
 	common.CreateTestFolder(t, helper, perKindSearchFolder)
+	common.CreateTestDashboard(t, helper, "foo", perKindSearchFolder, 1234, 4321, 1000, 2000, 2001)
 
 	alertClient := common.NewAlertRuleClient(t, helper.Org1.Admin)
 	recClient := common.NewRecordingRuleClient(t, helper.Org1.Admin)
