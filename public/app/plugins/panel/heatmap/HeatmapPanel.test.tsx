@@ -7,7 +7,7 @@ import { TooltipDisplayMode } from '@grafana/schema';
 import { getPanelProps } from '../test-utils';
 
 import { HeatmapPanel } from './HeatmapPanel';
-import { defaultOptions, type Options } from './panelcfg.gen';
+import { defaultOptions, HeatmapColorMode, HeatmapColorScale, type Options } from './panelcfg.gen';
 import { defaultOptions as fullDefaultOptions } from './types';
 
 /**
@@ -186,6 +186,73 @@ describe('HeatmapPanel', () => {
       renderHeatmapPanel({ series: [zeroFrame] });
 
       expect(screen.getByTestId(selectors.components.VizLayout.container)).toBeVisible();
+    });
+  });
+
+  describe('color step count', () => {
+    function paletteFromRender(
+      steps: number,
+      dataOverrides?: Partial<{ series: DataFrame[] }>,
+      colorOverrides?: Partial<Options['color']>
+    ) {
+      const fieldsModule = require('./fields');
+      const prepareSpy = jest.spyOn(fieldsModule, 'prepareHeatmapData');
+
+      renderHeatmapPanel(dataOverrides, {
+        color: {
+          ...fullDefaultOptions.color,
+          scheme: 'Spectral',
+          reverse: false,
+          steps,
+          ...colorOverrides,
+        },
+      });
+
+      const palette = prepareSpy.mock.calls[0][0].palette as string[];
+      prepareSpy.mockRestore();
+      return palette;
+    }
+
+    it('uses the 128-step scheme palette when the saved step count is above the editor maximum', () => {
+      const palette = paletteFromRender(10000);
+
+      expect(palette).toHaveLength(128);
+      expect(palette[0]).toBe('#5e4fa2');
+      expect(palette[1]).toBe('#5b53a4');
+      expect(palette[127]).toBe('#9e0142');
+      expect(screen.getByTestId(selectors.components.VizLayout.container)).toBeVisible();
+    });
+
+    it('uses the 2-step scheme palette when the saved step count is below the editor minimum', () => {
+      const palette = paletteFromRender(1);
+
+      expect(palette).toHaveLength(2);
+      expect(palette[0]).toBe('#5e4fa2');
+      expect(palette[1]).toBe('#9e0142');
+      expect(screen.getByTestId(selectors.components.VizLayout.container)).toBeVisible();
+    });
+
+    it('uses the 128-step opacity palette when the saved step count is above the editor maximum', () => {
+      const palette = paletteFromRender(10000, undefined, {
+        mode: HeatmapColorMode.Opacity,
+        scale: HeatmapColorScale.Linear,
+        fill: 'dark-orange',
+      });
+
+      expect(palette).toHaveLength(128);
+      expect(palette[0]).toBe('#fa630000');
+      expect(palette[1]).toBe('#fa630002');
+      expect(palette[127]).toBe('#fa6300ff');
+      expect(screen.getByTestId(selectors.components.VizLayout.container)).toBeVisible();
+    });
+
+    it('shows the data error after building a bounded palette for an empty series', () => {
+      const palette = paletteFromRender(10000, { series: [] });
+
+      expect(screen.getByText(/Unable to render data/)).toBeVisible();
+      expect(screen.queryByTestId(selectors.components.VizLayout.container)).not.toBeInTheDocument();
+      expect(palette).toHaveLength(128);
+      expect(palette[1]).toBe('#5b53a4');
     });
   });
 
