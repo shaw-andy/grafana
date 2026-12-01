@@ -23,6 +23,7 @@ var (
 	deleteByIDTemplate                 = mustTemplate("delete_by_id.sql")
 	deleteAlertRuleTagsByOrgTemplate   = mustTemplate("delete_alert_rule_tags_by_org.sql")
 	orgExistsTemplate                  = mustTemplate("org_exists.sql")
+	lockOrgTemplate                    = mustTemplate("lock_org.sql")
 	orgUserExistsTemplate              = mustTemplate("org_user_exists.sql")
 	countOrgsTemplate                  = mustTemplate("count_orgs.sql")
 	countOrgUsersTemplate              = mustTemplate("count_org_users.sql")

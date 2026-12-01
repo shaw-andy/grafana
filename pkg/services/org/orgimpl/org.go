@@ -15,9 +15,10 @@ import (
 )
 
 type Service struct {
-	store store
-	cfg   *setting.Cfg
-	log   log.Logger
+	store        store
+	cfg          *setting.Cfg
+	log          log.Logger
+	quotaService quota.Service
 }
 
 func ProvideService(sql legacysql.LegacyDatabaseProvider, cfg *setting.Cfg, quotaService quota.Service) (org.Service, error) {
@@ -28,8 +29,9 @@ func ProvideService(sql legacysql.LegacyDatabaseProvider, cfg *setting.Cfg, quot
 			log: log,
 			cfg: cfg,
 		},
-		cfg: cfg,
-		log: log,
+		cfg:          cfg,
+		log:          log,
+		quotaService: quotaService,
 	}
 
 	defaultLimits, err := readQuotaConfig(cfg)
@@ -173,7 +175,12 @@ func (s *Service) GetOrCreate(ctx context.Context, orgName string) (int64, error
 
 // TODO: refactor service to call store CRUD method
 func (s *Service) AddOrgUser(ctx context.Context, cmd *org.AddOrgUserCommand) error {
-	return s.store.AddOrgUser(ctx, cmd)
+	if !cmd.EnforceQuota {
+		return s.store.AddOrgUser(ctx, cmd)
+	}
+	return s.store.AddOrgUserWithinQuota(ctx, cmd, func(ctx context.Context) (bool, error) {
+		return s.quotaService.CheckQuotaReached(ctx, quota.TargetSrv(org.QuotaTargetSrv), &quota.ScopeParameters{OrgID: cmd.OrgID})
+	})
 }
 
 // TODO: refactor service to call store CRUD method

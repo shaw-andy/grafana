@@ -42,6 +42,7 @@ type store interface {
 	Search(context.Context, *org.SearchOrgsQuery) ([]*org.OrgDTO, error)
 	CreateWithMember(context.Context, *org.CreateOrgCommand) (*org.Org, error)
 	AddOrgUser(context.Context, *org.AddOrgUserCommand) error
+	AddOrgUserWithinQuota(ctx context.Context, cmd *org.AddOrgUserCommand, quotaReached func(context.Context) (bool, error)) error
 	UpdateOrgUser(context.Context, *org.UpdateOrgUserCommand) error
 	GetByID(context.Context, *org.GetOrgByIDQuery) (*org.Org, error)
 	GetByName(context.Context, *org.GetOrgByNameQuery) (*org.Org, error)
@@ -291,6 +292,28 @@ func orgExists(dbHelper *legacysql.LegacyDatabaseHelper, sess *db.Session, orgID
 		return false, err
 	}
 	return len(res) == 1, nil
+}
+
+type lockOrgQuery struct {
+	sqltemplate.SQLTemplate
+	OrgTable string
+	OrgID    int64
+}
+
+func (q lockOrgQuery) Validate() error { return nil }
+
+func lockOrg(dbHelper *legacysql.LegacyDatabaseHelper, sess *db.Session, orgID int64) error {
+	query := lockOrgQuery{
+		SQLTemplate: sqltemplate.New(dbHelper.DialectForDriver()),
+		OrgTable:    dbHelper.Table("org"),
+		OrgID:       orgID,
+	}
+	querySQL, err := sqltemplate.Execute(lockOrgTemplate, query)
+	if err != nil {
+		return err
+	}
+	_, err = sess.Exec(append([]any{querySQL}, query.GetArgs()...)...)
+	return err
 }
 
 type deleteAlertRuleTagsByOrgQuery struct {
@@ -619,6 +642,35 @@ func (ss *sqlStore) AddOrgUser(ctx context.Context, cmd *org.AddOrgUserCommand) 
 		}
 
 		return nil
+	})
+}
+
+// AddOrgUserWithinQuota adds the user to the org only if quotaReached reports false.
+// quotaReached runs in the same transaction as the insert, after the org row has been
+// write-locked, so concurrent additions to the same org are serialized and each one
+// sees the members committed before it.
+func (ss *sqlStore) AddOrgUserWithinQuota(ctx context.Context, cmd *org.AddOrgUserCommand, quotaReached func(context.Context) (bool, error)) error {
+	dbHelper, err := ss.sql(ctx)
+	if err != nil {
+		return fmt.Errorf("get legacy DB: %w", err)
+	}
+
+	return dbHelper.DB.InTransaction(ctx, func(ctx context.Context) error {
+		if err := dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
+			return lockOrg(dbHelper, sess, cmd.OrgID)
+		}); err != nil {
+			return err
+		}
+
+		reached, err := quotaReached(ctx)
+		if err != nil {
+			return err
+		}
+		if reached {
+			return org.ErrOrgQuotaReached
+		}
+
+		return ss.AddOrgUser(ctx, cmd)
 	})
 }
 
