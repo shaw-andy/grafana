@@ -186,6 +186,10 @@ func expandAnnotationsAndLabels(ctx context.Context, log log.Logger, alertRule *
 			if ruleVal != val {
 				dupes[key] = val
 			}
+		} else if _, reserved := ngModels.LabelsUserCannotSpecify[key]; reserved {
+			// Routing labels must only come from server-side notification settings. Rules stored before a label
+			// was reserved can still carry it, so it is dropped here rather than relying on save-time validation.
+			dupes[key] = val
 		} else {
 			lbs[key] = val
 		}
