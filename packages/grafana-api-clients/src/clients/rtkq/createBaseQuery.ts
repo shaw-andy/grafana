@@ -10,7 +10,20 @@ export interface RequestOptions extends BackendSrvRequest {
   body?: BackendSrvRequest['data'];
 }
 
-export type CreateBaseQueryOptions = { baseURL: string } | { getBaseURL: () => Promise<string> };
+export type CreateBaseQueryOptions = ({ baseURL: string } | { getBaseURL: () => Promise<string> }) & {
+  /**
+   * Reject request paths containing parent-directory segments (in any encoding) before they are sent.
+   * Enable this for APIs whose path parameters can come from the page URL.
+   */
+  validatePath?: boolean;
+};
+
+// backend_srv's validatePath only rejects "..", but browsers also collapse single-dot segments
+// ("." or "%2e"), which would retarget a request for a single resource onto its collection.
+function hasDotSegment(url: string): boolean {
+  const [path] = url.split(/[?#]/);
+  return path.split('/').some((segment) => /^(\.|%2e)$/i.test(segment));
+}
 
 export function createBaseQuery(options: CreateBaseQueryOptions): BaseQueryFn<RequestOptions> {
   // Get the correct resolver once for all API calls
@@ -35,13 +48,19 @@ export function createBaseQuery(options: CreateBaseQueryOptions): BaseQueryFn<Re
         }
       }
 
+      const url = baseURL + requestOptions.url;
+      if (options.validatePath && hasDotSegment(url)) {
+        throw new Error('Invalid request path');
+      }
+
       const { data: responseData, ...meta } = await lastValueFrom(
         getBackendSrv().fetch({
           ...requestOptions,
-          url: baseURL + requestOptions.url,
+          url,
           // Default to GET so backend_srv correctly skips success alerts for queries
           method: requestOptions.method ?? 'GET',
           showErrorAlert: requestOptions.showErrorAlert ?? false,
+          validatePath: options.validatePath || requestOptions.validatePath,
           data: requestOptions.body,
           headers,
         })
