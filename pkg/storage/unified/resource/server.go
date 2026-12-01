@@ -146,6 +146,14 @@ type ListIterator interface {
 	Value() []byte
 }
 
+// TruncatedListIterator is implemented by iterators that can stop before the end
+// of the list. When Truncated reports true after Next returned false, more items
+// may follow the last one returned, starting at its ContinueToken.
+type TruncatedListIterator interface {
+	ListIterator
+	Truncated() bool
+}
+
 type BackendReadResponse struct {
 	// Metadata
 	Key    *resourcepb.ResourceKey
@@ -1780,19 +1788,22 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 	maxPageBytes := s.maxPageSizeBytes
 
 	rv, err := backendList(ctx, req, func(iter ListIterator) error {
+		// Token of the last item read from the backend, whether or not it was authorized.
+		var lastScannedToken string
 		// Convert ListIterator to iter.Seq for FilterAuthorized
 		candidates := func(yield func(candidateItem) bool) {
 			for iter.Next() {
 				if err := iter.Error(); err != nil {
 					return
 				}
+				lastScannedToken = iter.ContinueToken()
 				if !yield(candidateItem{
 					namespace:       iter.Namespace(),
 					name:            iter.Name(),
 					folder:          iter.Folder(),
 					resourceVersion: iter.ResourceVersion(),
 					value:           iter.Value(),
-					continueToken:   iter.ContinueToken(),
+					continueToken:   lastScannedToken,
 				}) {
 					return
 				}
@@ -1827,7 +1838,7 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 			// there are more results. Set the continue token and stop.
 			if (req.Limit > 0 && len(rsp.Items) >= int(req.Limit)) || pageBytes >= maxPageBytes {
 				nextToken = lastContinueToken
-				break
+				return iter.Error()
 			}
 
 			if req.KeysOnly {
@@ -1850,6 +1861,9 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 			lastContinueToken = item.continueToken
 		}
 
+		if t, ok := iter.(TruncatedListIterator); ok && t.Truncated() && iter.Error() == nil {
+			nextToken = lastScannedToken
+		}
 		return iter.Error()
 	})
 

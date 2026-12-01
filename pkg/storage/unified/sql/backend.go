@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"math"
 	"math/rand"
 	"path/filepath"
 	"sync"
@@ -49,6 +48,13 @@ const defaultPollingInterval = 100 * time.Millisecond
 
 const defaultWatchBufferSize = 100 // number of events to buffer in the watch stream
 const defaultGarbageCollectionBatchWait = 1 * time.Second
+
+const (
+	historyListDefaultBatchSize = 1000
+	// Covers the resource server's largest keys-only page plus the row that
+	// shows a next page exists.
+	historyListMaxBatchSize = 10001
+)
 
 type GarbageCollectionConfig struct {
 	Enabled          bool
@@ -183,7 +189,8 @@ func NewStorageBackend(
 			DashboardVersionsToKeep: cfg.DashboardVersionsToKeep,
 			BatchTransactionTimeout: cfg.ResourceVersionBatchTransactionTimeout,
 			// TODO: remove this when sql/backend backwards compatibility is no longer needed.
-			LogCalls: cfg.LogSQLBackendCalls,
+			LogCalls:            cfg.LogSQLBackendCalls,
+			ContinueTokenSecret: cfg.SecretKey,
 		})
 	}
 
@@ -313,11 +320,20 @@ type BackendOptions struct {
 	// an exported method of the SQL backend.
 	// TODO: remove after confirming sql/backend receives no production traffic.
 	LogCalls bool
+
+	// ContinueTokenSecret is the secret list continue tokens are signed with.
+	// All replicas serving the same database need the same value. When empty, a
+	// random key is used and tokens are only accepted by this process.
+	ContinueTokenSecret string
 }
 
 func NewBackend(opts BackendOptions) (Backend, error) {
 	if opts.DBProvider == nil {
 		return nil, errors.New("no db provider")
+	}
+	continueTokens, err := newContinueTokenSigner(opts.ContinueTokenSecret)
+	if err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -356,6 +372,7 @@ func NewBackend(opts BackendOptions) (Backend, error) {
 		garbageCollection:       garbageCollection,
 		gcGate:                  opts.GCGate,
 		logCalls:                opts.LogCalls,
+		continueTokens:          continueTokens,
 	}
 	if err := backend.Init(ctx); err != nil {
 		return nil, err
@@ -437,6 +454,8 @@ type backend struct {
 	// logCalls enables temporary smoke-test logging in logCall.
 	// TODO: remove after confirming sql/backend receives no production traffic.
 	logCalls bool
+
+	continueTokens *continueTokenSigner
 }
 
 // logCall is temporary smoke-test instrumentation: it records every call that
@@ -1201,6 +1220,7 @@ func (b *backend) listLatest(ctx context.Context, req *resourcepb.ListRequest, c
 		keysOnly:    req.KeysOnly,
 		listScope:   req.Options.Key.Namespace,
 		clusterWide: req.KeysOnly && req.Options.Key.Namespace == "",
+		sign:        b.continueTokenSigner(req.Options.Key),
 	}
 	err := b.db.WithTx(ctx, ReadCommittedRO, func(ctx context.Context, tx db.Tx) error {
 		var err error
@@ -1338,6 +1358,7 @@ func (b *backend) listAtRevision(ctx context.Context, req *resourcepb.ListReques
 		keysOnly:    req.KeysOnly,
 		listScope:   req.Options.Key.Namespace,
 		clusterWide: req.KeysOnly && req.Options.Key.Namespace == "",
+		sign:        b.continueTokenSigner(req.Options.Key),
 	}
 	if req.NextPageToken != "" {
 		continueToken, err := GetContinueToken(req.NextPageToken)
@@ -1346,6 +1367,15 @@ func (b *backend) listAtRevision(ctx context.Context, req *resourcepb.ListReques
 		}
 		if !continueTokenMatchesListRequest(continueToken, req) {
 			return 0, apierrors.NewBadRequest("continue token scope does not match request")
+		}
+		if continueToken.StartOffset < 0 {
+			return 0, apierrors.NewBadRequest("continue token offset is negative")
+		}
+		// 410 rather than 400: tokens issued before signing, by a replica with
+		// another secret, or before a secret rotation fail here too, and clients
+		// recover from an expired continue token by listing again.
+		if !b.continueTokens.verify(continueToken, req.Options.Key) {
+			return 0, apierrors.NewResourceExpired("continue token is invalid or has expired")
 		}
 		iter.listRV = toMicrosecondRV(continueToken.ResourceVersion)
 		iter.offset = continueToken.StartOffset
@@ -1362,25 +1392,36 @@ func (b *backend) listAtRevision(ctx context.Context, req *resourcepb.ListReques
 	// which stack is calling this.
 	b.log.Debug("listAtRevision", "ns", req.Options.Key.Namespace, "group", req.Options.Key.Group, "resource", req.Options.Key.Resource, "rv", iter.listRV)
 
+	// One row past the page tells the caller there is a next page. A page whose
+	// rows are mostly filtered out by the caller ends early as truncated, and the
+	// client resumes it with the continue token.
+	iter.batchSize = historyListDefaultBatchSize
+	if req.Limit > 0 {
+		iter.batchSize = min(req.Limit, historyListMaxBatchSize-1) + 1
+	}
+
 	err := b.db.WithTx(ctx, ReadCommittedRO, func(ctx context.Context, tx db.Tx) error {
-		limit := int64(0) // ignore limit
-		if iter.offset > 0 {
-			limit = math.MaxInt64 // a limit is required for offset
+		query := func(offset int64) (db.Rows, error) {
+			return dbutil.QueryRows(ctx, tx, sqlResourceHistoryList, sqlResourceHistoryListRequest{
+				SQLTemplate: sqltemplate.New(b.dialect),
+				Request: &historyListRequest{
+					ResourceVersion: iter.listRV,
+					Limit:           iter.batchSize,
+					Offset:          offset,
+					Options:         req.Options,
+				},
+			})
 		}
-		listReq := sqlResourceHistoryListRequest{
-			SQLTemplate: sqltemplate.New(b.dialect),
-			Request: &historyListRequest{
-				ResourceVersion: iter.listRV,
-				Limit:           limit,
-				Offset:          iter.offset,
-				Options:         req.Options,
-			},
+		// Callers without a page size read the whole list, one batch at a time.
+		if req.Limit <= 0 {
+			iter.fetch = query
 		}
 
-		rows, err := dbutil.QueryRows(ctx, tx, sqlResourceHistoryList, listReq)
+		rows, err := query(iter.offset)
+		iter.rows = rows
 		if rows != nil {
 			defer func() {
-				if err := rows.Close(); err != nil {
+				if err := iter.rows.Close(); err != nil {
 					b.log.Warn("listAtRevision error closing rows", "error", err)
 				}
 			}()
@@ -1389,10 +1430,15 @@ func (b *backend) listAtRevision(ctx context.Context, req *resourcepb.ListReques
 			return err
 		}
 
-		iter.rows = rows
 		return cb(iter)
 	})
 	return iter.listRV, err
+}
+
+func (b *backend) continueTokenSigner(key *resourcepb.ResourceKey) func(ContinueToken) string {
+	return func(token ContinueToken) string {
+		return b.continueTokens.sign(token, key)
+	}
 }
 
 // readHistory fetches the resource history from the resource_history table.
