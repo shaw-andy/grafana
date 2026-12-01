@@ -127,11 +127,9 @@ export function parseRefsFromSqlExpression(input: string): string[] {
   const nonCommentLines = lines.filter((line) => !line.trim().startsWith('--'));
   const noComments = nonCommentLines.join(' ');
 
-  const query = noComments
-    // Normalize whitespace
-    .replace(/\s+/g, ' ')
-    // Remove any potential multi line comments
-    .replace(/\/\*[\s\S]*?\*\//g, '');
+  // Whitespace is collapsed after comments are removed so the regexes below never see whitespace runs,
+  // which would otherwise make their `\s+` steps backtrack quadratically on crafted input.
+  const query = stripBlockComments(noComments).replace(/\s+/g, ' ');
 
   // Extract CTE names to exclude them from table references
   const cteNames = parseCteNames(query);
@@ -139,8 +137,10 @@ export function parseRefsFromSqlExpression(input: string): string[] {
   const tableMatches = [];
 
   // Extract tables after FROM - case insensitive with /i flag
-  // Terminate on: SQL keywords, closing paren (for CTEs/subqueries), or end of string
-  const fromRegex = /from\s+([^;)]*?)(?:\s+(?:join|where|group|having|order|limit|on|select)|\)|$)/gi;
+  // Terminate on: SQL keywords, closing paren (for CTEs/subqueries), semicolon, or end of string.
+  // Every match attempt must be able to succeed at a terminator; a failing attempt rescans up to the next
+  // terminator for each "from", which is quadratic for repeated "from" tokens.
+  const fromRegex = /from\s+([^;)]*?)(?:\s+(?:join|where|group|having|order|limit|on|select)|\)|;|$)/gi;
 
   for (const match of query.matchAll(fromRegex)) {
     const fromClause = match[1].trim();
@@ -165,6 +165,33 @@ export function parseRefsFromSqlExpression(input: string): string[] {
 }
 
 /**
+ * Remove closed block comments in a single forward pass. An unclosed comment and everything after it is kept as-is,
+ * since no later opener can be closed either. A regex like /\/\*[\s\S]*?\*\//g rescans to the end of the input from
+ * every unclosed opener, which is quadratic.
+ */
+function stripBlockComments(input: string): string {
+  let result = '';
+  let position = 0;
+
+  while (position < input.length) {
+    const start = input.indexOf('/*', position);
+    if (start === -1) {
+      break;
+    }
+
+    const end = input.indexOf('*/', start + 2);
+    if (end === -1) {
+      break;
+    }
+
+    result += input.slice(position, start);
+    position = end + 2;
+  }
+
+  return result + input.slice(position);
+}
+
+/**
  * Parse CTE (Common Table Expression) names from a SQL query.
  * CTEs are defined with: WITH cte_name AS (...), another_cte AS (...)
  */
@@ -182,7 +209,8 @@ function parseCteNames(query: string): Set<string> {
 
   // Match CTE names - they appear before "AS" keyword followed by opening paren
   // This handles: cte_name AS (, "quoted_name" AS (
-  const cteNameRegex = /([a-zA-Z0-9_]+|"[^"]+"|'[^']+')\s+as\s*\(/gi;
+  // The \b keeps the unquoted name from being retried at every position inside a long word, which is quadratic.
+  const cteNameRegex = /(\b[a-zA-Z0-9_]+|"[^"]+"|'[^']+')\s+as\s*\(/gi;
 
   for (const match of withClause.matchAll(cteNameRegex)) {
     const cteName = match[1].replace(/['"]/g, '').toLowerCase();
