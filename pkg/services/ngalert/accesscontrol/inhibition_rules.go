@@ -6,6 +6,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
+	v1 "github.com/grafana/grafana/pkg/services/ngalert/notifier/legacy_storage/v1"
 )
 
 var (
@@ -62,6 +63,25 @@ func (s InhibitionRuleAccess) AuthorizeReadSome(ctx context.Context, user identi
 	return s.HasAccessOrError(ctx, user, readInhibitionRulesPreConditionsEval, func() string {
 		return "read any inhibition rule"
 	})
+}
+
+// FilterReadInhibitionRules returns the rules whose UID the user can read, using the same evaluator as AuthorizeReadByUID.
+// It evaluates the requester's permissions directly, which is equivalent because inhibition-rule scopes have no scope resolvers.
+func FilterReadInhibitionRules(user identity.Requester, rules []v1.InhibitionRule) []v1.InhibitionRule {
+	if user == nil || user.IsNil() {
+		return nil
+	}
+	permissions := user.GetPermissions()
+	if user.GetOrgID() == ac.NoOrgID {
+		permissions = user.GetGlobalPermissions()
+	}
+	result := make([]v1.InhibitionRule, 0, len(rules))
+	for _, rule := range rules {
+		if readInhibitionRuleEval(string(rule.UID)).Evaluate(permissions) {
+			result = append(result, rule)
+		}
+	}
+	return result
 }
 
 // AuthorizeReadByUID checks if user has access to read a specific inhibition rule by uid. Returns an error if user does not have access.

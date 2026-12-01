@@ -12,8 +12,10 @@ import (
 	"k8s.io/apiserver/pkg/registry/rest"
 
 	model "github.com/grafana/grafana/apps/alerting/notifications/pkg/apis/alertingnotifications/v1beta1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	grafanarest "github.com/grafana/grafana/pkg/apiserver/rest"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
+	ngac "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol"
 	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 	v1 "github.com/grafana/grafana/pkg/services/ngalert/notifier/legacy_storage/v1"
 )
@@ -63,10 +65,18 @@ func (s *legacyStorage) List(ctx context.Context, opts *internalversion.ListOpti
 		return nil, err
 	}
 
+	user, err := identity.GetRequester(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	res, err := s.service.GetInhibitionRules(ctx, orgId)
 	if err != nil {
 		return nil, err
 	}
+
+	// The list authorizer only checks that the user can read some rule, so rules outside the user's scope are dropped here.
+	res = ngac.FilterReadInhibitionRules(user, res)
 
 	return ConvertToK8sResources(orgId, res, s.namespacer, opts.FieldSelector), nil
 }
