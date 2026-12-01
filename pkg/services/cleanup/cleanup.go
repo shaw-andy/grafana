@@ -41,6 +41,8 @@ import (
 	"github.com/open-feature/go-sdk/openfeature"
 )
 
+const snapshotCleanupPageSize = 500
+
 type AlertRuleService interface {
 	CleanUpDeletedAlertRules(ctx context.Context) (int64, error)
 }
@@ -245,13 +247,16 @@ func (srv *CleanUpService) deleteExpiredSnapshots(ctx context.Context) {
 
 	if isKubeSnapshotsEnabled {
 		srv.deleteKubernetesExpiredSnapshots(ctx)
+	}
+
+	// The Kubernetes snapshots API is served from the legacy table whenever legacy storage
+	// is the read source, and its list is paged and permission-checked, so the pass above
+	// cannot be relied on to visit every row. Always run the full-table expiry delete.
+	cmd := dashboardsnapshots.DeleteExpiredSnapshotsCommand{}
+	if err := srv.dashboardSnapshotService.DeleteExpiredSnapshots(ctx, &cmd); err != nil {
+		logger.Error("Failed to delete expired snapshots", "error", err.Error())
 	} else {
-		cmd := dashboardsnapshots.DeleteExpiredSnapshotsCommand{}
-		if err := srv.dashboardSnapshotService.DeleteExpiredSnapshots(ctx, &cmd); err != nil {
-			logger.Error("Failed to delete expired snapshots", "error", err.Error())
-		} else {
-			logger.Debug("Deleted expired snapshots", "rows affected", cmd.DeletedRows)
-		}
+		logger.Debug("Deleted expired snapshots", "rows affected", cmd.DeletedRows)
 	}
 }
 
@@ -290,38 +295,51 @@ func (srv *CleanUpService) deleteKubernetesExpiredSnapshots(ctx context.Context)
 	for _, o := range orgs {
 		ctx, _ := identity.WithServiceIdentity(ctx, o.ID)
 		namespaceMapper := request.GetNamespaceMapper(srv.Cfg)
-		snapshots, err := client.Resource(gvr).Namespace(namespaceMapper(o.ID)).List(ctx, v1.ListOptions{})
-		if err != nil {
-			logger.Error("Failed to list snapshots for org", "orgID", o.ID, "error", err.Error())
-			continue
-		}
-		// Check each snapshot for expiration
-		for _, item := range snapshots.Items {
-			// Convert unstructured object to Snapshot struct
-			var snapshot v0alpha1.Snapshot
-			err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, &snapshot)
+		resource := client.Resource(gvr).Namespace(namespaceMapper(o.ID))
+
+		// Collect every expired snapshot across all pages before deleting, so deletes
+		// cannot shift the pages still to be read.
+		var expired []v0alpha1.Snapshot
+		listOpts := v1.ListOptions{Limit: snapshotCleanupPageSize}
+		for {
+			snapshots, err := resource.List(ctx, listOpts)
 			if err != nil {
-				logger.Error("Failed to convert unstructured object to snapshot", "name", item.GetName(), "namespace", item.GetNamespace(), "error", err.Error())
-				continue
+				logger.Error("Failed to list snapshots for org", "orgID", o.ID, "error", err.Error())
+				break
 			}
-
-			// Only delete expired snapshots
-			if snapshot.Spec.Expires != nil && *snapshot.Spec.Expires < expirationTimestamp {
-				namespace := snapshot.Namespace
-				name := snapshot.Name
-
-				err := client.Resource(gvr).Namespace(namespace).Delete(ctx, name, v1.DeleteOptions{})
+			for _, item := range snapshots.Items {
+				var snapshot v0alpha1.Snapshot
+				err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, &snapshot)
 				if err != nil {
-					// Check if it's a "not found" error, which is expected if the resource was already deleted
-					if k8serrors.IsNotFound(err) {
-						logger.Debug("Snapshot already deleted", "name", name, "namespace", namespace)
-					} else {
-						logger.Error("Failed to delete expired snapshot", "name", name, "namespace", namespace, "error", err.Error())
-					}
-				} else {
-					deletedCount++
-					logger.Debug("Successfully deleted expired snapshot", "name", name, "namespace", namespace, "creationTime", snapshot.CreationTimestamp.Unix(), "expirationTime", expirationTimestamp)
+					logger.Error("Failed to convert unstructured object to snapshot", "name", item.GetName(), "namespace", item.GetNamespace(), "error", err.Error())
+					continue
 				}
+				if snapshot.Spec.Expires != nil && *snapshot.Spec.Expires < expirationTimestamp {
+					expired = append(expired, snapshot)
+				}
+			}
+			next := snapshots.GetContinue()
+			if next == "" || next == listOpts.Continue {
+				break
+			}
+			listOpts.Continue = next
+		}
+
+		for _, snapshot := range expired {
+			namespace := snapshot.Namespace
+			name := snapshot.Name
+
+			err := client.Resource(gvr).Namespace(namespace).Delete(ctx, name, v1.DeleteOptions{})
+			if err != nil {
+				// Check if it's a "not found" error, which is expected if the resource was already deleted
+				if k8serrors.IsNotFound(err) {
+					logger.Debug("Snapshot already deleted", "name", name, "namespace", namespace)
+				} else {
+					logger.Error("Failed to delete expired snapshot", "name", name, "namespace", namespace, "error", err.Error())
+				}
+			} else {
+				deletedCount++
+				logger.Debug("Successfully deleted expired snapshot", "name", name, "namespace", namespace, "creationTime", snapshot.CreationTimestamp.Unix(), "expirationTime", expirationTimestamp)
 			}
 		}
 	}
