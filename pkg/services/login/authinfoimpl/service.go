@@ -46,6 +46,13 @@ func (s *Service) GetAuthInfo(ctx context.Context, query *login.GetAuthInfoQuery
 		return nil, user.ErrUserNotFound
 	}
 
+	// Lookups by external id decide which Grafana account a login maps to. A cached
+	// mapping can outlive the row (auth id replaced, row or user deleted), so these
+	// must always be answered by the store.
+	if query.AuthId != "" {
+		return s.authInfoStore.GetAuthInfo(ctx, query)
+	}
+
 	logger := s.logger.FromContext(ctx)
 
 	authInfo, err := s.getAuthInfoFromCache(ctx, query)
