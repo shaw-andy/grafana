@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -290,38 +291,36 @@ func (srv *CleanUpService) deleteKubernetesExpiredSnapshots(ctx context.Context)
 	for _, o := range orgs {
 		ctx, _ := identity.WithServiceIdentity(ctx, o.ID)
 		namespaceMapper := request.GetNamespaceMapper(srv.Cfg)
-		snapshots, err := client.Resource(gvr).Namespace(namespaceMapper(o.ID)).List(ctx, v1.ListOptions{})
+		resourceClient := client.Resource(gvr).Namespace(namespaceMapper(o.ID))
+
+		var expired []v1.ObjectMeta
+		err := listAllPages(ctx, resourceClient, func(item unstructured.Unstructured) {
+			var snapshot v0alpha1.Snapshot
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, &snapshot); err != nil {
+				logger.Error("Failed to convert unstructured object to snapshot", "name", item.GetName(), "namespace", item.GetNamespace(), "error", err.Error())
+				return
+			}
+			if snapshot.Spec.Expires != nil && *snapshot.Spec.Expires < expirationTimestamp {
+				expired = append(expired, snapshot.ObjectMeta)
+			}
+		})
 		if err != nil {
 			logger.Error("Failed to list snapshots for org", "orgID", o.ID, "error", err.Error())
 			continue
 		}
-		// Check each snapshot for expiration
-		for _, item := range snapshots.Items {
-			// Convert unstructured object to Snapshot struct
-			var snapshot v0alpha1.Snapshot
-			err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, &snapshot)
-			if err != nil {
-				logger.Error("Failed to convert unstructured object to snapshot", "name", item.GetName(), "namespace", item.GetNamespace(), "error", err.Error())
-				continue
-			}
 
-			// Only delete expired snapshots
-			if snapshot.Spec.Expires != nil && *snapshot.Spec.Expires < expirationTimestamp {
-				namespace := snapshot.Namespace
-				name := snapshot.Name
-
-				err := client.Resource(gvr).Namespace(namespace).Delete(ctx, name, v1.DeleteOptions{})
-				if err != nil {
-					// Check if it's a "not found" error, which is expected if the resource was already deleted
-					if k8serrors.IsNotFound(err) {
-						logger.Debug("Snapshot already deleted", "name", name, "namespace", namespace)
-					} else {
-						logger.Error("Failed to delete expired snapshot", "name", name, "namespace", namespace, "error", err.Error())
-					}
-				} else {
-					deletedCount++
-					logger.Debug("Successfully deleted expired snapshot", "name", name, "namespace", namespace, "creationTime", snapshot.CreationTimestamp.Unix(), "expirationTime", expirationTimestamp)
-				}
+		for _, meta := range expired {
+			err := resourceClient.Delete(ctx, meta.Name, deleteListedObjectOptions(meta))
+			switch {
+			case k8serrors.IsNotFound(err):
+				logger.Debug("Snapshot already deleted", "name", meta.Name, "namespace", meta.Namespace)
+			case k8serrors.IsConflict(err):
+				logger.Debug("Snapshot changed since it was listed, skipping", "name", meta.Name, "namespace", meta.Namespace)
+			case err != nil:
+				logger.Error("Failed to delete expired snapshot", "name", meta.Name, "namespace", meta.Namespace, "error", err.Error())
+			default:
+				deletedCount++
+				logger.Debug("Successfully deleted expired snapshot", "name", meta.Name, "namespace", meta.Namespace, "creationTime", meta.CreationTimestamp.Unix(), "expirationTime", expirationTimestamp)
 			}
 		}
 	}
@@ -406,43 +405,78 @@ func (srv *CleanUpService) deleteStaleShortURLs(ctx context.Context) {
 	for _, o := range orgs {
 		ctx, _ := identity.WithServiceIdentity(ctx, o.ID)
 		namespaceMapper := request.GetNamespaceMapper(srv.Cfg)
-		shortURLs, err := client.Resource(gvr).Namespace(namespaceMapper(o.ID)).List(ctx, v1.ListOptions{})
-		if err != nil {
-			logger.Error("Failed to list shortURLs", "error", err.Error())
-			return
-		}
-		// Check each shortURL for expiration
-		for _, item := range shortURLs.Items {
-			// Convert unstructured object to ShortURL struct
-			var shortURL v1beta1.ShortURL
-			err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, &shortURL)
-			if err != nil {
-				logger.Error("Failed to convert unstructured object to ShortURL", "name", item.GetName(), "namespace", item.GetNamespace(), "error", err.Error())
-				continue
-			}
+		resourceClient := client.Resource(gvr).Namespace(namespaceMapper(o.ID))
 
+		var stale []v1.ObjectMeta
+		err := listAllPages(ctx, resourceClient, func(item unstructured.Unstructured) {
+			var shortURL v1beta1.ShortURL
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, &shortURL); err != nil {
+				logger.Error("Failed to convert unstructured object to ShortURL", "name", item.GetName(), "namespace", item.GetNamespace(), "error", err.Error())
+				return
+			}
 			// Only delete if lastSeenAt is 0 (meaning it has not been accessed) and the creation time is older than the expiration time
 			if shortURL.Status.LastSeenAt == 0 && shortURL.CreationTimestamp.Unix() < expirationTimestamp {
-				namespace := shortURL.Namespace
-				name := shortURL.Name
+				stale = append(stale, shortURL.ObjectMeta)
+			}
+		})
+		if err != nil {
+			logger.Error("Failed to list shortURLs", "orgID", o.ID, "error", err.Error())
+			continue
+		}
 
-				err := client.Resource(gvr).Namespace(namespace).Delete(ctx, name, v1.DeleteOptions{})
-				if err != nil {
-					// Check if it's a "not found" error, which is expected if the resource was already deleted
-					if k8serrors.IsNotFound(err) {
-						logger.Debug("ShortURL already deleted", "name", name, "namespace", namespace)
-					} else {
-						logger.Error("Failed to delete expired shortURL", "name", name, "namespace", namespace, "error", err.Error())
-					}
-				} else {
-					deletedCount++
-					logger.Debug("Successfully deleted expired shortURL", "name", name, "namespace", namespace, "creationTime", shortURL.CreationTimestamp.Unix(), "expirationTime", expirationTimestamp)
-				}
+		for _, meta := range stale {
+			err := resourceClient.Delete(ctx, meta.Name, deleteListedObjectOptions(meta))
+			switch {
+			case k8serrors.IsNotFound(err):
+				logger.Debug("ShortURL already deleted", "name", meta.Name, "namespace", meta.Namespace)
+			case k8serrors.IsConflict(err):
+				logger.Debug("ShortURL changed since it was listed, skipping", "name", meta.Name, "namespace", meta.Namespace)
+			case err != nil:
+				logger.Error("Failed to delete expired shortURL", "name", meta.Name, "namespace", meta.Namespace, "error", err.Error())
+			default:
+				deletedCount++
+				logger.Debug("Successfully deleted expired shortURL", "name", meta.Name, "namespace", meta.Namespace, "creationTime", meta.CreationTimestamp.Unix(), "expirationTime", expirationTimestamp)
 			}
 		}
 	}
 
 	logger.Debug("Deleted expired Kubernetes shortURLs", "count", deletedCount)
+}
+
+// listAllPages calls fn for every object in the collection. Storage caps each
+// List response, so the continue token must be followed until it is empty.
+// Callers collect what to delete and delete after listing, so removing objects
+// cannot move the position a continue token points at.
+func listAllPages(ctx context.Context, client dynamic.ResourceInterface, fn func(unstructured.Unstructured)) error {
+	opts := v1.ListOptions{}
+	for {
+		list, err := client.List(ctx, opts)
+		if err != nil {
+			return err
+		}
+		for _, item := range list.Items {
+			fn(item)
+		}
+		next := list.GetContinue()
+		if next == "" {
+			return nil
+		}
+		if next == opts.Continue {
+			return fmt.Errorf("list returned the same continue token twice")
+		}
+		opts.Continue = next
+	}
+}
+
+// deleteListedObjectOptions binds the delete to the object that was listed, so
+// an object recreated under the same name in the meantime is not deleted.
+// The resource version is deliberately not used: legacy-backed lists
+// synthesize it per read, so it would never match in dual-write modes.
+func deleteListedObjectOptions(meta v1.ObjectMeta) v1.DeleteOptions {
+	if meta.UID == "" {
+		return v1.DeleteOptions{}
+	}
+	return v1.DeleteOptions{Preconditions: &v1.Preconditions{UID: &meta.UID}}
 }
 
 func (srv *CleanUpService) deleteStaleQueryHistory(ctx context.Context) {
