@@ -136,7 +136,7 @@ func TestListFormatValidation_Run(t *testing.T) {
 			expectedFailures: []advisor.CheckReportFailure{checks.NewCheckReportFailure(
 				advisor.CheckReportFailureSeverityHigh,
 				ListFormatValidationStepID,
-				fmt.Sprintf("%s - Invalid format for '%s': %s", providerLabel, "allowed_groups", `["group1", "group2"`),
+				fmt.Sprintf("%s - Invalid format for '%s': %s", providerLabel, "allowed_groups", invalidListFormatReason),
 				provider,
 				generateExpectedLinks(provider),
 			)},
@@ -170,7 +170,7 @@ func TestListFormatValidation_Run(t *testing.T) {
 			expectedFailures: []advisor.CheckReportFailure{checks.NewCheckReportFailure(
 				advisor.CheckReportFailureSeverityHigh,
 				ListFormatValidationStepID,
-				fmt.Sprintf("%s - Invalid format for '%s': %s", providerLabel, "allowed_groups", `["group1",`),
+				fmt.Sprintf("%s - Invalid format for '%s': %s", providerLabel, "allowed_groups", invalidListFormatReason),
 				provider,
 				generateExpectedLinks(provider),
 			)},
@@ -206,21 +206,21 @@ func TestListFormatValidation_Run(t *testing.T) {
 				checks.NewCheckReportFailure(
 					advisor.CheckReportFailureSeverityHigh,
 					ListFormatValidationStepID,
-					fmt.Sprintf("%s - Invalid format for '%s': %v", providerLabel, "allowed_domains", `[\"group1\", \"group2\"]`),
+					fmt.Sprintf("%s - Invalid format for '%s': %s", providerLabel, "allowed_domains", invalidListFormatReason),
 					provider,
 					generateExpectedLinks(provider),
 				),
 				checks.NewCheckReportFailure(
 					advisor.CheckReportFailureSeverityHigh,
 					ListFormatValidationStepID,
-					fmt.Sprintf("%s - Invalid format for '%s': %s", providerLabel, "allowed_groups", `["group1", "group2"`),
+					fmt.Sprintf("%s - Invalid format for '%s': %s", providerLabel, "allowed_groups", invalidListFormatReason),
 					provider,
 					generateExpectedLinks(provider),
 				),
 				checks.NewCheckReportFailure(
 					advisor.CheckReportFailureSeverityHigh,
 					ListFormatValidationStepID,
-					fmt.Sprintf("%s - Invalid format for '%s': %v", providerLabel, "role_values_editor", `["group1-`),
+					fmt.Sprintf("%s - Invalid format for '%s': %s", providerLabel, "role_values_editor", invalidListFormatReason),
 					provider,
 					generateExpectedLinks(provider),
 				),

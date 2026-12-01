@@ -16,6 +16,8 @@ import (
 
 const ListFormatValidationStepID = "sso-list-format-validation"
 
+const invalidListFormatReason = "value starts with '[' but is not a valid JSON array of strings"
+
 // listSettingKeys defines the SSO setting keys that expect a list format (space-separated, comma-separated or JSON array).
 var listSettingKeys = []string{
 	"allowed_domains",
@@ -79,12 +81,15 @@ func (s *listFormatValidation) Run(ctx context.Context, log logging.Logger, _ *a
 			continue
 		}
 
+		// Check reports are readable by org admins, while SSO settings are instance-wide and
+		// restricted to server admins, so neither the value nor the parse error (which embeds
+		// the value) may be copied into the report.
 		_, err := util.SplitStringWithError(currentSettingStr)
 		if err != nil {
 			reportIssues = append(reportIssues, checks.NewCheckReportFailure(
 				advisor.CheckReportFailureSeverityHigh,
 				s.ID(),
-				fmt.Sprintf("%s - Invalid format for '%s': %s", login.GetAuthProviderLabel(setting.Provider), settingKey, currentSettingStr),
+				fmt.Sprintf("%s - Invalid format for '%s': %s", login.GetAuthProviderLabel(setting.Provider), settingKey, invalidListFormatReason),
 				setting.Provider,
 				s.generateLinks(setting.Provider),
 			))
