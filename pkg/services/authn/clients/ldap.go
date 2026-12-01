@@ -125,6 +125,10 @@ func (c *LDAP) disableUser(ctx context.Context, username string) (*authn.Identit
 	return nil, retErr
 }
 
+// identityFromLDAPInfo leaves LookUpParams empty so the user is resolved only by the
+// directory DN stored as the LDAP auth id. Directory attributes such as the email can
+// often be edited by the directory user, so matching on them would attach the
+// directory identity to an unrelated existing Grafana account.
 func (c *LDAP) identityFromLDAPInfo(orgID int64, info *login.ExternalUserInfo) *authn.Identity {
 	return &authn.Identity{
 		OrgID:           orgID,
@@ -144,10 +148,6 @@ func (c *LDAP) identityFromLDAPInfo(orgID int64, info *login.ExternalUserInfo) *
 			SyncPermissions: true,
 			SyncOrgRoles:    !c.cfg.LDAPSkipOrgRoleSync,
 			AllowSignUp:     c.cfg.LDAPAllowSignup,
-			LookUpParams: login.UserLookupParams{
-				Login: &info.Login,
-				Email: &info.Email,
-			},
 		},
 	}
 }
