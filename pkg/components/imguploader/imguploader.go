@@ -15,6 +15,8 @@ const (
 	pngExt                          = ".png"
 	defaultGCSSignedURLExpiration   = 7 * 24 * time.Hour // 7 days
 	defaultS3PresignedURLExpiration = 7 * 24 * time.Hour // 7 days
+
+	defaultAzureSASTokenExpirationDays = 7
 )
 
 //go:generate mockgen -destination=mock.go -package=imguploader github.com/grafana/grafana/pkg/components/imguploader ImageUploader
