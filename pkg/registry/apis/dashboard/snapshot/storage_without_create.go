@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-feature/go-sdk/openfeature"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -66,6 +67,9 @@ func (n *storageWrapper) Get(ctx context.Context, name string, options *metav1.G
 	if err != nil {
 		return nil, err
 	}
+	if snap, ok := obj.(*dashv0.Snapshot); ok && isSnapshotExpired(snap, time.Now()) {
+		return nil, apierrors.NewNotFound(dashv0.SnapshotResourceInfo.GroupResource(), name)
+	}
 	return stripSensitiveFields(obj), nil
 }
 func (n *storageWrapper) List(ctx context.Context, options *internalversion.ListOptions) (runtime.Object, error) {
@@ -115,6 +119,13 @@ func (n *storageWrapper) Delete(ctx context.Context, name string, deleteValidati
 	}
 
 	return result, deleted, nil
+}
+
+// isSnapshotExpired reports whether the snapshot's expiry has passed. Expired
+// snapshots are only removed periodically by the cleanup job, and unified
+// storage reads bypass the legacy store, so reads must check expiry themselves.
+func isSnapshotExpired(snap *dashv0.Snapshot, now time.Time) bool {
+	return snap.Spec.Expires != nil && *snap.Spec.Expires < now.UnixMilli()
 }
 
 // stripSensitiveFields returns a copy of the Snapshot with deleteKey and dashboard removed from the spec.

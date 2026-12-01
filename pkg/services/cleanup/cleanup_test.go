@@ -144,14 +144,63 @@ func TestDeleteExpiredSnapshots_KubernetesMode(t *testing.T) {
 	})
 
 	t.Run("handles REST config error", func(t *testing.T) {
+		mockSnapService := dashboardsnapshots.NewMockService(t)
+		mockSnapService.On("DeleteExpiredSnapshots", mock.Anything, mock.Anything).Return(nil)
 		service := &CleanUpService{
-			log:                  log.New("cleanup"),
-			Cfg:                  &setting.Cfg{},
-			clientConfigProvider: apiserver.WithoutRestConfig,
+			log:                      log.New("cleanup"),
+			Cfg:                      &setting.Cfg{},
+			clientConfigProvider:     apiserver.WithoutRestConfig,
+			dashboardSnapshotService: mockSnapService,
 		}
 
 		// Should not panic
 		service.deleteExpiredSnapshots(context.Background())
+		mockSnapService.AssertCalled(t, "DeleteExpiredSnapshots", mock.Anything, mock.Anything)
+	})
+
+	t.Run("runs the full-table expiry delete even when listing is denied", func(t *testing.T) {
+		forbidden := k8serrors.NewForbidden(schema.GroupResource{Group: v0alpha1.GROUP, Resource: v0alpha1.SNAPSHOT_RESOURCE}, "", errors.New("access denied"))
+
+		mockResource := new(mockResourceInterface)
+		mockResource.On("Namespace", mock.Anything).Return(mockResource)
+		mockResource.On("List", mock.Anything, mock.Anything).Return(nil, forbidden)
+
+		mockDynClient := new(mockDynamicClient)
+		mockDynClient.On("Resource", mock.Anything).Return(mockResource)
+
+		service := createK8sCleanupService(t, mockDynClient)
+		service.deleteExpiredSnapshots(context.Background())
+
+		service.dashboardSnapshotService.(*dashboardsnapshots.MockService).AssertCalled(t, "DeleteExpiredSnapshots", mock.Anything, mock.Anything)
+		mockResource.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("deletes expired snapshots beyond the first page", func(t *testing.T) {
+		expiredTime := time.Now().Add(-time.Hour).UnixMilli()
+		futureTime := time.Now().Add(time.Hour).UnixMilli()
+
+		firstPage := &unstructured.UnstructuredList{
+			Items: []unstructured.Unstructured{*createUnstructuredSnapshot("future-snap", "default", futureTime)},
+		}
+		firstPage.SetContinue("page-2")
+		secondPage := &unstructured.UnstructuredList{
+			Items: []unstructured.Unstructured{*createUnstructuredSnapshot("expired-on-page-2", "default", expiredTime)},
+		}
+
+		mockResource := new(mockResourceInterface)
+		mockResource.On("Namespace", mock.Anything).Return(mockResource)
+		mockResource.On("List", mock.Anything, mock.MatchedBy(func(o metav1.ListOptions) bool { return o.Continue == "" })).Return(firstPage, nil)
+		mockResource.On("List", mock.Anything, mock.MatchedBy(func(o metav1.ListOptions) bool { return o.Continue == "page-2" })).Return(secondPage, nil)
+		mockResource.On("Delete", mock.Anything, "expired-on-page-2", mock.Anything, mock.Anything).Return(nil)
+
+		mockDynClient := new(mockDynamicClient)
+		mockDynClient.On("Resource", mock.Anything).Return(mockResource)
+
+		service := createK8sCleanupService(t, mockDynClient)
+		service.deleteExpiredSnapshots(context.Background())
+
+		mockResource.AssertCalled(t, "Delete", mock.Anything, "expired-on-page-2", mock.Anything, mock.Anything)
+		mockResource.AssertNotCalled(t, "Delete", mock.Anything, "future-snap", mock.Anything, mock.Anything)
 	})
 
 	t.Run("handles not found error gracefully", func(t *testing.T) {
@@ -222,9 +271,13 @@ func createK8sCleanupService(t *testing.T, mockDynClient *mockDynamicClient) *Cl
 		{ID: 2, Name: "org2"},
 	}, nil)
 
+	mockSnapService := dashboardsnapshots.NewMockService(t)
+	mockSnapService.On("DeleteExpiredSnapshots", mock.Anything, mock.Anything).Return(nil)
+
 	return &CleanUpService{
-		log: log.New("cleanup"),
-		Cfg: &setting.Cfg{},
+		log:                      log.New("cleanup"),
+		Cfg:                      &setting.Cfg{},
+		dashboardSnapshotService: mockSnapService,
 		clientConfigProvider: apiserver.RestConfigProviderFunc(func(ctx context.Context) (*rest.Config, error) {
 			return &rest.Config{}, nil
 		}),

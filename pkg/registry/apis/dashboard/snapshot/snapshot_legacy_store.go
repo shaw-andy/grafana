@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"time"
 
 	"github.com/open-feature/go-sdk/openfeature"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
@@ -176,7 +177,9 @@ func (s *SnapshotLegacyStore) Get(ctx context.Context, name string, options *met
 		return nil, err
 	}
 
-	if res != nil {
+	// Expired rows are only removed periodically by the cleanup job, so expiry
+	// must be enforced on read as well.
+	if res != nil && !res.Expires.Before(time.Now()) {
 		return convertSnapshotToK8sResource(res, s.Namespacer), nil
 	}
 	return nil, s.ResourceInfo.NewNotFound(name)

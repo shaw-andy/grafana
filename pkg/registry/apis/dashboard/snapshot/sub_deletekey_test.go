@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -34,6 +35,7 @@ func newDeleteKeyREST(t *testing.T) *deleteKeyREST {
 			Key:       "snap-1",
 			DeleteKey: "secret-delete-key",
 			OrgID:     1,
+			Expires:   time.Now().Add(time.Hour),
 			Dashboard: simplejson.New(),
 		}, nil)
 
