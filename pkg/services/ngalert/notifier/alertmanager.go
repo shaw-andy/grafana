@@ -60,6 +60,7 @@ type alertmanager struct {
 	crypto               Crypto
 	features             featuremgmt.FeatureToggles
 	dynamicLimits        alertingNotify.DynamicLimits
+	maxSilenceSizeBytes  int
 
 	// We store the applied hash here instead of relying on Base's ConfigHash() to work around a bug where Base can
 	// modify the configuration during ApplyConfig. This causes the change detection to fail in niche cases.
@@ -146,6 +147,15 @@ func NewAlertmanager(ctx context.Context, orgID int64, cfg *setting.Cfg, store A
 		}
 	}
 
+	maxSilences := cfg.UnifiedAlerting.AlertmanagerMaxSilencesCount
+	if maxSilences <= 0 {
+		maxSilences = setting.AlertmanagerDefaultMaxSilencesCount
+	}
+	maxSilenceSizeBytes := cfg.UnifiedAlerting.AlertmanagerMaxSilenceSizeBytes
+	if maxSilenceSizeBytes <= 0 {
+		maxSilenceSizeBytes = setting.AlertmanagerDefaultMaxSilenceSizeBytes
+	}
+
 	opts := alertingNotify.GrafanaAlertmanagerOpts{
 		ExternalURL:        cfg.AppURL,
 		AlertStoreCallback: nil,
@@ -155,8 +165,8 @@ func NewAlertmanager(ctx context.Context, orgID int64, cfg *setting.Cfg, store A
 		FlushLog:           flushLogOptions,
 		DispatchTimer:      dispatchTimer,
 		Limits: alertingNotify.Limits{
-			MaxSilences:         cfg.UnifiedAlerting.AlertmanagerMaxSilencesCount,
-			MaxSilenceSizeBytes: cfg.UnifiedAlerting.AlertmanagerMaxSilenceSizeBytes,
+			MaxSilences:         maxSilences,
+			MaxSilenceSizeBytes: maxSilenceSizeBytes,
 		},
 		EmailSender:           &emailSender{ns},
 		ImageProvider:         newImageProvider(store, l.New("component", "image-provider")),
@@ -196,6 +206,7 @@ func NewAlertmanager(ctx context.Context, orgID int64, cfg *setting.Cfg, store A
 		crypto:               crypto,
 		features:             featureToggles,
 		dynamicLimits:        limits,
+		maxSilenceSizeBytes:  maxSilenceSizeBytes,
 	}
 
 	return am, nil
