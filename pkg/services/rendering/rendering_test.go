@@ -280,6 +280,7 @@ func TestProvideService(t *testing.T) {
 	cfg.ImagesDir = filepath.Join(t.TempDir(), "images")
 	cfg.CSVsDir = filepath.Join(t.TempDir(), "csvs")
 	cfg.PDFsDir = filepath.Join(t.TempDir(), "pdfs")
+	cfg.RendererAuthToken = "some-value"
 
 	t.Run("Default configuration values", func(t *testing.T) {
 		rs, err := ProvideService(cfg, featuremgmt.WithFeatures(), nil)
