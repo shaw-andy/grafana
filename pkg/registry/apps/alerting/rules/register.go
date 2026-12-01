@@ -38,8 +38,10 @@ import (
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/folder"
 	"github.com/grafana/grafana/pkg/services/ngalert"
+	ngaccesscontrol "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol"
 	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/notifier"
+	legacyv1 "github.com/grafana/grafana/pkg/services/ngalert/notifier/legacy_storage/v1"
 	"github.com/grafana/grafana/pkg/services/ngalert/rulesync"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/storage/legacysql/dualwrite"
@@ -236,12 +238,31 @@ func newRuleRefResolver(ng *ngalert.AlertNG) func(ctx context.Context, uid strin
 	}
 }
 
-// newNotificationSettingsValidator returns a callback that validates notification
-// receiver configuration against the Alertmanager config.
+// newNotificationSettingsValidator returns a callback that checks that the requester can read the named
+// notification policy the settings route to, and validates notification receiver configuration against the
+// Alertmanager config.
 func newNotificationSettingsValidator(ng *ngalert.AlertNG) func(ctx context.Context, ns alertingv0alpha1.AlertRuleNotificationSettings) error {
+	routeAccess := ngaccesscontrol.NewRouteAccess[*legacyv1.ManagedRoute](ng.Api.AccessControl, nil, true)
 	return func(ctx context.Context, ns alertingv0alpha1.AlertRuleNotificationSettings) error {
 		if err := validateNotificationSettingsFields(ns); err != nil {
 			return err
+		}
+
+		settingsModel, err := alertrule.ConvertNotificationSettings(&ns)
+		if err != nil {
+			return err
+		}
+
+		// Authorization must not depend on the Alertmanager config being available and runs before the existence
+		// check so that it does not reveal which policies exist.
+		if settingsModel.PolicyRouting != nil {
+			user, err := identity.GetRequester(ctx)
+			if err != nil {
+				return fmt.Errorf("resolve requester: %w", err)
+			}
+			if err := routeAccess.AuthorizeReadByUID(ctx, user, settingsModel.PolicyRouting.Policy); err != nil {
+				return err
+			}
 		}
 
 		orgID := resolveOrgID(ctx)
@@ -257,10 +278,6 @@ func newNotificationSettingsValidator(ng *ngalert.AlertNG) func(ctx context.Cont
 			return nil
 		}
 
-		settingsModel, err := alertrule.ConvertNotificationSettings(&ns)
-		if err != nil {
-			return err
-		}
 		return vd.Validate(settingsModel)
 	}
 }
