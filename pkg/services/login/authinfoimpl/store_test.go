@@ -104,6 +104,17 @@ func TestIntegrationAuthInfoStore(t *testing.T) {
 		assert.Equal(t, "2", info.AuthId)
 	})
 
+	t.Run("should get every auth module for each user", func(t *testing.T) {
+		ctx := context.Background()
+		modules, err := store.GetUsersAuthModules(ctx, login.GetUserLabelsQuery{UserIDs: []int64{1, 2, 3}})
+		require.NoError(t, err)
+
+		require.Len(t, modules, 2)
+		require.ElementsMatch(t, []string{login.AzureADAuthModule, login.LDAPAuthModule}, modules[1])
+		assert.Equal(t, login.AzureADAuthModule, modules[1][0])
+		require.Equal(t, []string{login.GoogleAuthModule}, modules[2])
+	})
+
 	t.Run("should return error when userID and authID is zero value", func(t *testing.T) {
 		ctx := context.Background()
 		info, err := store.GetAuthInfo(ctx, &login.GetAuthInfoQuery{

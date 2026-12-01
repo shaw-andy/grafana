@@ -110,6 +110,36 @@ func (_m *MockAuthInfoStore) GetUserAuthModules(ctx context.Context, userID int6
 	return r0, r1
 }
 
+// GetUsersAuthModules provides a mock function with given fields: ctx, query
+func (_m *MockAuthInfoStore) GetUsersAuthModules(ctx context.Context, query login.GetUserLabelsQuery) (map[int64][]string, error) {
+	ret := _m.Called(ctx, query)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetUsersAuthModules")
+	}
+
+	var r0 map[int64][]string
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, login.GetUserLabelsQuery) (map[int64][]string, error)); ok {
+		return rf(ctx, query)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, login.GetUserLabelsQuery) map[int64][]string); ok {
+		r0 = rf(ctx, query)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(map[int64][]string)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, login.GetUserLabelsQuery) error); ok {
+		r1 = rf(ctx, query)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // GetUsersRecentlyUsedLabel provides a mock function with given fields: ctx, query
 func (_m *MockAuthInfoStore) GetUsersRecentlyUsedLabel(ctx context.Context, query login.GetUserLabelsQuery) (map[int64]string, error) {
 	ret := _m.Called(ctx, query)

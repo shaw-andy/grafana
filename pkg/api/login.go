@@ -446,12 +446,22 @@ func (hs *HTTPServer) newExternallySyncedResolver(ctx context.Context, cfg *sett
 	}
 }
 
-// isExternalySynced is used to tell if the user roles are externally synced
+// userAuthModules returns every auth module stored for the user, most recently used first.
+// A user can keep logins from several providers, and any one of them that syncs roles
+// overwrites manual role changes on its next login, so sync checks must cover all of them.
+func (hs *HTTPServer) userAuthModules(ctx context.Context, userID int64) ([]string, error) {
+	modules, err := hs.authInfoService.GetUsersAuthModules(ctx, loginservice.GetUserLabelsQuery{UserIDs: []int64{userID}})
+	if errors.Is(err, user.ErrUserNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return modules[userID], nil
+}
+
+// isExternalySynced is used to tell if the user roles are externally synced by the given auth module.
 // true means that the org role sync is handled by Grafana
-// Note: currently the users authinfo is overridden each time the user logs in
-// https://github.com/grafana/grafana/blob/4181acec72f76df7ad02badce13769bae4a1f840/pkg/services/login/authinfoservice/database/database.go#L61
-// this means that if the user has multiple auth providers and one of them is set to sync org roles
-// then isExternallySynced will be true for this one provider and false for the others
 func (hs *HTTPServer) isExternallySynced(ctx context.Context, cfg *setting.Cfg, authModule string) bool {
 	// provider enabled in config
 	if !hs.isProviderEnabled(ctx, cfg, authModule) {

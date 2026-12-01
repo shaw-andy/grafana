@@ -165,6 +165,30 @@ func (s *Store) GetUserAuthModules(ctx context.Context, userID int64) ([]string,
 	return modules, nil
 }
 
+// GetUsersAuthModules implements login.Store.
+func (s *Store) GetUsersAuthModules(ctx context.Context, query login.GetUserLabelsQuery) (map[int64][]string, error) {
+	ctx, span := s.tracer.Start(ctx, "authinfo.k8s.GetUsersAuthModules")
+	defer span.End()
+
+	authClient, userClient, namespace, err := s.clients(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make(map[int64][]string, len(query.UserIDs))
+	for _, userID := range query.UserIDs {
+		items, err := s.modulesForUser(ctx, authClient, userClient, namespace, userID)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			result[userID] = append(result[userID], item.Spec.AuthModule)
+		}
+	}
+
+	return result, nil
+}
+
 // GetUsersRecentlyUsedLabel implements login.Store.
 func (s *Store) GetUsersRecentlyUsedLabel(ctx context.Context, query login.GetUserLabelsQuery) (map[int64]string, error) {
 	ctx, span := s.tracer.Start(ctx, "authinfo.k8s.GetUsersRecentlyUsedLabel")

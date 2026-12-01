@@ -158,8 +158,12 @@ func (hs *HTTPServer) AdminUpdateUserPermissions(c *contextmodel.ReqContext) res
 		return response.Error(http.StatusBadRequest, "id is invalid", err)
 	}
 
-	if authInfo, err := hs.authInfoService.GetAuthInfo(c.Req.Context(), &login.GetAuthInfoQuery{UserId: userID}); err == nil && authInfo != nil {
-		if hs.isGrafanaAdminExternallySynced(c.Req.Context(), hs.Cfg, authInfo.AuthModule) {
+	authModules, err := hs.userAuthModules(c.Req.Context(), userID)
+	if err != nil {
+		return response.Error(http.StatusInternalServerError, "Failed to get user auth info", err)
+	}
+	for _, authModule := range authModules {
+		if hs.isGrafanaAdminExternallySynced(c.Req.Context(), hs.Cfg, authModule) {
 			return response.Error(http.StatusForbidden, "Cannot change Grafana Admin role for externally synced user", nil)
 		}
 	}

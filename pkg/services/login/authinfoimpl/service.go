@@ -87,6 +87,13 @@ func (s *Service) GetUserAuthModuleLabels(ctx context.Context, userID int64) ([]
 	return result, nil
 }
 
+func (s *Service) GetUsersAuthModules(ctx context.Context, query login.GetUserLabelsQuery) (map[int64][]string, error) {
+	if len(query.UserIDs) == 0 {
+		return map[int64][]string{}, nil
+	}
+	return s.authInfoStore.GetUsersAuthModules(ctx, query)
+}
+
 func (s *Service) GetUsersRecentlyUsedLabel(ctx context.Context, query login.GetUserLabelsQuery) (map[int64]string, error) {
 	if len(query.UserIDs) == 0 {
 		return map[int64]string{}, nil

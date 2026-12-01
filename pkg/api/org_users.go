@@ -353,7 +353,7 @@ func (hs *HTTPServer) searchOrgUsersHelper(c *contextmodel.ReqContext, query *or
 		filteredUsers = append(filteredUsers, user)
 	}
 
-	modules, err := hs.authInfoService.GetUsersRecentlyUsedLabel(c.Req.Context(), login.GetUserLabelsQuery{
+	modules, err := hs.authInfoService.GetUsersAuthModules(c.Req.Context(), login.GetUserLabelsQuery{
 		UserIDs: authLabelsUserIDs,
 	})
 
@@ -378,9 +378,16 @@ func (hs *HTTPServer) searchOrgUsersHelper(c *contextmodel.ReqContext, query *or
 	externallySynced := hs.newExternallySyncedResolver(c.Req.Context(), hs.Cfg)
 	for i := range filteredUsers {
 		filteredUsers[i].AccessControl = accessControlMetadata[fmt.Sprint(filteredUsers[i].UserID)]
-		if module, ok := modules[filteredUsers[i].UserID]; ok {
-			filteredUsers[i].AuthLabels = []string{login.GetAuthProviderLabel(module)}
-			filteredUsers[i].IsExternallySynced = externallySynced(module)
+		userModules := modules[filteredUsers[i].UserID]
+		if len(userModules) == 0 {
+			continue
+		}
+		filteredUsers[i].AuthLabels = []string{login.GetAuthProviderLabel(userModules[0])}
+		for _, module := range userModules {
+			if externallySynced(module) {
+				filteredUsers[i].IsExternallySynced = true
+				break
+			}
 		}
 	}
 
@@ -549,18 +556,13 @@ func (hs *HTTPServer) updateOrgUserHelper(c *contextmodel.ReqContext, cmd org.Up
 	}
 
 	// we do not allow to change role for external synced users
-	qAuth := login.GetAuthInfoQuery{UserId: cmd.UserID}
-	authInfo, err := hs.authInfoService.GetAuthInfo(c.Req.Context(), &qAuth)
+	authModules, err := hs.userAuthModules(c.Req.Context(), cmd.UserID)
 	if err != nil {
-		if errors.Is(err, user.ErrUserNotFound) {
-			hs.log.Debug("Failed to get user auth info for basic auth user", cmd.UserID, nil)
-		} else {
-			hs.log.Error("Failed to get user auth info for external sync check", cmd.UserID, err)
-			return response.Error(http.StatusInternalServerError, "Failed to get user auth info", nil)
-		}
+		hs.log.Error("Failed to get user auth info for external sync check", "userId", cmd.UserID, "error", err)
+		return response.Error(http.StatusInternalServerError, "Failed to get user auth info", nil)
 	}
-	if authInfo != nil && authInfo.AuthModule != "" {
-		if hs.isExternallySynced(c.Req.Context(), hs.Cfg, authInfo.AuthModule) {
+	for _, authModule := range authModules {
+		if hs.isExternallySynced(c.Req.Context(), hs.Cfg, authModule) {
 			return response.Err(org.ErrCannotChangeRoleForExternallySyncedUser.Errorf("Cannot change role for externally synced user"))
 		}
 	}

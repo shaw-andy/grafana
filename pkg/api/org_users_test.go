@@ -970,11 +970,11 @@ func TestSearchOrgUsersHelper_ResolvesExternallySyncedPerModule(t *testing.T) {
 	modules := []string{login.GithubAuthModule, login.GitLabAuthModule}
 
 	users := make([]*org.OrgUserDTO, userCount)
-	labels := make(map[int64]string, userCount)
+	userModules := make(map[int64][]string, userCount)
 	for i := range users {
 		id := int64(i + 1)
 		users[i] = &org.OrgUserDTO{UserID: id, Login: fmt.Sprintf("user-%d", id)}
-		labels[id] = modules[i%len(modules)]
+		userModules[id] = []string{modules[i%len(modules)]}
 	}
 
 	svc := &countingAuthnService{
@@ -986,7 +986,7 @@ func TestSearchOrgUsersHelper_ResolvesExternallySyncedPerModule(t *testing.T) {
 		orgService: &orgtest.FakeOrgService{
 			ExpectedSearchOrgUsersResult: &org.SearchOrgUsersQueryResult{OrgUsers: users, TotalCount: userCount},
 		},
-		authInfoService: &authinfotest.FakeService{ExpectedRecentlyUsedLabel: labels},
+		authInfoService: &authinfotest.FakeService{ExpectedUsersAuthModules: userModules},
 	}
 	reqCtx := &contextmodel.ReqContext{Context: &web.Context{Req: httptest.NewRequest(http.MethodGet, "/", nil)}}
 
