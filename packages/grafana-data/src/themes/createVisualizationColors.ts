@@ -67,6 +67,14 @@ export const ThemeVisualizationColorsInputSchema = z.object({
 
 export type ThemeVisualizationColorsInput = z.infer<typeof ThemeVisualizationColorsInputSchema>;
 
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const COLOR_FUNCTION = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([\w\s.,%/#+-]*\)$/i;
+const COLOR_KEYWORD = /^[a-z][a-z0-9-]*$/i;
+
+function hasOwn(record: Record<string, string>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key);
+}
+
 /**
  * @internal
  */
@@ -110,30 +118,34 @@ export function createVisualizationColors(
   byNameIndex['text'] = colors.text.primary;
 
   const getColorByName = (colorName: string) => {
-    if (!colorName) {
+    if (!colorName || typeof colorName !== 'string') {
       return FALLBACK_COLOR;
     }
 
-    const realColor = byNameIndex[colorName];
-    if (realColor) {
-      return realColor;
+    if (hasOwn(byNameIndex, colorName)) {
+      return byNameIndex[colorName];
     }
 
-    if (colorName[0] === '#') {
-      return colorName;
+    const color = colorName.trim();
+
+    if (HEX_COLOR.test(color) || COLOR_FUNCTION.test(color)) {
+      return color;
     }
 
-    if (colorName.indexOf('rgb') > -1) {
-      return colorName;
-    }
-
-    const nativeColor = nativeColorNames[colorName.toLowerCase()];
-    if (nativeColor) {
+    const lowerCaseName = color.toLowerCase();
+    if (hasOwn(nativeColorNames, lowerCaseName)) {
+      const nativeColor = nativeColorNames[lowerCaseName];
       byNameIndex[colorName] = nativeColor;
       return nativeColor;
     }
 
-    return colorName;
+    if (COLOR_KEYWORD.test(color)) {
+      return color;
+    }
+
+    // Callers interpolate the result into CSS values such as gradients, so anything
+    // that is not a single color token could add extra background layers or declarations.
+    return FALLBACK_COLOR;
   };
 
   return {
