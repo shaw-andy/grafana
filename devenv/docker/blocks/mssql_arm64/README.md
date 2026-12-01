@@ -10,4 +10,4 @@ You can connect the Grafana MSSQL datasource to this instance by using the follo
 - Host: `localhost`
 - Database: `master`
 - User: `sa`
-- Password: `Password!` or whatever is set in `docker-compose.yaml` for env var `MSSQL_SA_PASSWORD`
+- Password: the value of `MSSQL_SA_PASSWORD` in `devenv/.env`, which `make devenv` generates unless you export your own
