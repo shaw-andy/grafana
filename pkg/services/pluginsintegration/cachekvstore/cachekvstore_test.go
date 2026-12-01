@@ -143,6 +143,40 @@ func TestNamespacedStore(t *testing.T) {
 			store := NewCacheKvStoreWithPrefix(kvstore.NewFakeKVStore(), namespace, "my-")
 			require.Equal(t, "my-k", store.storeKey("k"))
 		})
+
+		// Listing must return the same logical id that Set, Get, and Delete accept.
+		// The plugin public-key store uses the prefix "key-". If ListKeys returns that
+		// storage name, a later Delete prefixes it again and the stored row survives.
+		t.Run("ListKeys returns logical ids so Delete removes the stored key", func(t *testing.T) {
+			store := NewCacheKvStoreWithPrefix(kvstore.NewFakeKVStore(), namespace, "key-")
+			ctx := context.Background()
+			const (
+				withdrawnID = "withdrawn-signing-key"
+				activeID    = "active-signing-key"
+			)
+			require.NoError(t, store.Set(ctx, withdrawnID, "withdrawn-public-key-placeholder"))
+			require.NoError(t, store.Set(ctx, activeID, "active-public-key-placeholder"))
+
+			keys, err := store.ListKeys(ctx)
+			require.NoError(t, err)
+			sort.Strings(keys)
+			require.Equal(t, []string{activeID, withdrawnID}, keys)
+
+			for _, id := range keys {
+				if id == withdrawnID {
+					require.NoError(t, store.Delete(ctx, id))
+				}
+			}
+
+			_, ok, err := store.Get(ctx, withdrawnID)
+			require.NoError(t, err)
+			require.False(t, ok)
+
+			active, ok, err := store.Get(ctx, activeID)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, "active-public-key-placeholder", active)
+		})
 	})
 }
 
