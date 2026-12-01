@@ -3,10 +3,12 @@ package correlations
 import (
 	"context"
 	b64 "encoding/base64"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -152,6 +154,9 @@ func (s *legacyStorage) Get(ctx context.Context, name string, options *metav1.Ge
 		OrgId: orgID,
 	})
 	if err != nil {
+		if errors.Is(err, correlations.ErrCorrelationNotFound) {
+			return nil, apierrors.NewNotFound(correlationsV0.CorrelationKind().GroupVersionResource().GroupResource(), name)
+		}
 		return nil, err
 	}
 
