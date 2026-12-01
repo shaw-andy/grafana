@@ -81,6 +81,28 @@ func validateDurations(r *model.AlertRule) error {
 	return nil
 }
 
+// validateNamedRouteLabel validates the named notification policy that the rule labels route alerts to
+// in the same way as one set in notification settings.
+func validateNamedRouteLabel(ctx context.Context, r *model.AlertRule, cfg config.RuntimeConfig) error {
+	if cfg.NotificationSettingsValidator == nil {
+		return nil
+	}
+	policy := r.Spec.Labels[model.NamedRouteLabelKey]
+	if policy == "" {
+		return nil
+	}
+	err := cfg.NotificationSettingsValidator(ctx, model.AlertRuleNotificationSettings{
+		NamedRoutingTree: &model.AlertRuleNamedRoutingTree{
+			Type:        model.AlertRuleNotificationSettingsTypeNamedRoutingTree,
+			RoutingTree: string(policy),
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("label %s validation error: %w", model.NamedRouteLabelKey, err)
+	}
+	return nil
+}
+
 func ValidateDelete(cfg config.RuntimeConfig) validation.ValidateFunc[*model.AlertRule] {
 	return func(ctx context.Context, req validation.Request[*model.AlertRule]) error {
 		oldRule := req.OldObject
@@ -119,6 +141,10 @@ func ValidateWrite(cfg config.RuntimeConfig) validation.ValidateFunc[*model.Aler
 			if err := cfg.NotificationSettingsValidator(ctx, *r.Spec.NotificationSettings); err != nil {
 				return fmt.Errorf("notification settings validation error: %w", err)
 			}
+		}
+
+		if err := validateNamedRouteLabel(ctx, r, cfg); err != nil {
+			return err
 		}
 
 		if len(r.Spec.Title) > model.AlertRuleMaxTitleLength {

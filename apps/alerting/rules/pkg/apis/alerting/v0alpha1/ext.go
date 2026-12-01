@@ -19,6 +19,9 @@ const (
 	FolderLabelKey      = FolderAnnotationKey
 	// Annotation key mirroring the legacy PrometheusStyleRule original definition.
 	PrometheusRuleDefinitionAnnotationKey = "alerting.grafana.app/prometheus-rule-definition"
+	// Rule label whose value routes alerts to the named notification policy of that name.
+	// Keep in sync with NamedRouteLabel in pkg/services/ngalert/models/notifications.go
+	NamedRouteLabelKey = "__grafana_managed_route__"
 )
 
 // NOTE: This is a copy of the constants from the alertrule package to avoid circular imports.

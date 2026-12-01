@@ -96,6 +96,22 @@ func getReceiverScopesForRules(rules models.RulesGroup) []string {
 	return result
 }
 
+func getRouteScopesForRules(rules models.RulesGroup) []string {
+	scopesMap := map[string]struct{}{}
+	var result []string
+	for _, rule := range rules {
+		for _, policy := range routedPolicies(rule) {
+			scope := models.ScopeRoutesProvider.GetResourceScopeUID(policy)
+			if _, ok := scopesMap[scope]; ok {
+				continue
+			}
+			result = append(result, scope)
+			scopesMap[scope] = struct{}{}
+		}
+	}
+	return result
+}
+
 func mapUpdates(updates []store.RuleDelta, mapFunc func(store.RuleDelta) *models.AlertRule) models.RulesGroup {
 	result := make(models.RulesGroup, 0, len(updates))
 	for _, update := range updates {
@@ -166,8 +182,9 @@ func TestAuthorizeRuleChanges(t *testing.T) {
 					folder.ActionFoldersRead: {
 						namespaceIdScope,
 					},
-					datasources.ActionQuery:                   getDatasourceScopesForRules(c.New),
-					accesscontrol.ActionAlertingReceiversRead: getReceiverScopesForRules(c.New),
+					datasources.ActionQuery:                       getDatasourceScopesForRules(c.New),
+					accesscontrol.ActionAlertingReceiversRead:     getReceiverScopesForRules(c.New),
+					accesscontrol.ActionAlertingManagedRoutesRead: getRouteScopesForRules(c.New),
 				}
 			},
 		},

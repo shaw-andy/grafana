@@ -127,26 +127,33 @@ func expandAnnotationsAndLabels(ctx context.Context, log log.Logger, alertRule *
 	var reserved []string
 	resultLabels := result.Instance
 	if len(resultLabels) > 0 {
-		for key := range ngModels.LabelsUserCannotSpecify {
-			if value, ok := resultLabels[key]; ok {
-				if reserved == nil { // make a copy of labels if we are going to modify it
-					resultLabels = result.Instance.Copy()
-				}
-				reserved = append(reserved, key)
-				delete(resultLabels, key)
-				// we cannot delete the reserved label completely because it can cause alert instances to collide (when this label is only unique across results)
-				// so we just rename it to something that does not collide with reserved labels
-				newKey := strings.TrimSuffix(strings.TrimPrefix(key, "__"), "__")
-				if _, ok = resultLabels[newKey]; newKey == "" || newKey == key || ok { // in the case if in the future the LabelsUserCannotSpecify contains labels that do not have double underscore
-					newKey = key + "_user"
-				}
-				if _, ok = resultLabels[newKey]; !ok { // if it still collides with another existing label, we just drop the label
-					resultLabels[newKey] = value
-				} else {
-					log.Warn("Result contains reserved label, and, after renaming, a new label collides with an existing one. Removing the label completely", "deletedLabel", key, "renamedLabel", newKey)
-				}
+		renameReserved := func(key string) {
+			value, ok := resultLabels[key]
+			if !ok {
+				return
+			}
+			if reserved == nil { // make a copy of labels if we are going to modify it
+				resultLabels = result.Instance.Copy()
+			}
+			reserved = append(reserved, key)
+			delete(resultLabels, key)
+			// we cannot delete the reserved label completely because it can cause alert instances to collide (when this label is only unique across results)
+			// so we just rename it to something that does not collide with reserved labels
+			newKey := strings.TrimSuffix(strings.TrimPrefix(key, "__"), "__")
+			if _, ok = resultLabels[newKey]; newKey == "" || newKey == key || ok { // in the case if in the future the LabelsUserCannotSpecify contains labels that do not have double underscore
+				newKey = key + "_user"
+			}
+			if _, ok = resultLabels[newKey]; !ok { // if it still collides with another existing label, we just drop the label
+				resultLabels[newKey] = value
+			} else {
+				log.Warn("Result contains reserved label, and, after renaming, a new label collides with an existing one. Removing the label completely", "deletedLabel", key, "renamedLabel", newKey)
 			}
 		}
+		for key := range ngModels.LabelsUserCannotSpecify {
+			renameReserved(key)
+		}
+		// A named notification policy is authorized when the rule is saved, so query results must not select one.
+		renameReserved(ngModels.NamedRouteLabel)
 		if len(reserved) > 0 {
 			log.Debug("Found collision of result labels and system reserved. Renamed labels with suffix '_user'", "renamedLabels", strings.Join(reserved, ","))
 		}
