@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/grafana/grafana/pkg/api/dtos"
@@ -11,6 +12,8 @@ import (
 	"github.com/grafana/grafana/pkg/events"
 	"github.com/grafana/grafana/pkg/infra/metrics"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
+	"github.com/grafana/grafana/pkg/services/org"
+	"github.com/grafana/grafana/pkg/services/quota"
 	tempuser "github.com/grafana/grafana/pkg/services/temp_user"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/util"
@@ -111,13 +114,9 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 		createUserCmd.EmailVerified = true
 	}
 
-	usr, err := hs.userService.Create(c.Req.Context(), &createUserCmd)
-	if err != nil {
-		if errors.Is(err, user.ErrUserAlreadyExists) {
-			return response.Error(http.StatusUnauthorized, "User with same email address already exists", nil)
-		}
-
-		return response.Error(http.StatusInternalServerError, "Failed to create user", err)
+	usr, invites, rsp := hs.createSignUpUser(c.Req.Context(), &createUserCmd)
+	if rsp != nil {
+		return rsp
 	}
 
 	// publish signup event
@@ -133,29 +132,91 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 		return rsp
 	}
 
-	// check for pending invites
-	invitesQuery := tempuser.GetTempUsersQuery{Email: form.Email, Status: tempuser.TmpUserInvitePending}
-	invitesQueryResult, err := hs.tempUserService.GetTempUsersQuery(c.Req.Context(), &invitesQuery)
-	if err != nil {
-		return response.Error(http.StatusInternalServerError, "Failed to query database for invites", err)
-	}
-
 	apiResponse := util.DynMap{"message": "User sign up completed successfully", "code": "redirect-to-landing-page"}
-	for _, invite := range invitesQueryResult {
-		if ok, rsp := hs.applyUserInvite(c.Req.Context(), usr, invite, false); !ok {
-			return rsp
-		}
+	if len(invites) > 0 {
 		apiResponse["code"] = "redirect-to-select-org"
 	}
 
-	err = hs.loginUserWithUser(usr, c)
-	if err != nil {
+	if err := hs.loginUserWithUser(usr, c); err != nil {
 		return response.Error(http.StatusInternalServerError, "failed to login user", err)
 	}
 
 	metrics.MApiUserSignUpCompleted.Inc()
 
 	return response.JSON(http.StatusOK, apiResponse)
+}
+
+// createSignUpUser creates the user and adds it to the orgs of its pending invites, provided
+// that neither the global user quota nor the quota of any org it joins is reached.
+func (hs *HTTPServer) createSignUpUser(ctx context.Context, cmd *user.CreateUserCommand) (*user.User, []*tempuser.TempUserDTO, response.Response) {
+	hs.newUserQuotaMu.Lock()
+	defer hs.newUserQuotaMu.Unlock()
+
+	invitesQuery := tempuser.GetTempUsersQuery{Email: cmd.Email, Status: tempuser.TmpUserInvitePending}
+	invites, err := hs.tempUserService.GetTempUsersQuery(ctx, &invitesQuery)
+	if err != nil {
+		return nil, nil, response.Error(http.StatusInternalServerError, "Failed to query database for invites", err)
+	}
+
+	// Pin the org id so user creation joins the org the quota was checked against.
+	var joinOrgIDs []int64
+	if hs.Cfg.AutoAssignOrg {
+		cmd.OrgID = int64(hs.Cfg.AutoAssignOrgId)
+		joinOrgIDs = append(joinOrgIDs, cmd.OrgID)
+	}
+	for _, invite := range invites {
+		joinOrgIDs = append(joinOrgIDs, invite.OrgID)
+	}
+	if rsp := hs.checkNewUserQuota(ctx, joinOrgIDs...); rsp != nil {
+		return nil, nil, rsp
+	}
+
+	usr, err := hs.userService.Create(ctx, cmd)
+	if err != nil {
+		if errors.Is(err, user.ErrUserAlreadyExists) {
+			return nil, nil, response.Error(http.StatusUnauthorized, "User with same email address already exists", nil)
+		}
+		return nil, nil, response.Error(http.StatusInternalServerError, "Failed to create user", err)
+	}
+
+	for _, invite := range invites {
+		if ok, rsp := hs.applyUserInvite(ctx, usr, invite, false); !ok {
+			return nil, nil, rsp
+		}
+	}
+	return usr, invites, nil
+}
+
+// checkNewUserQuota returns a 403 response when creating one more user and adding it to
+// orgIDs would exceed the global user quota or the quotas of those orgs. With no orgIDs the
+// user gets a new org, so only global limits apply. Sign-up and invite completion are
+// anonymous, so the quota middleware cannot scope its check to the orgs being joined.
+// Callers hold newUserQuotaMu until the user and its org memberships are written, so
+// concurrent completions are counted against each other.
+func (hs *HTTPServer) checkNewUserQuota(ctx context.Context, orgIDs ...int64) response.Response {
+	check := func(srv string, params *quota.ScopeParameters) response.Response {
+		reached, err := hs.QuotaService.CheckQuotaReached(ctx, quota.TargetSrv(srv), params)
+		if err != nil {
+			return response.Error(http.StatusInternalServerError, "Failed to get quota", err)
+		}
+		if reached {
+			return response.Error(http.StatusForbidden, fmt.Sprintf("%s Quota reached", srv), nil)
+		}
+		return nil
+	}
+
+	if rsp := check(user.QuotaTargetSrv, nil); rsp != nil {
+		return rsp
+	}
+	if len(orgIDs) == 0 {
+		return check(org.QuotaTargetSrv, nil)
+	}
+	for _, orgID := range orgIDs {
+		if rsp := check(org.QuotaTargetSrv, &quota.ScopeParameters{OrgID: orgID}); rsp != nil {
+			return rsp
+		}
+	}
+	return nil
 }
 
 func (hs *HTTPServer) verifyUserSignUpEmail(ctx context.Context, email string, code string) (bool, response.Response) {

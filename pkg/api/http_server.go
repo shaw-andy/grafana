@@ -143,6 +143,7 @@ type HTTPServer struct {
 	DataSourceCache              datasources.CacheService
 	AuthTokenService             auth.UserTokenService
 	QuotaService                 quota.Service
+	newUserQuotaMu               sync.Mutex
 	RemoteCacheService           *remotecache.RemoteCache
 	ProvisioningService          provisioning.ProvisioningService
 	License                      licensing.Licensing
