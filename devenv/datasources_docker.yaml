@@ -121,7 +121,7 @@ datasources:
     database: grafana
     user: grafana
     secureJsonData:
-      password: Password!
+      password: ${MSSQL_PASSWORD}
 
   - name: gdev-mssql-tls
     type: mssql
@@ -132,7 +132,7 @@ datasources:
       encrypt: "true"
       tlsSkipVerify: true
     secureJsonData:
-      password: Password!
+      password: ${MSSQL_PASSWORD}
 
   - name: gdev-mssql-ds-tests
     type: mssql
@@ -140,7 +140,7 @@ datasources:
     database: grafanatest
     user: grafana
     secureJsonData:
-      password: Password!
+      password: ${MSSQL_PASSWORD}
 
   - name: gdev-postgres
     type: postgres

@@ -1,6 +1,9 @@
 #/bin/bash
 set -eo pipefail
 
+: "${MSSQL_SA_PASSWORD:?MSSQL_SA_PASSWORD must be set}"
+: "${MSSQL_PASSWORD:?MSSQL_PASSWORD must be set}"
+
 #wait for the SQL Server to come up
 sleep 15s
 
@@ -10,4 +13,4 @@ cat /usr/setup/setup.sql.template | awk '{
   gsub(/%%PWD%%/,"'$MSSQL_PASSWORD'")
 }1' > /usr/setup/setup.sql
 
-/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P $MSSQL_SA_PASSWORD -d master -i /usr/setup/setup.sql
+/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -d master -i /usr/setup/setup.sql

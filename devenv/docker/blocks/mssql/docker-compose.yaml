@@ -3,16 +3,24 @@
       context: docker/blocks/mssql/build
     environment:
       ACCEPT_EULA: Y
-      MSSQL_SA_PASSWORD: Password!
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
       MSSQL_PID: Developer
       MSSQL_DATABASE: grafana
       MSSQL_USER: grafana
-      MSSQL_PASSWORD: Password!
+      MSSQL_PASSWORD: ${MSSQL_PASSWORD}
     ports:
-      - "1433:1433"
+      - "127.0.0.1:1433:1433"
 
   fake-mssql-data:
     image: grafana/fake-data-gen
+    # The image has no setting for the SQL Server password, so app.js is pointed at FD_PASSWORD.
+    command:
+      - sh
+      - -c
+      - >-
+        sed -i "/dialect: 'mssql'/,/}/ s/pwd: .*/pwd: process.env.FD_PASSWORD/" app.js && exec ./start.sh
     environment:
       FD_DATASOURCE: mssql
+      FD_SERVER: mssql
       FD_PORT: 1433
+      FD_PASSWORD: ${MSSQL_PASSWORD}

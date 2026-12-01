@@ -3,6 +3,6 @@
       context: docker/blocks/mssql_arm64/build
     environment:
       ACCEPT_EULA: Y
-      MSSQL_SA_PASSWORD: Password!
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
     ports:
-      - "1433:1433"
+      - "127.0.0.1:1433:1433"

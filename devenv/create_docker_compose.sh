@@ -19,6 +19,16 @@ compose_file="${SCRIPT_DIR}/docker-compose.yaml"
 compose_file_name="docker-compose.yaml"
 env_file="${SCRIPT_DIR}/.env"
 env_file_name=".env"
+generated_env_file_name="generated_env"
+
+# SQL Server rejects passwords that do not mix at least three character classes.
+generate_password() {
+    local password=""
+    until [[ $password =~ [[:upper:]] && $password =~ [[:lower:]] && $password =~ [[:digit:]] ]]; do
+        password="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)"
+    done
+    printf '%s' "$password"
+}
 
 if [ "$#" == 0 ]; then
     blocks=`ls $blocks_dir`
@@ -39,6 +49,8 @@ for file in $grafana_config_file $compose_file $env_file; do
         rm $file
     fi
 done
+
+(umask 077 && : > "$env_file")
 
 echo "Adding Compose header to $compose_file"
 cat $compose_header_file >> $compose_file
@@ -66,6 +78,22 @@ for dir in $@; do
         echo "Adding $current_dir/$env_file_name to $env_file"
         cat $current_dir/$env_file_name >> $env_file
         echo "" >> $env_file
+    fi
+
+    if [ -e $current_dir/$generated_env_file_name ]; then
+        while read -r name; do
+            if [ -z "$name" ] || grep -q "^${name}=" "$env_file"; then
+                continue
+            fi
+            value="${!name}"
+            if [ -z "$value" ]; then
+                echo "Generating $name in $env_file"
+                value="$(generate_password)"
+            else
+                echo "Adding $name from the environment to $env_file"
+            fi
+            echo "${name}=${value}" >> "$env_file"
+        done < "$current_dir/$generated_env_file_name"
     fi
 done
 

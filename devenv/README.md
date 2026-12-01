@@ -66,6 +66,16 @@ Jaeger block runs both Jaeger and Loki container. Loki container sends traces to
 | 1.0     | graphite1   | 8280              | 2203           | 2203        |
 | 0.9     | graphite09  | 8380              | 2303           | 2303        |
 
+#### Microsoft SQL Server
+
+The `mssql`, `mssql_tests`, `mssql_tls`, and `mssql_arm64` blocks have no committed passwords. Each `make devenv` run writes a random `MSSQL_SA_PASSWORD` (the `sa` login) and `MSSQL_PASSWORD` (the `grafana` login) to `devenv/.env`, unless you export your own values first. SQL Server is published on `127.0.0.1` only.
+
+The `gdev-mssql*` data sources read `MSSQL_PASSWORD` from Grafana's environment. Load it before starting the server:
+
+```bash
+set -a; . devenv/.env; set +a; make run
+```
+
 #### MailDev
 
 MailDev block runs an SMTP server and a web UI to test and view emails. This is useful for testing your email notifications locally.
