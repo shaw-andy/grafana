@@ -185,6 +185,7 @@ func (s *ServiceImpl) executeConcurrentQueries(ctx context.Context, user identit
 				}
 				rchan <- splitResponse{subResp.Responses, header}
 			} else {
+				s.log.Warn("Datasource query failed", "error", err)
 				// If there was an error, return an error response for each query for this datasource
 				rchan <- buildErrorResponses(err, subDTO.Queries)
 			}
@@ -218,11 +219,20 @@ func (s *ServiceImpl) executeConcurrentQueries(ctx context.Context, user identit
 
 // buildErrorResponses applies the provided error to each query response in the list. These queries should all belong to the same datasource.
 func buildErrorResponses(err error, queries []*simplejson.Json) splitResponse {
+	rsp := backend.DataResponse{Error: err}
+	// An errutil.Error serializes with its log message, which is meant for
+	// server logs only, so return its public message instead.
+	var gfErr errutil.Error
+	if errors.As(err, &gfErr) {
+		rsp.Error = errors.New(gfErr.Public().Message)
+		if gfErr.Source == errutil.SourceDownstream {
+			rsp.ErrorSource = backend.ErrorSourceDownstream
+		}
+	}
+
 	er := backend.Responses{}
 	for _, query := range queries {
-		er[query.Get("refId").MustString("A")] = backend.DataResponse{
-			Error: err,
-		}
+		er[query.Get("refId").MustString("A")] = rsp
 	}
 	return splitResponse{er, http.Header{}}
 }
