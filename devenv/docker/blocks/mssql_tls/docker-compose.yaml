@@ -3,13 +3,13 @@
       context: docker/blocks/mssql_tls/build
     environment:
       ACCEPT_EULA: Y
-      MSSQL_SA_PASSWORD: Password!
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
       MSSQL_PID: Developer
       MSSQL_DATABASE: grafana
       MSSQL_USER: grafana
-      MSSQL_PASSWORD: Password!
+      MSSQL_PASSWORD: ${MSSQL_PASSWORD}
     ports:
-      - "1434:1433"
+      - "127.0.0.1:1434:1433"
 
   fake-mssql-tls-data:
     image: grafana/fake-data-gen
