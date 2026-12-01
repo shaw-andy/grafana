@@ -98,27 +98,30 @@ func ProvideService(cfg *setting.Cfg, features featuremgmt.FeatureToggles, remot
 
 	var renderKeyProvider renderKeyProvider
 	if cfg.RendererServerUrl != "" {
-		//nolint:staticcheck // not yet migrated to OpenFeature
-		if features.IsEnabledGlobally(featuremgmt.FlagRenderAuthJWT) {
-			// only check if the renderer is configured otherwise we dont need to force changing the default.
-			if strings.TrimSpace(cfg.RendererAuthToken) == "" {
-				err := "Using an empty [rendering]renderer_token is not allowed, set it to another value. " +
+		// only check if the renderer is configured otherwise we dont need to force changing the default.
+		// The token is sent on every renderer request regardless of renderAuthJWT, and header values
+		// lose surrounding whitespace on the wire, so check the trimmed value in every mode.
+		authToken := strings.TrimSpace(cfg.RendererAuthToken)
+		if authToken == "" {
+			err := "Using an empty [rendering]renderer_token is not allowed, set it to another value. " +
+				"Read more at https://grafana.com/docs/grafana/latest/setup-grafana/image-rendering/#security"
+			logger.Error(err)
+			return nil, fmt.Errorf("failed to start rendering service: %v", err)
+		}
+
+		if authToken == setting.DefaultRendererAuthToken {
+			if cfg.Env == setting.Dev {
+				logger.Warn("Using the default [rendering]renderer_token is not allowed for production settings, and Grafana will refuse to start.")
+			} else {
+				err := "Using the default [rendering]renderer_token is not allowed for production settings, set it to another value. " +
 					"Read more at https://grafana.com/docs/grafana/latest/setup-grafana/image-rendering/#security"
 				logger.Error(err)
 				return nil, fmt.Errorf("failed to start rendering service: %v", err)
 			}
+		}
 
-			if cfg.RendererAuthToken == setting.DefaultRendererAuthToken {
-				if cfg.Env == setting.Dev {
-					logger.Warn("Using the default [rendering]renderer_token is not allowed for production settings, and Grafana will refuse to start.")
-				} else {
-					err := "Using the default [rendering]renderer_token is not allowed for production settings, set it to another value. " +
-						"Read more at https://grafana.com/docs/grafana/latest/setup-grafana/image-rendering/#security"
-					logger.Error(err)
-					return nil, fmt.Errorf("failed to start rendering service: %v", err)
-				}
-			}
-
+		//nolint:staticcheck // not yet migrated to OpenFeature
+		if features.IsEnabledGlobally(featuremgmt.FlagRenderAuthJWT) {
 			// overwrite the default key provider when we know we have a better way.
 			renderKeyProvider = &jwtRenderKeyProvider{
 				log:       logger,
