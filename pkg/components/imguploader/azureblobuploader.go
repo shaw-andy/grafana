@@ -66,6 +66,22 @@ func (az *AzureBlobUploader) Upload(ctx context.Context, imageDiskPath string) (
 
 	randomFileName += pngExt
 
+	expirationDays := az.sasTokenExpirationDays
+	if expirationDays <= 0 {
+		expirationDays = defaultAzureSASTokenExpirationDays
+	}
+
+	sasQueryParams, err := sas.BlobSignatureValues{
+		Protocol:      sas.ProtocolHTTPS,
+		ExpiryTime:    time.Now().UTC().AddDate(0, 0, expirationDays),
+		ContainerName: az.containerName,
+		BlobName:      randomFileName,
+		Permissions:   (&sas.BlobPermissions{Read: true}).String(),
+	}.SignWithSharedKey(cred)
+	if err != nil {
+		return "", fmt.Errorf("signing SAS token: %w", err)
+	}
+
 	az.log.Debug("Uploading image to azure_blob", "container_name", az.containerName, "blob_name", randomFileName)
 
 	contentType := "image/png"
@@ -79,20 +95,5 @@ func (az *AzureBlobUploader) Upload(ctx context.Context, imageDiskPath string) (
 
 	blobURL := fmt.Sprintf("https://%s.blob.core.windows.net/%s/%s", az.accountName, az.containerName, randomFileName)
 
-	if az.sasTokenExpirationDays > 0 {
-		sasQueryParams, err := sas.BlobSignatureValues{
-			Protocol:      sas.ProtocolHTTPS,
-			ExpiryTime:    time.Now().UTC().AddDate(0, 0, az.sasTokenExpirationDays),
-			ContainerName: az.containerName,
-			BlobName:      randomFileName,
-			Permissions:   (&sas.BlobPermissions{Read: true}).String(),
-		}.SignWithSharedKey(cred)
-		if err != nil {
-			return "", fmt.Errorf("signing SAS token: %w", err)
-		}
-
-		return fmt.Sprintf("%s?%s", blobURL, sasQueryParams.Encode()), nil
-	}
-
-	return blobURL, nil
+	return fmt.Sprintf("%s?%s", blobURL, sasQueryParams.Encode()), nil
 }

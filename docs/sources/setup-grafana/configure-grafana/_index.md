@@ -2682,12 +2682,12 @@ Storage account key
 
 #### `container_name`
 
-Container name where to store "Blob" images with random names. Creating the blob container beforehand is required. Only public containers are supported.
+Container name where to store "Blob" images with random names. Creating the blob container beforehand is required. Use a private container: Grafana always attaches a read-only SAS token to image URLs.
 
 #### `sas_token_expiration_days`
 
-Number of days for SAS token validity. If specified, a SAS token is attached to image URL.
-Allow storing images in private containers.
+Number of days for SAS token validity. Grafana always attaches a read-only SAS token to the image URL.
+If unset, or set to zero or a negative value, the SAS token expires after seven days.
 
 <hr>
 
