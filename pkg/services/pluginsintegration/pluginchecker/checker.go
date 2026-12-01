@@ -11,8 +11,14 @@ func ProvidePreinstall(
 	cfg *setting.Cfg,
 ) *PreinstallImpl {
 	plugins := make(map[string]*setting.InstallPlugin)
-	for _, p := range cfg.PreinstallPluginsAsync {
-		plugins[p.ID] = &p
+	for _, list := range [][]setting.InstallPlugin{cfg.PreinstallPluginsAsync, cfg.PreinstallPluginsSync} {
+		for _, p := range list {
+			// A version set in any list pins the plugin, so a later unversioned entry must not unpin it.
+			if existing, ok := plugins[p.ID]; ok && existing.Version != "" {
+				continue
+			}
+			plugins[p.ID] = &p
+		}
 	}
 	return &PreinstallImpl{
 		plugins: plugins,
