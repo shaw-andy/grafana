@@ -42,6 +42,7 @@ type store interface {
 	Search(context.Context, *org.SearchOrgsQuery) ([]*org.OrgDTO, error)
 	CreateWithMember(context.Context, *org.CreateOrgCommand) (*org.Org, error)
 	AddOrgUser(context.Context, *org.AddOrgUserCommand) error
+	InTransactionWithOrgLock(ctx context.Context, orgID int64, fn func(ctx context.Context) error) error
 	UpdateOrgUser(context.Context, *org.UpdateOrgUserCommand) error
 	GetByID(context.Context, *org.GetOrgByIDQuery) (*org.Org, error)
 	GetByName(context.Context, *org.GetOrgByNameQuery) (*org.Org, error)
@@ -291,6 +292,54 @@ func orgExists(dbHelper *legacysql.LegacyDatabaseHelper, sess *db.Session, orgID
 		return false, err
 	}
 	return len(res) == 1, nil
+}
+
+type lockOrgQuery struct {
+	sqltemplate.SQLTemplate
+	OrgTable string
+	OrgID    int64
+}
+
+func (q lockOrgQuery) Validate() error { return nil }
+
+// InTransactionWithOrgLock runs fn in a transaction whose first statement
+// write-locks the organization row. The lock is held until the transaction
+// ends, so callers locking the same organization run one at a time and every
+// read fn makes sees what earlier holders committed.
+func (ss *sqlStore) InTransactionWithOrgLock(ctx context.Context, orgID int64, fn func(ctx context.Context) error) error {
+	dbHelper, err := ss.sql(ctx)
+	if err != nil {
+		return fmt.Errorf("get legacy DB: %w", err)
+	}
+
+	return dbHelper.DB.InTransaction(ctx, func(ctx context.Context) error {
+		if err := dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
+			query := lockOrgQuery{
+				SQLTemplate: sqltemplate.New(dbHelper.DialectForDriver()),
+				OrgTable:    dbHelper.Table("org"),
+				OrgID:       orgID,
+			}
+			querySQL, err := sqltemplate.Execute(lockOrgTemplate, query)
+			if err != nil {
+				return err
+			}
+			res, err := sess.Exec(append([]any{querySQL}, query.GetArgs()...)...)
+			if err != nil {
+				return err
+			}
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if affected == 0 {
+				return org.ErrOrgNotFound.Errorf("failed to lock organization with ID: %d", orgID)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		return fn(ctx)
+	})
 }
 
 type deleteAlertRuleTagsByOrgQuery struct {

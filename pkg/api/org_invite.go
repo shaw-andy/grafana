@@ -155,7 +155,12 @@ func (hs *HTTPServer) AddOrgInvite(c *contextmodel.ReqContext) response.Response
 func (hs *HTTPServer) inviteExistingUserToOrg(c *contextmodel.ReqContext, user *user.User, inviteDto *dtos.AddInviteForm) response.Response {
 	// user exists, add org role
 	createOrgUserCmd := org.AddOrgUserCommand{OrgID: c.GetOrgID(), UserID: user.ID, Role: inviteDto.Role}
-	if err := hs.orgService.AddOrgUser(c.Req.Context(), &createOrgUserCmd); err != nil {
+	if err := hs.orgService.WithinOrgUserQuota(c.Req.Context(), createOrgUserCmd.OrgID, func(ctx context.Context) error {
+		return hs.orgService.AddOrgUser(ctx, &createOrgUserCmd)
+	}); err != nil {
+		if errors.Is(err, org.ErrOrgUserQuotaReached) {
+			return response.Error(http.StatusForbidden, "Organization user quota reached", err)
+		}
 		if errors.Is(err, org.ErrOrgUserAlreadyAdded) {
 			return response.Error(http.StatusPreconditionFailed, fmt.Sprintf("User %s is already added to organization", inviteDto.LoginOrEmail), err)
 		}
@@ -299,13 +304,32 @@ func (hs *HTTPServer) CompleteInvite(c *contextmodel.ReqContext) response.Respon
 		SkipOrgSetup: true,
 	}
 
-	usr, err := hs.userService.Create(c.Req.Context(), &cmd)
-	if err != nil {
-		if errors.Is(err, user.ErrUserAlreadyExists) {
-			return response.Error(http.StatusPreconditionFailed, fmt.Sprintf("User with email '%s' or username '%s' already exists", completeInvite.Email, completeInvite.Username), err)
+	// The account is created inside the organization's quota transaction so a
+	// refused completion leaves neither a membership nor an account behind.
+	var usr *user.User
+	var createErr error
+	err = hs.orgService.WithinOrgUserQuota(c.Req.Context(), invite.OrgID, func(ctx context.Context) error {
+		if err := hs.requirePendingInvite(ctx, invite); err != nil {
+			return err
 		}
-
-		return response.Error(http.StatusInternalServerError, "failed to create user", err)
+		usr, createErr = hs.userService.Create(ctx, &cmd)
+		if createErr != nil {
+			return createErr
+		}
+		return hs.addInvitedUser(ctx, usr, invite)
+	})
+	if err != nil {
+		switch {
+		case createErr != nil && errors.Is(createErr, user.ErrUserAlreadyExists):
+			return response.Error(http.StatusPreconditionFailed, fmt.Sprintf("User with email '%s' or username '%s' already exists", completeInvite.Email, completeInvite.Username), err)
+		case createErr != nil:
+			return response.Error(http.StatusInternalServerError, "failed to create user", err)
+		case errors.Is(err, org.ErrOrgUserQuotaReached):
+			return response.Error(http.StatusForbidden, "Organization user quota reached", err)
+		case errors.Is(err, errInviteNotPending):
+			return response.Error(http.StatusPreconditionFailed, "Invite is no longer pending", err)
+		}
+		return response.Error(http.StatusInternalServerError, "Failed to accept invite", err)
 	}
 
 	if err := hs.bus.Publish(c.Req.Context(), &events.SignUpCompleted{
@@ -315,8 +339,8 @@ func (hs *HTTPServer) CompleteInvite(c *contextmodel.ReqContext) response.Respon
 		return response.Error(http.StatusInternalServerError, "failed to publish event", err)
 	}
 
-	if ok, rsp := hs.applyUserInvite(c.Req.Context(), usr, invite, true); !ok {
-		return rsp
+	if err := hs.userService.Update(c.Req.Context(), &user.UpdateUserCommand{OrgID: &invite.OrgID, UserID: usr.ID}); err != nil {
+		return response.Error(http.StatusInternalServerError, "Failed to set org as active", err)
 	}
 
 	err = hs.loginUserWithUser(usr, c)
@@ -343,28 +367,43 @@ func (hs *HTTPServer) updateTempUserStatus(ctx context.Context, code string, sta
 	return true, nil
 }
 
-func (hs *HTTPServer) applyUserInvite(ctx context.Context, usr *user.User, invite *tempuser.TempUserDTO, setActive bool) (bool, response.Response) {
-	// add to org
+var errInviteNotPending = errors.New("invite is no longer pending")
+
+// applyUserInvite adds an existing user to the invite's organization and marks
+// the invite completed, provided the organization is below its user quota.
+func (hs *HTTPServer) applyUserInvite(ctx context.Context, usr *user.User, invite *tempuser.TempUserDTO) error {
+	return hs.orgService.WithinOrgUserQuota(ctx, invite.OrgID, func(ctx context.Context) error {
+		if err := hs.requirePendingInvite(ctx, invite); err != nil {
+			return err
+		}
+		return hs.addInvitedUser(ctx, usr, invite)
+	})
+}
+
+// requirePendingInvite re-reads the invite inside the organization's quota
+// transaction and refuses it unless it is still the same pending invite, so it
+// cannot be consumed twice or moved after it was validated.
+func (hs *HTTPServer) requirePendingInvite(ctx context.Context, invite *tempuser.TempUserDTO) error {
+	current, err := hs.tempUserService.GetTempUserByCode(ctx, &tempuser.GetTempUserByCodeQuery{Code: invite.Code})
+	if err != nil {
+		if errors.Is(err, tempuser.ErrTempUserNotFound) {
+			return errInviteNotPending
+		}
+		return err
+	}
+	if current.ID != invite.ID || current.OrgID != invite.OrgID || current.Role != invite.Role || current.Status != tempuser.TmpUserInvitePending {
+		return errInviteNotPending
+	}
+	return nil
+}
+
+// addInvitedUser must run inside WithinOrgUserQuota for invite.OrgID.
+func (hs *HTTPServer) addInvitedUser(ctx context.Context, usr *user.User, invite *tempuser.TempUserDTO) error {
 	addOrgUserCmd := org.AddOrgUserCommand{OrgID: invite.OrgID, UserID: usr.ID, Role: invite.Role}
-	if err := hs.orgService.AddOrgUser(ctx, &addOrgUserCmd); err != nil {
-		if !errors.Is(err, org.ErrOrgUserAlreadyAdded) {
-			return false, response.Error(http.StatusInternalServerError, "Error while trying to create org user", err)
-		}
+	if err := hs.orgService.AddOrgUser(ctx, &addOrgUserCmd); err != nil && !errors.Is(err, org.ErrOrgUserAlreadyAdded) {
+		return err
 	}
-
-	// update temp user status
-	if ok, rsp := hs.updateTempUserStatus(ctx, invite.Code, tempuser.TmpUserCompleted); !ok {
-		return false, rsp
-	}
-
-	if setActive {
-		// set org to active
-		if err := hs.userService.Update(ctx, &user.UpdateUserCommand{OrgID: &invite.OrgID, UserID: usr.ID}); err != nil {
-			return false, response.Error(http.StatusInternalServerError, "Failed to set org as active", err)
-		}
-	}
-
-	return true, nil
+	return hs.tempUserService.UpdateTempUserStatus(ctx, &tempuser.UpdateTempUserStatusCommand{Code: invite.Code, Status: tempuser.TmpUserCompleted})
 }
 
 // swagger:response SMTPNotEnabledError

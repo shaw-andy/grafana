@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -88,7 +89,12 @@ func (hs *HTTPServer) addOrgUserHelper(c *contextmodel.ReqContext, cmd org.AddOr
 
 	cmd.UserID = userToAdd.ID
 
-	if err := hs.orgService.AddOrgUser(c.Req.Context(), &cmd); err != nil {
+	if err := hs.orgService.WithinOrgUserQuota(c.Req.Context(), cmd.OrgID, func(ctx context.Context) error {
+		return hs.orgService.AddOrgUser(ctx, &cmd)
+	}); err != nil {
+		if errors.Is(err, org.ErrOrgUserQuotaReached) {
+			return response.Error(http.StatusForbidden, "Organization user quota reached", err)
+		}
 		if errors.Is(err, org.ErrOrgUserAlreadyAdded) {
 			return response.JSON(http.StatusConflict, util.DynMap{
 				"message": "User is already member of this organization",

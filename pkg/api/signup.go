@@ -11,6 +11,7 @@ import (
 	"github.com/grafana/grafana/pkg/events"
 	"github.com/grafana/grafana/pkg/infra/metrics"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
+	"github.com/grafana/grafana/pkg/services/org"
 	tempuser "github.com/grafana/grafana/pkg/services/temp_user"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/util"
@@ -142,8 +143,12 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 
 	apiResponse := util.DynMap{"message": "User sign up completed successfully", "code": "redirect-to-landing-page"}
 	for _, invite := range invitesQueryResult {
-		if ok, rsp := hs.applyUserInvite(c.Req.Context(), usr, invite, false); !ok {
-			return rsp
+		if err := hs.applyUserInvite(c.Req.Context(), usr, invite); err != nil {
+			if errors.Is(err, org.ErrOrgUserQuotaReached) || errors.Is(err, errInviteNotPending) {
+				hs.log.Warn("Pending invite was not applied during sign up", "orgID", invite.OrgID, "error", err)
+				continue
+			}
+			return response.Error(http.StatusInternalServerError, "Error while trying to create org user", err)
 		}
 		apiResponse["code"] = "redirect-to-select-org"
 	}
