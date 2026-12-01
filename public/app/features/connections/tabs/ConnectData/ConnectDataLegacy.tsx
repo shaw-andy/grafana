@@ -127,7 +127,7 @@ export function AddNewConnectionLegacy() {
       dataSourcesPlugins.map((plugin) => ({
         ...plugin,
         logo: plugin.info.logos.small,
-        url: ROUTES.DataSourcesDetails.replace(':id', plugin.id),
+        url: ROUTES.DataSourcesDetails.replace(':id', encodeURIComponent(plugin.id)),
       })),
     [dataSourcesPlugins]
   );
@@ -137,7 +137,7 @@ export function AddNewConnectionLegacy() {
       appsPlugins.map((plugin) => ({
         ...plugin,
         logo: plugin.info.logos.small,
-        url: `/plugins/${plugin.id}`,
+        url: `/plugins/${encodeURIComponent(plugin.id)}`,
       })),
     [appsPlugins]
   );

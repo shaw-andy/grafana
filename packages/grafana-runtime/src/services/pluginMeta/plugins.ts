@@ -77,7 +77,7 @@ export async function uninstallPluginMeta(pluginId: string): Promise<void> {
   }
 
   const result = await fetch(
-    `apis/plugins.grafana.app/${getApiVersion()}/namespaces/${config.namespace}/plugins/${pluginId}`,
+    `apis/plugins.grafana.app/${getApiVersion()}/namespaces/${config.namespace}/plugins/${encodeURIComponent(pluginId)}`,
     {
       method: 'DELETE',
     }

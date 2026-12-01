@@ -81,7 +81,7 @@ export function PluginUsage({ plugin }: Props) {
       })}
       buttonIcon="plus"
       buttonTitle="Create Dashboard"
-      buttonLink={`dashboard/new?panelType=${plugin.id}&editPanel=1`}
+      buttonLink={`dashboard/new?panelType=${encodeURIComponent(plugin.id)}&editPanel=1`}
     />
   );
 }

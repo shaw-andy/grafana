@@ -61,8 +61,8 @@ function pluginToCardGridItem(plugin: CatalogPlugin): CardGridItem {
     logo: plugin.info.logos.small,
     url:
       plugin.type === PluginType.datasource
-        ? ROUTES.DataSourcesDetails.replace(':id', plugin.id)
-        : `/plugins/${plugin.id}`,
+        ? ROUTES.DataSourcesDetails.replace(':id', encodeURIComponent(plugin.id))
+        : `/plugins/${encodeURIComponent(plugin.id)}`,
   };
 }
 
