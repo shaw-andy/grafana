@@ -34,10 +34,9 @@ export const AlertDetails = ({ alert, alertManagerSourceName }: AmNotificationsA
       <div className={styles.actionsRow}>
         {alert.status.state === AlertState.Suppressed && (canCreateSilence || canUpdateSilence) && (
           <LinkButton
-            href={`${makeAMLink(
-              '/alerting/silences',
-              alertManagerSourceName
-            )}&silenceIds=${alert.status.silencedBy.join(',')}`}
+            href={makeAMLink('/alerting/silences', alertManagerSourceName, {
+              silenceIds: alert.status.silencedBy.join(','),
+            })}
             className={styles.button}
             icon={'bell'}
             size={'sm'}
