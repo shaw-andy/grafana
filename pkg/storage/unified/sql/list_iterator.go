@@ -17,6 +17,18 @@ type listIter struct {
 	clusterWide  bool
 	listScope    string
 
+	// sign, when set, produces the continue token. Lists that resume from a
+	// row offset need it so clients cannot choose the offset.
+	sign func(ContinueToken) string
+
+	// batchSize bounds the rows each query returns. When a batch is full, fetch
+	// reads the next one, or the iterator stops and reports Truncated when fetch
+	// is nil.
+	batchSize int64
+	batchRows int64
+	fetch     func(offset int64) (db.Rows, error)
+	truncated bool
+
 	// any error
 	err error
 
@@ -43,7 +55,15 @@ func (l *listIter) ContinueToken() string {
 		token.ClusterWide = l.clusterWide
 		token.Namespace = l.listScope
 	}
+	if l.sign != nil {
+		return l.sign(token)
+	}
 	return token.String()
+}
+
+// Truncated implements resource.TruncatedListIterator.
+func (l *listIter) Truncated() bool {
+	return l.truncated
 }
 
 func (l *listIter) Error() error {
@@ -74,13 +94,34 @@ func (l *listIter) Value() []byte {
 
 // Next implements resource.ListIterator.
 func (l *listIter) Next() bool {
-	if l.rows.Next() {
-		l.offset++
-		l.err = l.rows.Scan(&l.guid, &l.rv, &l.namespace, &l.group, &l.resource, &l.name, &l.folder, &l.value)
-		return true
+	for {
+		if l.rows.Next() {
+			l.offset++
+			l.batchRows++
+			l.err = l.rows.Scan(&l.guid, &l.rv, &l.namespace, &l.group, &l.resource, &l.name, &l.folder, &l.value)
+			return true
+		}
+		if l.err == nil {
+			l.err = l.rows.Err()
+		}
+		if l.err != nil || l.batchSize <= 0 || l.batchRows < l.batchSize {
+			return false
+		}
+		if l.fetch == nil {
+			l.truncated = true
+			return false
+		}
+		if l.err = l.rows.Close(); l.err != nil {
+			return false
+		}
+		rows, err := l.fetch(l.offset)
+		if rows != nil {
+			l.rows = rows
+			l.batchRows = 0
+		}
+		if err != nil {
+			l.err = err
+			return false
+		}
 	}
-	if l.err == nil {
-		l.err = l.rows.Err()
-	}
-	return false
 }
