@@ -1,0 +1,66 @@
+diff --git a/dist/esm/querying/SceneDataTransformer.js b/dist/esm/querying/SceneDataTransformer.js
+index 27506b088dccf1b9d373f5c47e8e428c96220d4f..73df1801a47c15804d856a0e669b911a0563663e 100644
+--- a/dist/esm/querying/SceneDataTransformer.js
++++ b/dist/esm/querying/SceneDataTransformer.js
+@@ -375,14 +375,21 @@ class SceneDataTransformer extends SceneObjectBase {
+     if (this._variableDependency.getNames().size === 0) {
+       return transformations;
+     }
++    const scopedVars = (_a = data.request) == null ? void 0 : _a.scopedVars;
+     const isInterpolatable = (t) => typeof t === "object" && !("operator" in t);
+-    if (transformations.every(isInterpolatable)) {
+-      return JSON.parse(sceneGraph.interpolate(this, JSON.stringify(transformations), (_a = data.request) == null ? void 0 : _a.scopedVars));
+-    }
+-    return transformations.map((t) => {
+-      var _a2;
+-      return isInterpolatable(t) ? JSON.parse(sceneGraph.interpolate(this, JSON.stringify(t), (_a2 = data.request) == null ? void 0 : _a2.scopedVars)) : t;
+-    });
++    const interpolateStrings = (value) => {
++      if (typeof value === "string") {
++        return sceneGraph.interpolate(this, value, scopedVars);
++      }
++      if (Array.isArray(value)) {
++        return value.map(interpolateStrings);
++      }
++      if (value !== null && typeof value === "object") {
++        return Object.fromEntries(Object.entries(value).map(([key, item]) => [interpolateStrings(key), interpolateStrings(item)]));
++      }
++      return value;
++    };
++    return transformations.map((t) => isInterpolatable(t) ? { ...interpolateStrings(t), id: t.id } : t);
+   }
+   _filterAndPrepareTransformationsByTopic(interpolatedTransformations, transformationFilter) {
+     return interpolatedTransformations.filter(transformationFilter).map((transformation) => "operator" in transformation ? transformation.operator : transformation);
+diff --git a/dist/index.js b/dist/index.js
+index 907aa6b3c775a05b8eedfa7eed3ba274cdf78f45..f0473af387e558982b2bfa952b85eee943b17510 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -5187,14 +5187,21 @@ class SceneDataTransformer extends SceneObjectBase {
+     if (this._variableDependency.getNames().size === 0) {
+       return transformations;
+     }
++    const scopedVars = (_a = data.request) == null ? void 0 : _a.scopedVars;
+     const isInterpolatable = (t) => typeof t === "object" && !("operator" in t);
+-    if (transformations.every(isInterpolatable)) {
+-      return JSON.parse(sceneGraph.interpolate(this, JSON.stringify(transformations), (_a = data.request) == null ? void 0 : _a.scopedVars));
+-    }
+-    return transformations.map((t) => {
+-      var _a2;
+-      return isInterpolatable(t) ? JSON.parse(sceneGraph.interpolate(this, JSON.stringify(t), (_a2 = data.request) == null ? void 0 : _a2.scopedVars)) : t;
+-    });
++    const interpolateStrings = (value) => {
++      if (typeof value === "string") {
++        return sceneGraph.interpolate(this, value, scopedVars);
++      }
++      if (Array.isArray(value)) {
++        return value.map(interpolateStrings);
++      }
++      if (value !== null && typeof value === "object") {
++        return Object.fromEntries(Object.entries(value).map(([key, item]) => [interpolateStrings(key), interpolateStrings(item)]));
++      }
++      return value;
++    };
++    return transformations.map((t) => isInterpolatable(t) ? { ...interpolateStrings(t), id: t.id } : t);
+   }
+   _filterAndPrepareTransformationsByTopic(interpolatedTransformations, transformationFilter) {
+     return interpolatedTransformations.filter(transformationFilter).map((transformation) => "operator" in transformation ? transformation.operator : transformation);
