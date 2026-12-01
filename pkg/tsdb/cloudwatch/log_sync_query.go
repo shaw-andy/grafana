@@ -15,7 +15,10 @@ import (
 	"github.com/grafana/grafana/pkg/tsdb/cloudwatch/models"
 )
 
-const initialAlertPollPeriod = time.Second
+const (
+	initialAlertPollPeriod = time.Second
+	stopQueryTimeout       = 10 * time.Second
+)
 
 var executeSyncLogQuery = func(ctx context.Context, ds *DataSource, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	resp := backend.NewQueryDataResponse()
@@ -102,6 +105,13 @@ func (ds *DataSource) syncQuery(ctx context.Context, logsClient models.CWLogsCli
 		frontend, but because alerts and expressions are executed on the backend the logic needs to be reimplemented here.
 	*/
 
+	terminated := false
+	defer func() {
+		if !terminated {
+			ds.stopSyncQuery(ctx, logsClient, requestParams)
+		}
+	}()
+
 	ticker := time.NewTicker(initialAlertPollPeriod)
 	defer ticker.Stop()
 
@@ -112,6 +122,7 @@ func (ds *DataSource) syncQuery(ctx context.Context, logsClient models.CWLogsCli
 			return nil, err
 		}
 		if isTerminated(res.Status) {
+			terminated = true
 			return res, err
 		}
 		if time.Duration(attemptCount)*time.Second >= logsTimeout {
@@ -122,4 +133,16 @@ func (ds *DataSource) syncQuery(ctx context.Context, logsClient models.CWLogsCli
 	}
 
 	return nil, nil
+}
+
+// stopSyncQuery stops a query that was abandoned before reaching a terminal status, so it does not keep
+// scanning and occupying one of the account's concurrent logs query slots until CloudWatch times it out.
+func (ds *DataSource) stopSyncQuery(ctx context.Context, logsClient models.CWLogsClient, logsQuery models.LogsQuery) {
+	// ctx may already be cancelled, which is one of the ways the query gets abandoned.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopQueryTimeout)
+	defer cancel()
+
+	if _, err := ds.executeStopQuery(stopCtx, logsClient, logsQuery); err != nil {
+		ds.logger.FromContext(ctx).Warn("Failed to stop CloudWatch logs query", "queryId", logsQuery.QueryId, "error", err)
+	}
 }

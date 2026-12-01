@@ -1,7 +1,6 @@
 import { set, uniq, uniqBy } from 'lodash';
 import {
   concatMap,
-  finalize,
   from,
   lastValueFrom,
   map,
@@ -65,10 +64,11 @@ import { CloudWatchRequest } from './CloudWatchRequest';
 export const LOG_IDENTIFIER_INTERNAL = '__log__grafana_internal__';
 export const LOGSTREAM_IDENTIFIER_INTERNAL = '__logstream__grafana_internal__';
 
+type RunningLogQueries = Record<string, { id: string; region: string }>;
+
 // This class handles execution of CloudWatch logs query data queries
 export class CloudWatchLogsQueryRunner extends CloudWatchRequest {
   logsTimeout: string;
-  logQueries: Record<string, { id: string; region: string; statsQuery: boolean }> = {};
   tracingDataSourceUid?: string;
 
   constructor(instanceSettings: DataSourceInstanceSettings<CloudWatchJsonData>, templateSrv: TemplateSrv) {
@@ -405,13 +405,11 @@ export class CloudWatchLogsQueryRunner extends CloudWatchRequest {
     queryFn: (request: DataQueryRequest<CloudWatchQuery>) => Observable<DataQueryResponse>,
     errorsFromStartQuery: DataQueryError[]
   ): Observable<DataQueryResponse> {
-    this.logQueries = {};
+    // Scoped to this poll so that concurrent requests on the same datasource cannot overwrite or
+    // clear each other's running queries before they are stopped.
+    const runningQueries: RunningLogQueries = {};
     queryParams.forEach((param) => {
-      this.logQueries[param.refId] = {
-        id: param.queryId,
-        region: param.region,
-        statsQuery: (param.statsGroups?.length ?? 0) > 0,
-      };
+      runningQueries[param.refId] = { id: param.queryId, region: param.region };
     });
 
     const responses = increasingInterval({ startPeriod: 100, endPeriod: 1000, step: 300 }).pipe(
@@ -464,9 +462,9 @@ export class CloudWatchLogsQueryRunner extends CloudWatchRequest {
               CloudWatchLogsQueryStatus.Cancelled,
               CloudWatchLogsQueryStatus.Failed,
             ].includes(frame.meta?.custom?.['Status']) &&
-            this.logQueries.hasOwnProperty(frame.refId!)
+            runningQueries.hasOwnProperty(frame.refId!)
           ) {
-            delete this.logQueries[frame.refId!];
+            delete runningQueries[frame.refId!];
           }
         }
       }),
@@ -502,26 +500,30 @@ export class CloudWatchLogsQueryRunner extends CloudWatchRequest {
       takeWhile(({ state }) => state !== LoadingState.Error && state !== LoadingState.Done, true)
     );
 
-    return withTeardown(queryResponse, () => this.stopQueries(queryFn));
+    return withTeardown(queryResponse, () => this.stopQueries(runningQueries, queryFn));
   }
 
-  private stopQueries(queryFn: (request: DataQueryRequest<CloudWatchQuery>) => Observable<DataQueryResponse>) {
-    if (Object.keys(this.logQueries).length > 0) {
-      this.makeLogActionRequest(
-        'StopQuery',
-        Object.values(this.logQueries).map((logQuery) => ({
-          queryId: logQuery.id,
-          region: logQuery.region,
-          queryString: '',
-          refId: '',
-        })),
-        queryFn
-      ).pipe(
-        finalize(() => {
-          this.logQueries = {};
-        })
-      );
+  private stopQueries(
+    runningQueries: RunningLogQueries,
+    queryFn: (request: DataQueryRequest<CloudWatchQuery>) => Observable<DataQueryResponse>
+  ) {
+    const refIds = Object.keys(runningQueries);
+    if (refIds.length === 0) {
+      return;
     }
+
+    // Subscribed independently of the caller, who has already unsubscribed: the query keeps
+    // running in CloudWatch until this request reaches it.
+    this.makeLogActionRequest(
+      'StopQuery',
+      refIds.map((refId) => ({
+        queryId: runningQueries[refId].id,
+        region: runningQueries[refId].region,
+        queryString: '',
+        refId,
+      })),
+      queryFn
+    ).subscribe();
   }
 
   private makeLogActionRequest(
