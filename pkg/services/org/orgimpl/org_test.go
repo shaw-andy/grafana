@@ -129,6 +129,10 @@ func (f *FakeOrgStore) AddOrgUser(ctx context.Context, cmd *org.AddOrgUserComman
 	return f.ExpectedError
 }
 
+func (f *FakeOrgStore) AddOrgUserWithinQuota(ctx context.Context, cmd *org.AddOrgUserCommand, quotaReached func(context.Context) (bool, error)) error {
+	return f.ExpectedError
+}
+
 func (f *FakeOrgStore) UpdateOrgUser(ctx context.Context, cmd *org.UpdateOrgUserCommand) error {
 	return f.ExpectedError
 }

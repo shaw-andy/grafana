@@ -17,6 +17,7 @@ import (
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
 	"github.com/grafana/grafana/pkg/services/notifications"
 	"github.com/grafana/grafana/pkg/services/org"
+	"github.com/grafana/grafana/pkg/services/quota"
 	tempuser "github.com/grafana/grafana/pkg/services/temp_user"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/setting"
@@ -154,8 +155,11 @@ func (hs *HTTPServer) AddOrgInvite(c *contextmodel.ReqContext) response.Response
 
 func (hs *HTTPServer) inviteExistingUserToOrg(c *contextmodel.ReqContext, user *user.User, inviteDto *dtos.AddInviteForm) response.Response {
 	// user exists, add org role
-	createOrgUserCmd := org.AddOrgUserCommand{OrgID: c.GetOrgID(), UserID: user.ID, Role: inviteDto.Role}
+	createOrgUserCmd := org.AddOrgUserCommand{OrgID: c.GetOrgID(), UserID: user.ID, Role: inviteDto.Role, EnforceQuota: true}
 	if err := hs.orgService.AddOrgUser(c.Req.Context(), &createOrgUserCmd); err != nil {
+		if errors.Is(err, org.ErrOrgQuotaReached) {
+			return orgQuotaReachedResponse(err)
+		}
 		if errors.Is(err, org.ErrOrgUserAlreadyAdded) {
 			return response.Error(http.StatusPreconditionFailed, fmt.Sprintf("User %s is already added to organization", inviteDto.LoginOrEmail), err)
 		}
@@ -291,6 +295,10 @@ func (hs *HTTPServer) CompleteInvite(c *contextmodel.ReqContext) response.Respon
 		}
 	}
 
+	if ok, rsp := hs.checkOrgQuota(c.Req.Context(), invite.OrgID); !ok {
+		return rsp
+	}
+
 	cmd := user.CreateUserCommand{
 		Email:        completeInvite.Email,
 		Name:         completeInvite.Name,
@@ -308,15 +316,22 @@ func (hs *HTTPServer) CompleteInvite(c *contextmodel.ReqContext) response.Respon
 		return response.Error(http.StatusInternalServerError, "failed to create user", err)
 	}
 
+	if err := hs.applyUserInvite(c.Req.Context(), usr, invite, true); err != nil {
+		if errors.Is(err, org.ErrOrgQuotaReached) {
+			// The account was created only to accept this invite and has no org membership,
+			// so remove it rather than leave an orphaned user behind.
+			if delErr := hs.userService.Delete(c.Req.Context(), &user.DeleteUserCommand{UserID: usr.ID}); delErr != nil {
+				hs.log.Error("Failed to remove user after the invite org quota was reached", "userId", usr.ID, "error", delErr)
+			}
+		}
+		return applyUserInviteErrorResponse(err)
+	}
+
 	if err := hs.bus.Publish(c.Req.Context(), &events.SignUpCompleted{
 		Name:  usr.NameOrFallback(),
 		Email: usr.Email,
 	}); err != nil {
 		return response.Error(http.StatusInternalServerError, "failed to publish event", err)
-	}
-
-	if ok, rsp := hs.applyUserInvite(c.Req.Context(), usr, invite, true); !ok {
-		return rsp
 	}
 
 	err = hs.loginUserWithUser(usr, c)
@@ -343,28 +358,55 @@ func (hs *HTTPServer) updateTempUserStatus(ctx context.Context, code string, sta
 	return true, nil
 }
 
-func (hs *HTTPServer) applyUserInvite(ctx context.Context, usr *user.User, invite *tempuser.TempUserDTO, setActive bool) (bool, response.Response) {
-	// add to org
-	addOrgUserCmd := org.AddOrgUserCommand{OrgID: invite.OrgID, UserID: usr.ID, Role: invite.Role}
+// applyUserInvite adds usr to the org of the invite and marks the invite as completed.
+// It returns org.ErrOrgQuotaReached, without adding the user or completing the invite,
+// when the org quota is reached.
+func (hs *HTTPServer) applyUserInvite(ctx context.Context, usr *user.User, invite *tempuser.TempUserDTO, setActive bool) error {
+	addOrgUserCmd := org.AddOrgUserCommand{OrgID: invite.OrgID, UserID: usr.ID, Role: invite.Role, EnforceQuota: true}
 	if err := hs.orgService.AddOrgUser(ctx, &addOrgUserCmd); err != nil {
+		if errors.Is(err, org.ErrOrgQuotaReached) {
+			return err
+		}
 		if !errors.Is(err, org.ErrOrgUserAlreadyAdded) {
-			return false, response.Error(http.StatusInternalServerError, "Error while trying to create org user", err)
+			return fmt.Errorf("error while trying to create org user: %w", err)
 		}
 	}
 
-	// update temp user status
-	if ok, rsp := hs.updateTempUserStatus(ctx, invite.Code, tempuser.TmpUserCompleted); !ok {
-		return false, rsp
+	updateTmpUserCmd := tempuser.UpdateTempUserStatusCommand{Code: invite.Code, Status: tempuser.TmpUserCompleted}
+	if err := hs.tempUserService.UpdateTempUserStatus(ctx, &updateTmpUserCmd); err != nil {
+		return fmt.Errorf("failed to update invite status: %w", err)
 	}
 
 	if setActive {
-		// set org to active
 		if err := hs.userService.Update(ctx, &user.UpdateUserCommand{OrgID: &invite.OrgID, UserID: usr.ID}); err != nil {
-			return false, response.Error(http.StatusInternalServerError, "Failed to set org as active", err)
+			return fmt.Errorf("failed to set org as active: %w", err)
 		}
 	}
 
+	return nil
+}
+
+func applyUserInviteErrorResponse(err error) response.Response {
+	if errors.Is(err, org.ErrOrgQuotaReached) {
+		return orgQuotaReachedResponse(err)
+	}
+	return response.Error(http.StatusInternalServerError, "Failed to apply invite", err)
+}
+
+// checkOrgQuota reports whether a user can still be added to orgID without exceeding its quota.
+func (hs *HTTPServer) checkOrgQuota(ctx context.Context, orgID int64) (bool, response.Response) {
+	reached, err := hs.QuotaService.CheckQuotaReached(ctx, quota.TargetSrv(org.QuotaTargetSrv), &quota.ScopeParameters{OrgID: orgID})
+	if err != nil {
+		return false, response.Error(http.StatusInternalServerError, "Failed to get quota", err)
+	}
+	if reached {
+		return false, orgQuotaReachedResponse(nil)
+	}
 	return true, nil
+}
+
+func orgQuotaReachedResponse(err error) response.Response {
+	return response.Error(http.StatusForbidden, fmt.Sprintf("%s Quota reached", org.QuotaTargetSrv), err)
 }
 
 // swagger:response SMTPNotEnabledError

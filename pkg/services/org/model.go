@@ -16,6 +16,7 @@ var (
 	ErrLastOrgAdmin                            = errors.New("cannot remove last organization admin")
 	ErrOrgUserNotFound                         = errors.New("cannot find the organization user")
 	ErrOrgUserAlreadyAdded                     = errors.New("user is already added to organization")
+	ErrOrgQuotaReached                         = errors.New("organization quota reached")
 	ErrOrgNotFound                             = errutil.NotFound("org.notFound", errutil.WithPublicMessage("organization not found"))
 	ErrCannotChangeRoleForExternallySyncedUser = errutil.Forbidden("org.externallySynced", errutil.WithPublicMessage("cannot change role for externally synced user"))
 )
@@ -131,6 +132,10 @@ type AddOrgUserCommand struct {
 
 	// internal use: avoid adding service accounts to orgs via user routes
 	AllowAddingServiceAccount bool `json:"-"`
+
+	// internal use: return ErrOrgQuotaReached instead of adding the user when the
+	// org quota of OrgID is reached at the time of the insert
+	EnforceQuota bool `json:"-"`
 }
 
 type UpdateOrgUserCommand struct {

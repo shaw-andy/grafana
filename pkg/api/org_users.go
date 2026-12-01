@@ -87,8 +87,12 @@ func (hs *HTTPServer) addOrgUserHelper(c *contextmodel.ReqContext, cmd org.AddOr
 	}
 
 	cmd.UserID = userToAdd.ID
+	cmd.EnforceQuota = true
 
 	if err := hs.orgService.AddOrgUser(c.Req.Context(), &cmd); err != nil {
+		if errors.Is(err, org.ErrOrgQuotaReached) {
+			return orgQuotaReachedResponse(err)
+		}
 		if errors.Is(err, org.ErrOrgUserAlreadyAdded) {
 			return response.JSON(http.StatusConflict, util.DynMap{
 				"message": "User is already member of this organization",

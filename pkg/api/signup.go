@@ -11,6 +11,7 @@ import (
 	"github.com/grafana/grafana/pkg/events"
 	"github.com/grafana/grafana/pkg/infra/metrics"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
+	"github.com/grafana/grafana/pkg/services/org"
 	tempuser "github.com/grafana/grafana/pkg/services/temp_user"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/util"
@@ -111,6 +112,17 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 		createUserCmd.EmailVerified = true
 	}
 
+	invitesQuery := tempuser.GetTempUsersQuery{Email: form.Email, Status: tempuser.TmpUserInvitePending}
+	invitesQueryResult, err := hs.tempUserService.GetTempUsersQuery(c.Req.Context(), &invitesQuery)
+	if err != nil {
+		return response.Error(http.StatusInternalServerError, "Failed to query database for invites", err)
+	}
+	for _, invite := range invitesQueryResult {
+		if ok, rsp := hs.checkOrgQuota(c.Req.Context(), invite.OrgID); !ok {
+			return rsp
+		}
+	}
+
 	usr, err := hs.userService.Create(c.Req.Context(), &createUserCmd)
 	if err != nil {
 		if errors.Is(err, user.ErrUserAlreadyExists) {
@@ -133,17 +145,15 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 		return rsp
 	}
 
-	// check for pending invites
-	invitesQuery := tempuser.GetTempUsersQuery{Email: form.Email, Status: tempuser.TmpUserInvitePending}
-	invitesQueryResult, err := hs.tempUserService.GetTempUsersQuery(c.Req.Context(), &invitesQuery)
-	if err != nil {
-		return response.Error(http.StatusInternalServerError, "Failed to query database for invites", err)
-	}
-
 	apiResponse := util.DynMap{"message": "User sign up completed successfully", "code": "redirect-to-landing-page"}
 	for _, invite := range invitesQueryResult {
-		if ok, rsp := hs.applyUserInvite(c.Req.Context(), usr, invite, false); !ok {
-			return rsp
+		if err := hs.applyUserInvite(c.Req.Context(), usr, invite, false); err != nil {
+			// The org filled up after the check above; the account is already created,
+			// so leave this invite pending instead of failing the whole sign up.
+			if errors.Is(err, org.ErrOrgQuotaReached) {
+				continue
+			}
+			return applyUserInviteErrorResponse(err)
 		}
 		apiResponse["code"] = "redirect-to-select-org"
 	}
