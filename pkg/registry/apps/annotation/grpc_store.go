@@ -14,6 +14,7 @@ import (
 
 	annotationV0 "github.com/grafana/grafana/apps/annotation/pkg/apis/annotation/v0alpha1"
 	storev1 "github.com/grafana/grafana/pkg/registry/apps/annotation/storepb/v1"
+	"github.com/grafana/grafana/pkg/services/annotations"
 )
 
 // storeGRPC provides a gRPC client implementation of the Store,
@@ -132,26 +133,41 @@ func (s *storeGRPC) Cleanup(ctx context.Context, before time.Time) (int64, error
 	return resp.DeletedCount, nil
 }
 
+// ListTags asks the server for per-dashboard counts and applies opts.CanRead here, since the
+// server cannot authorize the caller.
 func (s *storeGRPC) ListTags(ctx context.Context, namespace string, opts TagListOptions) ([]Tag, error) {
+	if opts.CanRead == nil {
+		return nil, annotations.ErrTagReadFilterRequired
+	}
+
+	protoOpts := toProtoTagListOptions(opts)
+	protoOpts.ByDashboard = true
+	protoOpts.Limit = 0
 	req := &storev1.ListTagsRequest{
 		Namespace: namespace,
-		Options:   toProtoTagListOptions(opts),
+		Options:   protoOpts,
 	}
 
 	resp, err := s.client.ListTags(ctx, req)
 	if err != nil {
 		return nil, mapGRPCError(err)
 	}
+	// A server that ignores by_dashboard returns totals over every dashboard, which
+	// cannot be narrowed to what the caller may read.
+	if !resp.ByDashboard {
+		return nil, fmt.Errorf("annotation store server does not support per-dashboard tag counts")
+	}
 
-	tags := make([]Tag, 0, len(resp.Tags))
+	counts := make([]dashboardTagCount, 0, len(resp.Tags))
 	for _, protoTag := range resp.Tags {
-		tags = append(tags, Tag{
-			Name:  protoTag.Name,
-			Count: protoTag.Count,
+		counts = append(counts, dashboardTagCount{
+			DashboardUID: protoTag.DashboardUid,
+			Tag:          protoTag.Name,
+			Count:        protoTag.Count,
 		})
 	}
 
-	return tags, nil
+	return countReadableTags(ctx, counts, opts.CanRead, opts.Limit)
 }
 
 // toProtoListOptions converts ListOptions to proto ListOptions

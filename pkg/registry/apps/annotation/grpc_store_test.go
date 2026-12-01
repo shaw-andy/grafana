@@ -21,9 +21,8 @@ import (
 
 // mockGRPCServer implements the gRPC AnnotationStore service for testing
 type mockGRPCServer struct {
-	store       Store
-	tagProvider TagProvider
-	lifecycle   LifecycleManager
+	store     Store
+	lifecycle LifecycleManager
 	storev1.UnimplementedAnnotationStoreServer
 }
 
@@ -34,9 +33,6 @@ func newMockGRPCServer(store Store) *mockGRPCServer {
 		store: store,
 	}
 
-	if tp, ok := store.(TagProvider); ok {
-		server.tagProvider = tp
-	}
 	if lm, ok := store.(LifecycleManager); ok {
 		server.lifecycle = lm
 	}
@@ -126,27 +122,25 @@ func (s *mockGRPCServer) Cleanup(ctx context.Context, req *storev1.CleanupReques
 }
 
 func (s *mockGRPCServer) ListTags(ctx context.Context, req *storev1.ListTagsRequest) (*storev1.ListTagsResponse, error) {
-	if s.tagProvider == nil {
-		return nil, status.Error(codes.Unimplemented, "tag listing not supported")
+	mem, ok := s.store.(*memoryStore)
+	if !ok || !req.GetOptions().GetByDashboard() {
+		return nil, status.Error(codes.Unimplemented, "only per-dashboard tag listing is supported")
 	}
 
-	opts := fromProtoTagListOptions(req.Options)
+	counts := mem.dashboardTagCounts(req.Namespace, fromProtoTagListOptions(req.Options))
 
-	tags, err := s.tagProvider.ListTags(ctx, req.Namespace, opts)
-	if err != nil {
-		return nil, mapToGRPCStatus(err)
-	}
-
-	protoTags := make([]*storev1.Tag, 0, len(tags))
-	for _, tag := range tags {
+	protoTags := make([]*storev1.Tag, 0, len(counts))
+	for _, c := range counts {
 		protoTags = append(protoTags, &storev1.Tag{
-			Name:  tag.Name,
-			Count: tag.Count,
+			Name:         c.Tag,
+			Count:        c.Count,
+			DashboardUid: c.DashboardUID,
 		})
 	}
 
 	return &storev1.ListTagsResponse{
-		Tags: protoTags,
+		Tags:        protoTags,
+		ByDashboard: true,
 	}, nil
 }
 
@@ -462,7 +456,14 @@ func TestGRPCStore_ListTags(t *testing.T) {
 
 	// List all tags
 	grpcStore := store.(*storeGRPC)
-	tags, err := grpcStore.ListTags(ctx, namespace, TagListOptions{})
+	readAll := func(_ context.Context, dashboardUIDs []string) (map[string]bool, error) {
+		readable := make(map[string]bool, len(dashboardUIDs))
+		for _, uid := range dashboardUIDs {
+			readable[uid] = true
+		}
+		return readable, nil
+	}
+	tags, err := grpcStore.ListTags(ctx, namespace, TagListOptions{CanRead: readAll})
 	require.NoError(t, err)
 	assert.Len(t, tags, 4) // prod, error, warning, dev
 

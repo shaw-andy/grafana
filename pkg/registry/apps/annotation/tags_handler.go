@@ -25,13 +25,30 @@ type TagItem struct {
 	Count int64  `json:"count"`
 }
 
+type tagsHandlerOption func(*tagsHandlerConfig)
+
+type tagsHandlerConfig struct {
+	folderResolver DashboardFolderResolver
+}
+
+// withTagsFolderResolver lets dashboard annotation checks honor grants inherited from folders.
+func withTagsFolderResolver(folderResolver DashboardFolderResolver) tagsHandlerOption {
+	return func(c *tagsHandlerConfig) { c.folderResolver = folderResolver }
+}
+
 func newTagsHandler(
 	tagProvider TagProvider,
 	tracer trace.Tracer,
 	accessClient authtypes.AccessClient,
 	metrics *Metrics,
 	logger log.Logger,
+	options ...tagsHandlerOption,
 ) func(ctx context.Context, writer app.CustomRouteResponseWriter, request *app.CustomRouteRequest) error {
+	cfg := tagsHandlerConfig{}
+	for _, opt := range options {
+		opt(&cfg)
+	}
+
 	return func(ctx context.Context, writer app.CustomRouteResponseWriter, request *app.CustomRouteRequest) (err error) {
 		namespace := request.ResourceIdentifier.Namespace
 
@@ -42,13 +59,16 @@ func newTagsHandler(
 		start := time.Now()
 		defer func() { observe(ctx, logger, metrics.RequestDuration, "tags", start, err) }()
 
-		// Tags are an org-wide aggregate, so gate the request on org-level
-		// annotation read before exposing any tag metadata.
-		if err = authorizeReadOrganizationAnnotations(ctx, accessClient, namespace); err != nil {
-			return err
+		if _, ok := authtypes.AuthInfoFrom(ctx); !ok {
+			return apierrors.NewUnauthorized("no identity found for request")
 		}
 
-		opts := TagListOptions{}
+		// Count only tags on annotations the caller may read, with the same checks as search.
+		opts := TagListOptions{
+			CanRead: func(ctx context.Context, dashboardUIDs []string) (map[string]bool, error) {
+				return canReadDashboardAnnotations(ctx, tracer, accessClient, cfg.folderResolver, namespace, dashboardUIDs)
+			},
+		}
 		queryParams := request.URL.Query()
 
 		prefix := queryParams.Get("prefix")

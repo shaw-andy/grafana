@@ -1,11 +1,14 @@
 package annotation
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	annotationV0 "github.com/grafana/grafana/apps/annotation/pkg/apis/annotation/v0alpha1"
+	"github.com/grafana/grafana/pkg/services/annotations"
 )
 
 var (
@@ -67,6 +70,8 @@ type LifecycleManager interface {
 }
 
 type TagProvider interface {
+	// ListTags counts tags only on the annotations opts.CanRead accepts, and refuses
+	// options without it.
 	ListTags(ctx context.Context, namespace string, opts TagListOptions) ([]Tag, error)
 }
 
@@ -74,6 +79,61 @@ type TagListOptions struct {
 	Prefix   string
 	Contains string
 	Limit    int
+	// CanRead receives the UIDs of the dashboards whose annotations carry a matching tag,
+	// with "" standing for organization annotations, and returns the ones the caller may read.
+	CanRead annotations.TagReadFilter
+}
+
+// dashboardTagCount is the count of one tag on the annotations of one dashboard,
+// or of organization annotations when DashboardUID is "".
+type dashboardTagCount struct {
+	DashboardUID string
+	Tag          string
+	Count        int64
+}
+
+// countReadableTags sums counts over the dashboards canRead accepts, then orders the tags
+// by name and applies limit. canRead is asked once, about exactly the dashboards in counts.
+func countReadableTags(ctx context.Context, counts []dashboardTagCount, canRead annotations.TagReadFilter, limit int) ([]Tag, error) {
+	if canRead == nil {
+		return nil, annotations.ErrTagReadFilterRequired
+	}
+
+	seen := make(map[string]struct{})
+	dashboardUIDs := make([]string, 0)
+	for _, c := range counts {
+		if _, ok := seen[c.DashboardUID]; !ok {
+			seen[c.DashboardUID] = struct{}{}
+			dashboardUIDs = append(dashboardUIDs, c.DashboardUID)
+		}
+	}
+	if len(dashboardUIDs) == 0 {
+		return []Tag{}, nil
+	}
+
+	readable, err := canRead(ctx, dashboardUIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	byName := make(map[string]int64)
+	for _, c := range counts {
+		if readable[c.DashboardUID] {
+			byName[c.Tag] += c.Count
+		}
+	}
+
+	tags := make([]Tag, 0, len(byName))
+	for name, count := range byName {
+		tags = append(tags, Tag{Name: name, Count: count})
+	}
+	slices.SortFunc(tags, func(a, b Tag) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	if limit > 0 && len(tags) > limit {
+		tags = tags[:limit]
+	}
+	return tags, nil
 }
 
 type Tag struct {

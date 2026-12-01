@@ -1,6 +1,9 @@
 package annotations
 
 import (
+	"context"
+	"errors"
+
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/components/simplejson"
 )
@@ -35,7 +38,19 @@ type TagsQuery struct {
 	Type  string `json:"type"` // filter based on annotation type: "alert" or "annotation"
 
 	Limit int64 `json:"limit"`
+
+	// CanRead decides which annotations the tag counts include. It receives the UIDs of the
+	// dashboards whose annotations carry a matching tag, with "" standing for organization
+	// annotations, and returns the ones the caller may read. A query without it is refused.
+	CanRead TagReadFilter `json:"-"`
 }
+
+// TagReadFilter returns the subset of dashboardUIDs whose annotations the caller may read.
+// The empty UID stands for organization annotations.
+type TagReadFilter func(ctx context.Context, dashboardUIDs []string) (map[string]bool, error)
+
+// ErrTagReadFilterRequired is returned for a tag query that carries no TagReadFilter.
+var ErrTagReadFilterRequired = errors.New("annotation tag query requires a read filter")
 
 // Tag is the DB result of a tags search.
 type Tag struct {

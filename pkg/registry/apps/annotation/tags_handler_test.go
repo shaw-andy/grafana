@@ -360,16 +360,17 @@ func TestIntegrationTagsHandlerAuthorization(t *testing.T) {
 
 	ctx := k8srequest.WithNamespace(identity.WithServiceIdentityContext(t.Context(), 1), metav1.NamespaceDefault)
 
-	t.Run("denies callers without organization annotation read", func(t *testing.T) {
+	t.Run("returns no tags to callers without organization annotation read", func(t *testing.T) {
 		denyAll := &fakeAccessClient{fn: func(authtypes.BatchCheckItem) bool { return false }}
 		handler := newTagsHandler(store, testTracer, denyAll, ProvideMetrics(nil), log.NewNopLogger())
 
 		req, writer := newRequest()
 		err := handler(ctx, writer, req)
 
-		require.Error(t, err)
-		assert.True(t, apierrors.IsForbidden(err), "expected Forbidden, got %v", err)
-		assert.ErrorContains(t, err, "requires the annotations:read permission with the organization scope")
+		require.NoError(t, err)
+		var result TagResponse
+		require.NoError(t, json.Unmarshal(writer.body.Bytes(), &result))
+		assert.Empty(t, result.Tags)
 		assert.NotContains(t, writer.body.String(), "secret-canary", "tag metadata must not be leaked on denial")
 	})
 
