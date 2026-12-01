@@ -99,21 +99,19 @@ func (a *AnonDeviceService) tagDeviceUI(ctx context.Context, device *anonstore.D
 		return nil
 	}
 
-	a.localCache.SetDefault(key, true)
-
 	if a.cfg.Env == setting.Dev {
 		a.log.Debug("Tagging device for UI", "deviceID", device.DeviceID, "device", device, "key", key)
 	}
 
+	// A cached device skips the store, so only cache it once it has been stored.
 	if err := a.anonStore.CreateOrUpdateDevice(ctx, device); err != nil {
 		if errors.Is(err, anonstore.ErrDeviceLimitReached) {
 			a.localCache.SetDefault(key, false)
-			return err
 		}
-		// invalidate cache if there is an error
-		a.localCache.Delete(key)
 		return err
 	}
+
+	a.localCache.SetDefault(key, true)
 
 	return nil
 }
@@ -140,16 +138,14 @@ func (a *AnonDeviceService) TagDevice(ctx context.Context, httpReq *http.Request
 		return nil
 	}
 
+	// The client IP is informational, so a device whose address cannot be
+	// parsed is still tagged and counted against the device limit.
+	clientIPStr := ""
 	addr := web.RemoteAddr(httpReq)
-	ip, err := network.GetIPFromAddress(addr)
-	if err != nil {
+	if ip, err := network.GetIPFromAddress(addr); err != nil {
 		a.log.Debug("Failed to parse ip from address", "addr", addr)
-		return nil
-	}
-
-	clientIPStr := ip.String()
-	if len(ip) == 0 {
-		clientIPStr = ""
+	} else if len(ip) > 0 {
+		clientIPStr = ip.String()
 	}
 
 	taggedDevice := &anonstore.Device{
@@ -160,8 +156,7 @@ func (a *AnonDeviceService) TagDevice(ctx context.Context, httpReq *http.Request
 		UpdatedAt: time.Now(),
 	}
 
-	err = a.tagDeviceUI(ctx, taggedDevice)
-	if err != nil {
+	if err := a.tagDeviceUI(ctx, taggedDevice); err != nil {
 		a.log.Debug("Failed to tag device for UI", "error", err)
 		return err
 	}

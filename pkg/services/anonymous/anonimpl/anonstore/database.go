@@ -2,9 +2,11 @@ package anonstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/infra/log"
@@ -17,7 +19,15 @@ const cacheKeyPrefix = "anon-device"
 const anonymousDeviceExpiration = 30 * 24 * time.Hour
 const tableName = "anon_device"
 
+// Column widths of the anon_device table, in characters.
+const (
+	MaxDeviceIDLength  = 127
+	MaxClientIPLength  = 255
+	MaxUserAgentLength = 255
+)
+
 var ErrDeviceLimitReached = fmt.Errorf("device limit reached")
+var ErrInvalidDevice = errors.New("invalid anonymous device")
 
 type AnonDBStore struct {
 	sqlStore    db.DB
@@ -60,6 +70,24 @@ type SearchDeviceQuery struct {
 
 func (a *Device) CacheKey() string {
 	return strings.Join([]string{cacheKeyPrefix, a.DeviceID}, ":")
+}
+
+// Validate rejects devices that cannot be stored, since a device that is never
+// stored is never counted against the device limit.
+func (a *Device) Validate() error {
+	if a.DeviceID == "" {
+		return fmt.Errorf("%w: empty device id", ErrInvalidDevice)
+	}
+	if utf8.RuneCountInString(a.DeviceID) > MaxDeviceIDLength {
+		return fmt.Errorf("%w: device id longer than %d characters", ErrInvalidDevice, MaxDeviceIDLength)
+	}
+	if utf8.RuneCountInString(a.ClientIP) > MaxClientIPLength {
+		return fmt.Errorf("%w: client ip longer than %d characters", ErrInvalidDevice, MaxClientIPLength)
+	}
+	if utf8.RuneCountInString(a.UserAgent) > MaxUserAgentLength {
+		return fmt.Errorf("%w: user agent longer than %d characters", ErrInvalidDevice, MaxUserAgentLength)
+	}
+	return nil
 }
 
 type AnonStore interface {
@@ -131,6 +159,10 @@ WHERE device_id = ? AND updated_at BETWEEN ? AND ?`
 }
 
 func (s *AnonDBStore) CreateOrUpdateDevice(ctx context.Context, device *Device) error {
+	if err := device.Validate(); err != nil {
+		return err
+	}
+
 	var query string
 
 	// if device limit is reached, only update devices
