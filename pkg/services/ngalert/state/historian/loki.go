@@ -359,13 +359,16 @@ func StateTransitionToLokiEntry(rule history_model.RuleMeta, state state.StateTr
 		Current:        state.Formatted(),
 		Values:         valuesAsDataBlob(state.State),
 		Condition:      rule.Condition,
-		DashboardUID:   rule.DashboardUID,
-		PanelID:        rule.PanelID,
 		Fingerprint:    labelFingerprint(sanitizedLabels),
 		RuleTitle:      rule.Title,
 		RuleID:         rule.ID,
 		RuleUID:        rule.UID,
 		InstanceLabels: sanitizedLabels,
+	}
+	if rule.DashboardID != 0 {
+		entry.DashboardUID = rule.DashboardUID
+		entry.DashboardID = rule.DashboardID
+		entry.PanelID = rule.PanelID
 	}
 	if state.Error != nil {
 		entry.Error = state.Error.Error()
@@ -390,6 +393,7 @@ type LokiEntry struct {
 	Values        *simplejson.Json `json:"values"`
 	Condition     string           `json:"condition"`
 	DashboardUID  string           `json:"dashboardUID"`
+	DashboardID   int64            `json:"dashboardID,omitempty"` // ID of the dashboard authorized for DashboardUID when the rule was saved
 	PanelID       int64            `json:"panelID"`
 	Fingerprint   string           `json:"fingerprint"`
 	RuleTitle     string           `json:"ruleTitle"`

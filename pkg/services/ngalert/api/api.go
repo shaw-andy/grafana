@@ -10,6 +10,7 @@ import (
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
+	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/datasourceproxy"
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
@@ -50,6 +51,7 @@ type RuleAccessControlService interface {
 	AuthorizeDatasourceAccessForRule(ctx context.Context, user identity.Requester, rule *models.AlertRule) error
 	AuthorizeDatasourceAccessForRuleGroup(ctx context.Context, user identity.Requester, rules models.RulesGroup) error
 	AuthorizeAccessInFolder(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error
+	AuthorizeDashboardPanels(ctx context.Context, user identity.Requester, rules ...*models.AlertRule) error
 }
 
 // API handlers.
@@ -69,6 +71,7 @@ type API struct {
 	StateManager          state.AlertInstanceManager
 	RuleMutator           apiprometheus.RuleMutator
 	AccessControl         ac.AccessControl
+	DashboardService      dashboards.DashboardService
 	ReceiverService       *notifier.ReceiverService
 	ReceiverTestService   *notifier.ReceiverTestingService
 	RouteService          *routes.Service
@@ -102,7 +105,7 @@ func (api *API) RegisterAPIEndpoints(m *metrics.API) {
 		DataProxy: api.DataProxy,
 		ac:        api.AccessControl,
 	}
-	ruleAuthzService := accesscontrol.NewRuleService(api.AccessControl)
+	ruleAuthzService := accesscontrol.NewRuleService(api.AccessControl, api.DashboardService)
 
 	convertSrv := NewConvertPrometheusSrv(
 		&api.Cfg.UnifiedAlerting,

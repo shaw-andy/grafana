@@ -133,6 +133,11 @@ const (
 	// Annotations are actually a set of labels, so technically this is the label name of an annotation.
 	DashboardUIDAnnotation = "__dashboardUid__"
 	PanelIDAnnotation      = "__panelId__"
+	// DashboardIDAnnotation holds the internal ID of the dashboard that was authorized for the rule's
+	// dashboard link when the rule was saved. Only the server sets it; values sent by clients are discarded,
+	// and it is not returned by the APIs. State history attaches annotations to the dashboard only while the
+	// dashboard UID still resolves to this ID.
+	DashboardIDAnnotation = "__dashboardId__"
 
 	// GrafanaReservedLabelPrefix contains the prefix for Grafana reserved labels. These differ from "__<label>__" labels
 	// in that they are not meant for internal-use only and will be passed-through to AMs and available to users in the same
@@ -673,6 +678,45 @@ func (alertRule *AlertRule) SetDashboardAndPanelFromAnnotations() error {
 		alertRule.PanelID = &panelIDValue
 	}
 	return nil
+}
+
+// AuthorizedDashboardID returns the internal ID of the dashboard that was authorized for the rule's
+// dashboard link when the rule was saved, or false if the link was never authorized.
+func (alertRule *AlertRule) AuthorizedDashboardID() (int64, bool) {
+	if alertRule.DashboardUID == nil || *alertRule.DashboardUID == "" || alertRule.PanelID == nil {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(alertRule.Annotations[DashboardIDAnnotation], 10, 64)
+	if err != nil || id == 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+// SetAuthorizedDashboardID records the internal ID of the dashboard authorized for the rule's dashboard link.
+// An ID of 0 removes the record.
+func (alertRule *AlertRule) SetAuthorizedDashboardID(id int64) {
+	annotations := maps.Clone(alertRule.Annotations)
+	if id == 0 {
+		delete(annotations, DashboardIDAnnotation)
+	} else {
+		if annotations == nil {
+			annotations = make(map[string]string, 1)
+		}
+		annotations[DashboardIDAnnotation] = strconv.FormatInt(id, 10)
+	}
+	alertRule.Annotations = annotations
+}
+
+// WithoutServerManagedAnnotations returns the annotations without the ones that only the server sets.
+// The input map is not modified.
+func WithoutServerManagedAnnotations(annotations map[string]string) map[string]string {
+	if _, ok := annotations[DashboardIDAnnotation]; !ok {
+		return annotations
+	}
+	result := maps.Clone(annotations)
+	delete(result, DashboardIDAnnotation)
+	return result
 }
 
 // AlertRuleKey is the alert definition identifier
@@ -1285,6 +1329,13 @@ func PatchPartialAlertRule(existingRule *AlertRule, ruleToPatch *AlertRuleWithOp
 
 	if ruleToPatch.GUID == "" {
 		ruleToPatch.GUID = existingRule.GUID
+	}
+
+	// The authorized dashboard ID is not returned to clients, and a value sent by a client is not trusted.
+	// Keep the stored one, so that it neither shows up as a change nor gets replaced by the client.
+	existingID, _ := strconv.ParseInt(existingRule.Annotations[DashboardIDAnnotation], 10, 64)
+	if existingRule.Annotations[DashboardIDAnnotation] != ruleToPatch.Annotations[DashboardIDAnnotation] {
+		ruleToPatch.SetAuthorizedDashboardID(existingID)
 	}
 }
 

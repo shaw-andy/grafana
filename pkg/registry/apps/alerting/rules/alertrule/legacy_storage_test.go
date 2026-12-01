@@ -81,6 +81,12 @@ func (fakeRuleAccessControl) AuthorizeRuleChanges(context.Context, identity.Requ
 func (fakeRuleAccessControl) HasAccessInFolder(context.Context, identity.Requester, ngmodels.Namespaced) (bool, error) {
 	return true, nil
 }
+func (fakeRuleAccessControl) AuthorizeDashboardPanels(context.Context, identity.Requester, ...*ngmodels.AlertRule) error {
+	return nil
+}
+func (fakeRuleAccessControl) AuthorizeExistingDashboardPanels(context.Context, identity.Requester, ...*ngmodels.AlertRule) error {
+	return nil
+}
 
 func newTestLegacyStorage(t *testing.T, validator provisioning.RuleMutationValidator) *legacyStorage {
 	t.Helper()

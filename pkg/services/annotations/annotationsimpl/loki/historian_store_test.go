@@ -429,6 +429,22 @@ func TestIntegrationAlertStateHistoryStore(t *testing.T) {
 			}
 		})
 
+		t.Run("should filter out annotations whose dashboard UID now belongs to a different dashboard", func(t *testing.T) {
+			start := time.Now()
+			numTransitions := 2
+			transitions := genStateTransitions(t, numTransitions, start)
+
+			rule := dashboardRules[dashboard1.UID][0]
+			stream := historian.StatesToStream(ruleMetaFromRule(t, rule), transitions, map[string]string{}, log.NewNopLogger())
+
+			items := store.annotationsFromStream(stream, annotation_ac.AccessResources{
+				Dashboards: map[string]int64{
+					dashboard1.UID: dashboard1.ID + 1000,
+				},
+			})
+			require.Empty(t, items)
+		})
+
 		t.Run("should include only annotations without linked dashboard on org scope", func(t *testing.T) {
 			start := time.Now()
 			numTransitions := 2
@@ -701,6 +717,7 @@ func createAlertRuleFromDashboard(t *testing.T, sql *sqlstore.SQLStore, title st
 	if rule.PanelID == nil || (rule.PanelID != nil && *rule.PanelID != *panelID) {
 		rule.PanelID = panelID
 	}
+	rule.SetAuthorizedDashboardID(dashboard.ID)
 	ruleStore := store.SetupStoreForTesting(t, sql)
 	ids, err := ruleStore.InsertAlertRules(context.Background(), nil, []ngmodels.InsertRule{{AlertRule: rule}})
 	require.NoError(t, err)
@@ -724,6 +741,10 @@ func ruleMetaFromRule(t *testing.T, rule *ngmodels.AlertRule) historymodel.RuleM
 
 	if rule.PanelID != nil {
 		meta.PanelID = *rule.PanelID
+	}
+
+	if id, ok := rule.AuthorizedDashboardID(); ok {
+		meta.DashboardID = id
 	}
 
 	return meta

@@ -1237,6 +1237,8 @@ func TestIntegrationListWithFieldSelectors(t *testing.T) {
 
 	t.Run("filter by spec.panelRef.dashboardUID", func(t *testing.T) {
 		dashUID := "fs-dash-abc"
+		common.CreateTestDashboard(t, helper, dashUID, "fs-folder", 1, 2)
+		common.CreateTestDashboard(t, helper, "other-dash", "fs-folder", 1)
 		r1 := baseRule("fs-folder")
 		r1.Spec.PanelRef = &v0alpha1.AlertRulePanelRef{DashboardUID: dashUID, PanelID: 1}
 		r2 := baseRule("fs-folder")
@@ -1282,6 +1284,7 @@ func TestIntegrationListWithFieldSelectors(t *testing.T) {
 
 	t.Run("filter by spec.panelRef.panelID", func(t *testing.T) {
 		dashUID := "fs-dash-panel"
+		common.CreateTestDashboard(t, helper, dashUID, "fs-folder", 7, 99)
 		r1 := baseRule("fs-folder")
 		r1.Spec.PanelRef = &v0alpha1.AlertRulePanelRef{DashboardUID: dashUID, PanelID: 7}
 		r2 := baseRule("fs-folder")

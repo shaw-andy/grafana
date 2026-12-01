@@ -575,8 +575,9 @@ func TestIntegrationPrometheusRulesFilterByDashboard(t *testing.T) {
 
 	apiClient := newAlertingApiClient(grafanaListedAddr, "grafana", "password")
 	// Create the namespace we'll save our alerts to.
-	dashboardUID := "default"
-	apiClient.CreateFolder(t, dashboardUID, dashboardUID)
+	dashboardUID := "alerting-dashboard"
+	apiClient.CreateFolder(t, "default", "default")
+	apiClient.CreateDashboard(t, dashboardUID, "default", 1)
 
 	interval, err := model.ParseDuration("10s")
 	require.NoError(t, err)

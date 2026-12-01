@@ -160,6 +160,11 @@ func (r *LokiHistorianStore) annotationsFromStream(stream lokiclient.Stream, ac 
 			continue
 		}
 
+		if entry.DashboardID != 0 && ac.Dashboards[entry.DashboardUID] != entry.DashboardID {
+			// the dashboard UID now belongs to a different dashboard than the one authorized for the rule
+			continue
+		}
+
 		transition, err := buildTransition(entry)
 		if err != nil {
 			// bad data, skip

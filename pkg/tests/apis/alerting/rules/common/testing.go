@@ -6,9 +6,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/grafana/grafana/apps/alerting/rules/pkg/apis/alerting/v0alpha1"
+	dashboardV0 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v0alpha1"
 	folders "github.com/grafana/grafana/apps/folder/pkg/apis/folder/v1"
 	"github.com/grafana/grafana/pkg/registry/apps/alerting/rules/alertrule"
 	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
@@ -108,5 +110,31 @@ func CreateTestFolder(t *testing.T, helper *apis.K8sTestHelper, folderUID string
 	}
 
 	_, err := folderClient.Create(ctx, folder, v1.CreateOptions{})
+	require.NoError(t, err)
+}
+
+// CreateTestDashboard creates a dashboard with the given panels, so that alert rules can be linked to its panels.
+func CreateTestDashboard(t *testing.T, helper *apis.K8sTestHelper, uid string, folderUID string, panelIDs ...int64) {
+	t.Helper()
+	client := helper.GetResourceClient(apis.ResourceClientArgs{
+		User:      helper.Org1.Admin,
+		Namespace: "default",
+		GVR:       dashboardV0.DashboardResourceInfo.GroupVersionResource(),
+	})
+	panels := make([]any, 0, len(panelIDs))
+	for _, id := range panelIDs {
+		panels = append(panels, map[string]any{"id": id, "type": "timeseries"})
+	}
+	typeMeta := dashboardV0.DashboardResourceInfo.TypeMeta()
+	dashboard := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": typeMeta.APIVersion,
+		"kind":       typeMeta.Kind,
+		"metadata": map[string]any{
+			"name":        uid,
+			"annotations": map[string]any{"grafana.app/folder": folderUID},
+		},
+		"spec": map[string]any{"title": uid, "panels": panels},
+	}}
+	_, err := client.Resource.Create(context.Background(), dashboard, v1.CreateOptions{})
 	require.NoError(t, err)
 }

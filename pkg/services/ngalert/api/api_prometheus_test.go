@@ -892,7 +892,7 @@ func TestRouteGetRuleStatuses(t *testing.T) {
 			fakeAIM,
 			NewInMemoryRuleMutator(newFakeSchedulerReader(t).setupStates(fakeAIM), fakeAIM),
 			ruleStore,
-			accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures())),
+			accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures()), nil),
 			fakes.NewFakeProvisioningStore(),
 		)
 
@@ -1114,7 +1114,7 @@ func TestRouteGetRuleStatuses(t *testing.T) {
 			fakeAIM,
 			NewInMemoryRuleMutator(newFakeSchedulerReader(t).setupStates(fakeAIM), fakeAIM),
 			ruleStore,
-			accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures())),
+			accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures()), nil),
 			fakes.NewFakeProvisioningStore(),
 		)
 
@@ -1269,7 +1269,7 @@ func TestRouteGetRuleStatuses(t *testing.T) {
 			fakeAIM,
 			NewInMemoryRuleMutator(newFakeSchedulerReader(t).setupStates(fakeAIM), fakeAIM),
 			ruleStore,
-			accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures())),
+			accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures()), nil),
 			fakes.NewFakeProvisioningStore(),
 		)
 
@@ -1407,7 +1407,7 @@ func TestRouteGetRuleStatuses(t *testing.T) {
 				fakeAIM,
 				NewInMemoryRuleMutator(newFakeSchedulerReader(t).setupStates(fakeAIM), fakeAIM),
 				ruleStore,
-				accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures())),
+				accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures()), nil),
 				fakes.NewFakeProvisioningStore(),
 			)
 
@@ -3400,7 +3400,7 @@ func TestRouteGetRuleStatuses(t *testing.T) {
 					fakeAIM,
 					NewInMemoryRuleMutator(newFakeSchedulerReader(t).setupStates(fakeAIM), fakeAIM),
 					ruleStore,
-					accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures())),
+					accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures()), nil),
 					fakes.NewFakeProvisioningStore(),
 				)
 

@@ -856,3 +856,80 @@ func groupByUID(t *testing.T, list []*models.AlertRule) map[string]*models.Alert
 	}
 	return result
 }
+
+func TestRulesAffectingDashboardAnnotations(t *testing.T) {
+	gen := models.RuleGen
+	dashUID := "dash"
+	panelID := int64(7)
+	existing := gen.With(gen.WithAnnotation(models.DashboardIDAnnotation, "10")).GenerateRef()
+	existing.DashboardUID = &dashUID
+	existing.PanelID = &panelID
+
+	changed := func(mutate func(r *models.AlertRule)) RuleDelta {
+		updated := existing.Copy()
+		mutate(updated)
+		return RuleDelta{Existing: existing, New: updated, Diff: existing.Diff(updated, AlertRuleFieldsToIgnoreInDiff[:]...)}
+	}
+
+	for name, mutate := range map[string]func(r *models.AlertRule){
+		"title":     func(r *models.AlertRule) { r.Title += "-changed" },
+		"labels":    func(r *models.AlertRule) { r.Labels = map[string]string{"new": "label"} },
+		"query":     func(r *models.AlertRule) { r.Data = append(r.Data, models.GenerateAlertQuery()) },
+		"dashboard": func(r *models.AlertRule) { other := "other"; r.DashboardUID = &other },
+		"panel":     func(r *models.AlertRule) { other := int64(8); r.PanelID = &other },
+	} {
+		t.Run(name+" change requires authorization", func(t *testing.T) {
+			delta := changed(mutate)
+			require.True(t, delta.AffectsDashboardAnnotations())
+			group := GroupDelta{Update: []RuleDelta{delta}}
+			require.Equal(t, []*models.AlertRule{delta.New}, group.RulesAffectingDashboardAnnotations())
+		})
+	}
+
+	for name, mutate := range map[string]func(r *models.AlertRule){
+		"pause":       func(r *models.AlertRule) { r.IsPaused = !r.IsPaused },
+		"group index": func(r *models.AlertRule) { r.RuleGroupIndex++ },
+		"summary":     func(r *models.AlertRule) { r.Annotations = map[string]string{"summary": "changed"} },
+	} {
+		t.Run(name+" change does not require authorization", func(t *testing.T) {
+			delta := changed(mutate)
+			require.False(t, delta.AffectsDashboardAnnotations())
+			group := GroupDelta{Update: []RuleDelta{delta}}
+			require.Empty(t, group.RulesAffectingDashboardAnnotations())
+		})
+	}
+
+	t.Run("new rules always require authorization", func(t *testing.T) {
+		group := GroupDelta{New: []*models.AlertRule{existing}}
+		require.Equal(t, []*models.AlertRule{existing}, group.RulesAffectingDashboardAnnotations())
+	})
+}
+
+func TestCalculateChangesKeepsAuthorizedDashboardID(t *testing.T) {
+	gen := models.RuleGen
+	orgID := int64(rand.Int32())
+	groupKey := models.GenerateGroupKey(orgID)
+	existing := gen.With(gen.WithGroupKey(groupKey), gen.WithAnnotation(models.DashboardIDAnnotation, "10")).GenerateRef()
+	fakeStore := fakes.NewRuleStore(t)
+	fakeStore.PutRule(context.Background(), existing)
+
+	for name, value := range map[string]*string{"omitted by the client": nil, "forged by the client": new("20")} {
+		t.Run(name, func(t *testing.T) {
+			submitted := existing.Copy()
+			if value == nil {
+				delete(submitted.Annotations, models.DashboardIDAnnotation)
+			} else {
+				submitted.Annotations[models.DashboardIDAnnotation] = *value
+			}
+			changes, err := CalculateChanges(context.Background(), fakeStore, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: *submitted, HasPause: true, HasEditorSettings: true}})
+			require.NoError(t, err)
+			require.True(t, changes.IsEmpty())
+
+			submitted.Title += "-changed"
+			changes, err = CalculateChanges(context.Background(), fakeStore, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: *submitted, HasPause: true, HasEditorSettings: true}})
+			require.NoError(t, err)
+			require.Len(t, changes.Update, 1)
+			require.Equal(t, "10", changes.Update[0].New.Annotations[models.DashboardIDAnnotation])
+		})
+	}
+}

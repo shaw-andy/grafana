@@ -95,7 +95,7 @@ func convertToK8sResource(
 		}
 	}
 
-	for k, v := range rule.Annotations {
+	for k, v := range ngmodels.WithoutServerManagedAnnotations(rule.Annotations) {
 		k8sRule.Spec.Annotations[k] = model.AlertRuleTemplateString(v)
 	}
 

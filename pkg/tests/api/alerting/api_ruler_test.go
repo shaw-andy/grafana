@@ -1057,9 +1057,10 @@ func TestIntegrationRulerRulesFilterByDashboard(t *testing.T) {
 
 	apiClient := newAlertingApiClient(grafanaListedAddr, "grafana", "password")
 
-	dashboardUID := "default"
+	dashboardUID := "alerting-dashboard"
 	// Create the namespace under default organisation (orgID = 1) where we'll save our alerts to.
 	apiClient.CreateFolder(t, "default", "default")
+	apiClient.CreateDashboard(t, dashboardUID, "default", 1)
 
 	interval, err := model.ParseDuration("10s")
 	require.NoError(t, err)

@@ -520,7 +520,7 @@ func (srv RulerSrv) performUpdateAlertRules(ctx context.Context, c *contextmodel
 			return nil
 		}
 
-		err = srv.authz.AuthorizeRuleChanges(tranCtx, c.SignedInUser, groupChanges)
+		err = srv.authorizeRuleChanges(tranCtx, c.SignedInUser, groupChanges)
 		if err != nil {
 			return err
 		}
@@ -634,6 +634,15 @@ func (srv RulerSrv) performUpdateAlertRules(ctx context.Context, c *contextmodel
 	return finalChanges, dbConfig, nil
 }
 
+// authorizeRuleChanges checks that the user is allowed to make the changes, including the dashboard links
+// whose panels state history writes annotations to.
+func (srv RulerSrv) authorizeRuleChanges(ctx context.Context, user identity.Requester, changes *store.GroupDelta) error {
+	if err := srv.authz.AuthorizeRuleChanges(ctx, user, changes); err != nil {
+		return err
+	}
+	return srv.authz.AuthorizeDashboardPanels(ctx, user, changes.RulesAffectingDashboardAnnotations()...)
+}
+
 func changesToResponse(finalChanges *store.GroupDelta) response.Response {
 	body := apimodels.UpdateRuleGroupResponse{
 		Message: "rule group updated successfully",
@@ -708,7 +717,7 @@ func toGettableExtendedRuleNode(r ngmodels.AlertRule, provenanceRecords map[stri
 	gettableExtendedRuleNode.ApiRuleNode = &apimodels.ApiRuleNode{
 		For:           &forDuration,
 		KeepFiringFor: &keepFiringForDuration,
-		Annotations:   r.Annotations,
+		Annotations:   ngmodels.WithoutServerManagedAnnotations(r.Annotations),
 		Labels:        r.Labels,
 	}
 	return gettableExtendedRuleNode

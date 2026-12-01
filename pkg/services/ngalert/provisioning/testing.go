@@ -117,6 +117,7 @@ type fakeRuleAccessControlService struct {
 	CanReadAllRulesFunc            func(ctx context.Context, user identity.Requester) (bool, error)
 	CanWriteAllRulesFunc           func(ctx context.Context, user identity.Requester) (bool, error)
 	HasAccessInFolderFunc          func(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
+	AuthorizeDashboardPanelsFunc   func(ctx context.Context, user identity.Requester, rules ...*models.AlertRule) error
 }
 
 func (s *fakeRuleAccessControlService) RecordCall(method string, args ...interface{}) {
@@ -177,6 +178,20 @@ func (s *fakeRuleAccessControlService) HasAccessInFolder(ctx context.Context, us
 		return s.HasAccessInFolderFunc(ctx, user, folder)
 	}
 	return true, nil
+}
+
+func (s *fakeRuleAccessControlService) AuthorizeDashboardPanels(ctx context.Context, user identity.Requester, rules ...*models.AlertRule) error {
+	if s.AuthorizeDashboardPanelsFunc != nil {
+		return s.AuthorizeDashboardPanelsFunc(ctx, user, rules...)
+	}
+	return nil
+}
+
+func (s *fakeRuleAccessControlService) AuthorizeExistingDashboardPanels(ctx context.Context, user identity.Requester, rules ...*models.AlertRule) error {
+	if s.AuthorizeDashboardPanelsFunc != nil {
+		return s.AuthorizeDashboardPanelsFunc(ctx, user, rules...)
+	}
+	return nil
 }
 
 type fakeAlertRuleNotificationStore struct {

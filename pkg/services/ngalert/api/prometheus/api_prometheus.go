@@ -1309,7 +1309,7 @@ func toRuleGroup(ctx context.Context, log log.Logger, groupKey ngmodels.AlertRul
 			QueriedDatasourceUIDs: extractDatasourceUIDs(rule),
 			Duration:              rule.For.Seconds(),
 			KeepFiringFor:         rule.KeepFiringFor.Seconds(),
-			Annotations:           apimodels.LabelsFromMap(rule.Annotations),
+			Annotations:           apimodels.LabelsFromMap(ngmodels.WithoutServerManagedAnnotations(rule.Annotations)),
 			Rule: apimodels.Rule{
 				UID:        rule.UID,
 				Name:       rule.Title,
