@@ -639,17 +639,33 @@ func (s *UserSync) createUser(ctx context.Context, id *authn.Identity) (*user.Us
 	ctx, span := s.tracer.Start(ctx, "user.sync.createUser")
 	defer span.End()
 
+	// The organization the user is auto-assigned to is resolved once here and
+	// handed to user creation, so the organization whose quota is checked is the
+	// one the user joins. Mapped org roles skip org setup and are joined later by
+	// the org sync hook, so each mapped organization is checked instead.
+	var autoAssignOrgID int64
+	joinOrgIDs := make([]int64, 0, len(id.OrgRoles))
+	if len(id.OrgRoles) > 0 {
+		for orgID := range id.OrgRoles {
+			joinOrgIDs = append(joinOrgIDs, orgID)
+		}
+	} else if s.cfg.AutoAssignOrg {
+		autoAssignOrgID = int64(s.cfg.AutoAssignOrgId)
+		joinOrgIDs = append(joinOrgIDs, autoAssignOrgID)
+	}
+
 	// FIXME(jguer): this should be done in the user service
 	// quota check: we can have quotas on both global and org level
 	// therefore we need to query check quota for both user and org services
-	for _, srv := range []string{user.QuotaTargetSrv, org.QuotaTargetSrv} {
-		limitReached, errLimit := s.quotaService.CheckQuotaReached(ctx, quota.TargetSrv(srv), nil)
-		if errLimit != nil {
-			s.log.FromContext(ctx).Error("Failed to check quota", "error", errLimit)
-			return nil, errSyncUserInternal.Errorf("%w", errGettingUserQuota)
-		}
-		if limitReached {
-			return nil, errSyncUserForbidden.Errorf("%w", errUsersQuotaReached)
+	if err := s.checkQuota(ctx, user.QuotaTargetSrv, nil); err != nil {
+		return nil, err
+	}
+	if err := s.checkQuota(ctx, org.QuotaTargetSrv, nil); err != nil {
+		return nil, err
+	}
+	for _, orgID := range joinOrgIDs {
+		if err := s.checkQuota(ctx, org.QuotaTargetSrv, &quota.ScopeParameters{OrgID: orgID}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -676,6 +692,7 @@ func (s *UserSync) createUser(ctx context.Context, id *authn.Identity) (*user.Us
 		Email:            id.Email,
 		Name:             id.Name,
 		IsAdmin:          isAdmin,
+		OrgID:            autoAssignOrgID,
 		DefaultOrgRole:   defaultOrgRole,
 		SkipOrgSetup:     len(id.OrgRoles) > 0,
 		ExternalAuthInfo: externalAuthInfo,
@@ -689,6 +706,18 @@ func (s *UserSync) createUser(ctx context.Context, id *authn.Identity) (*user.Us
 	}
 
 	return usr, nil
+}
+
+func (s *UserSync) checkQuota(ctx context.Context, srv string, scope *quota.ScopeParameters) error {
+	limitReached, err := s.quotaService.CheckQuotaReached(ctx, quota.TargetSrv(srv), scope)
+	if err != nil {
+		s.log.FromContext(ctx).Error("Failed to check quota", "error", err)
+		return errSyncUserInternal.Errorf("%w", errGettingUserQuota)
+	}
+	if limitReached {
+		return errSyncUserForbidden.Errorf("%w", errUsersQuotaReached)
+	}
+	return nil
 }
 
 func (s *UserSync) shouldSyncExternalAuthInfo(ctx context.Context) bool {
