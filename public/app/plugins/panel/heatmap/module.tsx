@@ -28,7 +28,7 @@ import { HeatmapPanel } from './HeatmapPanel';
 import { YBucketScaleEditor } from './YBucketScaleEditor';
 import { prepareHeatmapData } from './fields';
 import { heatmapChangedHandler, heatmapMigrationHandler } from './migrations';
-import { colorSchemes, quantizeScheme } from './palettes';
+import { colorSchemes, MAX_COLOR_STEPS, MIN_COLOR_STEPS, quantizeScheme } from './palettes';
 import { type Options, HeatmapColorMode, HeatmapColorScale } from './panelcfg.gen';
 import { heatmapSuggestionsSupplier } from './suggestions';
 import { defaultOptions } from './types';
@@ -293,8 +293,8 @@ export const plugin = new PanelPlugin<Options, GraphFieldConfig>(HeatmapPanel)
         defaultValue: defaultOptions.color.steps,
         category,
         settings: {
-          min: 2,
-          max: 128,
+          min: MIN_COLOR_STEPS,
+          max: MAX_COLOR_STEPS,
           step: 1,
         },
       })

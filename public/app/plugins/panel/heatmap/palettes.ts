@@ -66,10 +66,22 @@ type Interpolator = (t: number) => string;
 
 const DEFAULT_SCHEME = colorSchemes.find((scheme) => scheme.name === 'Spectral');
 
+export const MIN_COLOR_STEPS = 2;
+export const MAX_COLOR_STEPS = 128;
+
+// Saved dashboards are not validated against the editor's slider range, so the stored
+// value can be anything JSON allows (including counts too large for `i++` to advance).
+export function clampColorSteps(steps: unknown): number {
+  if (typeof steps !== 'number' || !Number.isFinite(steps)) {
+    return defaultOptions.color.steps;
+  }
+  return Math.min(MAX_COLOR_STEPS, Math.max(MIN_COLOR_STEPS, Math.round(steps)));
+}
+
 export function quantizeScheme(opts: HeatmapColorOptions, theme: GrafanaTheme2): string[] {
   const options = { ...defaultOptions.color, ...opts };
   const palette = [];
-  const steps = (options.steps ?? 128) - 1;
+  const steps = clampColorSteps(options.steps) - 1;
 
   if (opts.mode === HeatmapColorMode.Opacity) {
     const fill = tinycolor(theme.visualization.getColorByName(opts.fill)).toPercentageRgb();
