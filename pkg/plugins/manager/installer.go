@@ -71,6 +71,13 @@ func (m *PluginInstaller) Add(ctx context.Context, pluginID, version string, opt
 	}
 
 	for _, dep := range archive.Dependencies {
+		// Callers authorize the requested plugin only, so an installed dependency
+		// must not be updated or replaced as a side effect of installing it.
+		if _, exists := m.plugin(ctx, dep.ID, ""); exists {
+			m.log.Info("Dependency already installed", "pluginId", dep.ID)
+			continue
+		}
+
 		m.log.Info(fmt.Sprintf("Fetching %s dependency %s...", pluginID, dep.ID))
 
 		err = m.Add(ctx, dep.ID, "", plugins.NewAddOpts(opts.GrafanaVersion(), opts.OS(), opts.Arch(), ""))
