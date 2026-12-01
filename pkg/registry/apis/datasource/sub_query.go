@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 	dsV0 "github.com/grafana/grafana/pkg/apis/datasource/v0alpha1"
 	"github.com/grafana/grafana/pkg/infra/tracing"
+	"github.com/grafana/grafana/pkg/plugins"
 	"github.com/grafana/grafana/pkg/plugins/backendplugin/chunked"
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/web"
@@ -140,7 +141,9 @@ func (r *subQueryREST) Connect(ctx context.Context, name string, opts runtime.Ob
 				Headers:       map[string]string{},
 				Format:        backend.DataFrameFormat_JSON, // encode directly in the plugin
 			}, chunked.NewChunkedHTTPWriter(w)); err != nil {
-				responder.Error(fmt.Errorf("error running chunked query %w", err))
+				_ = tracing.Error(reqSpan, err)
+				m.SetError()
+				responder.Error(publicQueryError(err))
 			}
 			return
 		}
@@ -164,7 +167,7 @@ func (r *subQueryREST) Connect(ctx context.Context, name string, opts runtime.Ob
 			responder.Object(int(backend.StatusBadRequest),
 				&dsV0.QueryDataResponse{QueryDataResponse: backend.QueryDataResponse{Responses: map[string]backend.DataResponse{
 					"A": {
-						Error:       errors.New(e.LogMessage),
+						Error:       errors.New(e.Public().Message),
 						ErrorSource: backend.ErrorSourceDownstream,
 						Status:      backend.StatusBadRequest,
 					},
@@ -176,7 +179,7 @@ func (r *subQueryREST) Connect(ctx context.Context, name string, opts runtime.Ob
 		if err != nil {
 			_ = tracing.Error(reqSpan, err)
 			m.SetError()
-			responder.Error(err)
+			responder.Error(publicQueryError(err))
 			return
 		}
 
@@ -184,4 +187,18 @@ func (r *subQueryREST) Connect(ctx context.Context, name string, opts runtime.Ob
 			&dsV0.QueryDataResponse{QueryDataResponse: *rsp},
 		)
 	}), nil
+}
+
+// publicQueryError converts a plugin query failure into an errutil.Error, which
+// the apiserver renders with its public message only. Any other error type is
+// rendered with its full text, which can name internal hosts and addresses.
+func publicQueryError(err error) errutil.Error {
+	var e errutil.Error
+	if errors.As(err, &e) {
+		return e
+	}
+	if errors.Is(err, context.Canceled) {
+		return plugins.ErrPluginRequestCanceledErrorBase.Errorf("query request canceled: %w", err)
+	}
+	return plugins.ErrPluginRequestFailureErrorBase.Errorf("query request failed: %w", err)
 }
