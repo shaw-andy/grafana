@@ -9,6 +9,7 @@ import { selectors } from '@grafana/e2e-selectors';
 import { config } from '@grafana/runtime';
 import { configureStore } from 'app/store/configureStore';
 
+import { assertCatalogTargetKeepsSession } from '../catalogSessionTarget';
 import { usePluginConfig } from '../hooks/usePluginConfig';
 import { getCatalogPluginMock } from '../mocks/mockHelpers';
 import { PluginTabIds } from '../types';
@@ -152,5 +153,33 @@ describe('PluginDetailsBody', () => {
     const boundary = screen.getByTestId(selectors.components.Plugins.configPage('my-app', 'settings'));
     expect(boundary).toHaveAttribute('data-plugin-id', 'my-app');
     expect(screen.getByText('Config page body')).toBeVisible();
+  });
+
+  it('keeps a catalog slug out of the screenshot request', () => {
+    const base = getCatalogPluginMock({
+      id: '../../../logout?',
+      name: 'Charts',
+      isInstalled: false,
+      latestVersion: '1.0.0',
+    });
+    const plugin = {
+      ...base,
+      details: {
+        ...base.details!,
+        screenshots: [{ path: 'shot.png', name: 'Shot' }],
+      },
+    };
+
+    renderWithStore(
+      <PluginDetailsBody
+        plugin={plugin}
+        info={[]}
+        queryParams={{}}
+        pageId={PluginTabIds.SCREENSHOTS}
+        showDetails={false}
+      />
+    );
+
+    assertCatalogTargetKeepsSession(screen.getByRole('presentation').getAttribute('src') ?? '');
   });
 });

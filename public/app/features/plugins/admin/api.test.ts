@@ -2,7 +2,8 @@ import { getBackendSrv, type MonitoringLogger, setBackendSrv } from '@grafana/ru
 import { installPluginMeta, uninstallPluginMeta, FlagKeys } from '@grafana/runtime/internal';
 import { mockLogger, setTestFlags } from '@grafana/test-utils/unstable';
 
-import { installPlugin, uninstallPlugin } from './api';
+import { GRAFANA_ORIGIN, backendFetchTarget } from './catalogSessionTarget';
+import { getPluginInsights, installPlugin, uninstallPlugin } from './api';
 
 jest.mock('@grafana/runtime/internal', () => {
   const actual = jest.requireActual('@grafana/runtime/internal');
@@ -169,6 +170,22 @@ describe('api', () => {
           { version: '1.5.0' },
           { showErrorAlert: false }
         );
+      });
+    });
+
+    describe('getPluginInsights', () => {
+      it('requests insights for a parent-directory slug without calling logout', async () => {
+        jest.mocked(getBackendSrv().get).mockResolvedValue({});
+
+        await getPluginInsights('../../../../../logout?', '1.0.0');
+
+        const url = String(jest.mocked(getBackendSrv().get).mock.calls[0][0]);
+        const target = backendFetchTarget(url, `${GRAFANA_ORIGIN}/plugins/myorg-safe-panel/`);
+        const path = target.pathname.replace(/\/+$/, '') || '/';
+
+        expect(target.origin).toBe(GRAFANA_ORIGIN);
+        expect(path).not.toBe('/logout');
+        expect(target.searchParams.has('orgId')).toBe(false);
       });
     });
 
