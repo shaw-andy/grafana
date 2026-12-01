@@ -345,6 +345,41 @@ describe('no data', () => {
 
     expect(await screen.findByText('No data source query to run for this rule.')).toBeInTheDocument();
   });
+
+  it('sends an expression of repeated unclosed SQL comment openers to eval within the budget', async () => {
+    const expression = '/*a'.repeat(60_000);
+    const captured: Array<{ data: Array<{ model: { expression?: string } }>; condition: string }> = [];
+
+    server.use(
+      http.post('/api/v1/eval', async ({ request }) => {
+        captured.push((await request.json()) as { data: Array<{ model: { expression?: string } }>; condition: string });
+        return HttpResponse.json<AlertingQueryResponse>({ results: {} });
+      })
+    );
+
+    const rule = makeGrafanaRule([
+      {
+        refId: 'A',
+        datasourceUid: '__expr__',
+        model: {
+          refId: 'A',
+          type: 'sql',
+          datasource: { type: '__expr__', uid: '__expr__' },
+          expression,
+        },
+      },
+    ]);
+
+    const started = performance.now();
+    render(<QueryAndCondition rule={rule} />);
+
+    await waitFor(() => expect(captured.length).toBeGreaterThan(0), { timeout: 15_000 });
+
+    expect(captured[0]?.condition).toBe('A');
+    expect(captured[0]?.data).toHaveLength(1);
+    expect(captured[0]?.data[0]?.model.expression).toBe(expression);
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
 });
 
 // ---------------------------------------------------------------------------
