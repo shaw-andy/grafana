@@ -53,7 +53,13 @@ func Authorize(ctx context.Context, ac AccessControlService, attr authorizer.Att
 			return deny(err)
 		}
 	case "list":
-		if err := ac.AuthorizeReadSome(ctx, user); err != nil {
+		// A metadata.name field selector sets the name on list requests; authorize it like a get of that rule.
+		// Results are additionally filtered by read scope in the storage.
+		if uid != "" {
+			if err := ac.AuthorizeReadByUID(ctx, user, uid); err != nil {
+				return deny(err)
+			}
+		} else if err := ac.AuthorizeReadSome(ctx, user); err != nil {
 			return deny(err)
 		}
 	case "create":
