@@ -125,27 +125,22 @@ export function parseRefsFromSqlExpression(input: string): string[] {
   // Remove any comment lines
   const lines = input.split('\n');
   const nonCommentLines = lines.filter((line) => !line.trim().startsWith('--'));
-  const noComments = nonCommentLines.join(' ');
+  const noComments = removeBlockComments(nonCommentLines.join(' '));
 
-  const query = noComments
-    // Normalize whitespace
-    .replace(/\s+/g, ' ')
-    // Remove any potential multi line comments
-    .replace(/\/\*[\s\S]*?\*\//g, '');
+  // Normalize whitespace after removing comments so they leave no runs of spaces behind
+  const query = noComments.replace(/\s+/g, ' ');
 
   // Extract CTE names to exclude them from table references
   const cteNames = parseCteNames(query);
 
   const tableMatches = [];
 
-  // Extract tables after FROM - case insensitive with /i flag
-  // Terminate on: SQL keywords, closing paren (for CTEs/subqueries), or end of string
-  const fromRegex = /from\s+([^;)]*?)(?:\s+(?:join|where|group|having|order|limit|on|select)|\)|$)/gi;
-
-  for (const match of query.matchAll(fromRegex)) {
-    const fromClause = match[1].trim();
+  for (const fromClause of parseFromClauses(query)) {
     // Handle comma-separated tables
-    const tables = fromClause.split(',').map((t) => t.trim());
+    const tables = fromClause
+      .trim()
+      .split(',')
+      .map((t) => t.trim());
     for (const table of tables) {
       tableMatches.push(cleanTableName(table));
     }
@@ -171,25 +166,230 @@ export function parseRefsFromSqlExpression(input: string): string[] {
 function parseCteNames(query: string): Set<string> {
   const cteNames = new Set<string>();
 
-  // Match the WITH clause - handles both regular and RECURSIVE CTEs
-  const withMatch = query.match(/^\s*with\s+(?:recursive\s+)?(.*?)(?:\s+select\s)/i);
+  const withClause = getWithClause(query);
 
-  if (!withMatch) {
+  if (withClause === undefined) {
     return cteNames;
   }
 
-  const withClause = withMatch[1];
-
-  // Match CTE names - they appear before "AS" keyword followed by opening paren
-  // This handles: cte_name AS (, "quoted_name" AS (
-  const cteNameRegex = /([a-zA-Z0-9_]+|"[^"]+"|'[^']+')\s+as\s*\(/gi;
-
-  for (const match of withClause.matchAll(cteNameRegex)) {
-    const cteName = match[1].replace(/['"]/g, '').toLowerCase();
-    cteNames.add(cteName);
+  for (const name of parseCteDefinitionNames(withClause)) {
+    cteNames.add(name.replace(/['"]/g, '').toLowerCase());
   }
 
   return cteNames;
+}
+
+// The SQL helpers below scan by hand instead of using regular expressions: the expression text is
+// user-controlled and parsed while the rule editor renders, and backtracking patterns over it take
+// quadratic time.
+
+const FROM_CLAUSE_TERMINATORS = ['join', 'where', 'group', 'having', 'order', 'limit', 'on', 'select'];
+
+function isWhitespace(char: string | undefined): boolean {
+  return char !== undefined && /\s/.test(char);
+}
+
+function isIdentifierChar(char: string | undefined): boolean {
+  return char !== undefined && /[a-zA-Z0-9_]/.test(char);
+}
+
+function skipWhitespace(text: string, index: number): number {
+  while (index < text.length && isWhitespace(text[index])) {
+    index++;
+  }
+  return index;
+}
+
+// ASCII case-insensitive comparison, `word` must be lowercase
+function hasWordAt(text: string, index: number, word: string): boolean {
+  if (index + word.length > text.length) {
+    return false;
+  }
+  for (let i = 0; i < word.length; i++) {
+    const code = text.charCodeAt(index + i);
+    const lowerCode = code >= 65 && code <= 90 ? code + 32 : code;
+    if (lowerCode !== word.charCodeAt(i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function removeBlockComments(text: string): string {
+  const parts: string[] = [];
+  let position = 0;
+
+  while (position < text.length) {
+    const start = text.indexOf('/*', position);
+    if (start === -1) {
+      break;
+    }
+    const end = text.indexOf('*/', start + 2);
+    if (end === -1) {
+      break;
+    }
+    parts.push(text.slice(position, start));
+    position = end + 2;
+  }
+
+  parts.push(text.slice(position));
+  return parts.join('');
+}
+
+/**
+ * Returns the text following each FROM, up to the next clause keyword, closing parenthesis or end of the query.
+ * A FROM that reaches a semicolon before any of those yields nothing.
+ */
+function parseFromClauses(query: string): string[] {
+  const clauses: string[] = [];
+  let position = 0;
+
+  while (position < query.length) {
+    if (!hasWordAt(query, position, 'from') || !isWhitespace(query[position + 4])) {
+      position++;
+      continue;
+    }
+
+    const clauseStart = skipWhitespace(query, position + 4);
+    const clause = scanFromClause(query, clauseStart);
+
+    if (clause.end === undefined) {
+      // every FROM between here and the semicolon would stop at the same semicolon
+      position = clause.next;
+      continue;
+    }
+
+    clauses.push(query.slice(clauseStart, clause.end));
+    position = clause.next;
+  }
+
+  return clauses;
+}
+
+function scanFromClause(query: string, start: number): { end?: number; next: number } {
+  let cursor = start;
+
+  while (cursor < query.length) {
+    const char = query[cursor];
+
+    if (char === ';') {
+      return { next: cursor + 1 };
+    }
+    if (char === ')') {
+      return { end: cursor, next: cursor + 1 };
+    }
+    if (isWhitespace(char)) {
+      const wordStart = skipWhitespace(query, cursor);
+      const keyword = FROM_CLAUSE_TERMINATORS.find((terminator) => hasWordAt(query, wordStart, terminator));
+      if (keyword) {
+        return { end: cursor, next: wordStart + keyword.length };
+      }
+      cursor = wordStart;
+      continue;
+    }
+    cursor++;
+  }
+
+  return { end: query.length, next: query.length };
+}
+
+/**
+ * Returns the CTE definitions of a query starting with WITH (or WITH RECURSIVE), up to the main SELECT.
+ */
+function getWithClause(query: string): string | undefined {
+  const withStart = skipWhitespace(query, 0);
+  if (!hasWordAt(query, withStart, 'with') || !isWhitespace(query[withStart + 4])) {
+    return undefined;
+  }
+
+  const afterWith = skipWhitespace(query, withStart + 4);
+
+  if (hasWordAt(query, afterWith, 'recursive') && isWhitespace(query[afterWith + 9])) {
+    const afterRecursive = skipWhitespace(query, afterWith + 9);
+    const selectIndex = findMainSelect(query, afterRecursive);
+    if (selectIndex !== -1) {
+      return query.slice(afterRecursive, selectIndex);
+    }
+  }
+
+  const selectIndex = findMainSelect(query, afterWith);
+  return selectIndex === -1 ? undefined : query.slice(afterWith, selectIndex);
+}
+
+// Index of the first whitespace at or after `start` that is followed by SELECT and another whitespace
+function findMainSelect(query: string, start: number): number {
+  let cursor = start;
+
+  while (cursor < query.length) {
+    if (!isWhitespace(query[cursor])) {
+      cursor++;
+      continue;
+    }
+    const wordStart = skipWhitespace(query, cursor);
+    if (hasWordAt(query, wordStart, 'select') && isWhitespace(query[wordStart + 6])) {
+      return cursor;
+    }
+    cursor = wordStart;
+  }
+
+  return -1;
+}
+
+/**
+ * CTE names appear before the "AS" keyword followed by an opening paren.
+ * This handles: cte_name AS (, "quoted_name" AS (, 'quoted_name' AS (
+ */
+function parseCteDefinitionNames(withClause: string): string[] {
+  const names: string[] = [];
+  let position = 0;
+
+  while (position < withClause.length) {
+    const char = withClause[position];
+    let nameEnd: number | undefined;
+
+    if (isIdentifierChar(char)) {
+      nameEnd = position;
+      while (isIdentifierChar(withClause[nameEnd])) {
+        nameEnd++;
+      }
+    } else if (char === '"' || char === "'") {
+      const closingQuote = withClause.indexOf(char, position + 1);
+      if (closingQuote > position + 1) {
+        nameEnd = closingQuote + 1;
+      }
+    }
+
+    if (nameEnd === undefined) {
+      position++;
+      continue;
+    }
+
+    const afterParen = skipAsParen(withClause, nameEnd);
+    if (afterParen !== -1) {
+      names.push(withClause.slice(position, nameEnd));
+      position = afterParen;
+    } else if (isIdentifierChar(char)) {
+      // a shorter suffix of the same identifier is followed by the same text, so it cannot match either
+      position = nameEnd;
+    } else {
+      position++;
+    }
+  }
+
+  return names;
+}
+
+// Index just past a following `<whitespace>AS<optional whitespace>(`, or -1 if there is none
+function skipAsParen(text: string, index: number): number {
+  if (!isWhitespace(text[index])) {
+    return -1;
+  }
+  const asStart = skipWhitespace(text, index);
+  if (!hasWordAt(text, asStart, 'as')) {
+    return -1;
+  }
+  const parenIndex = skipWhitespace(text, asStart + 2);
+  return text[parenIndex] === '(' ? parenIndex + 1 : -1;
 }
 
 // Helper function to clean table names
