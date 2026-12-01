@@ -283,16 +283,20 @@ const HeatmapHoverCell = ({
   }
 
   if (mode === TooltipDisplayMode.Multi && !isPinned) {
-    let xVal = xField.values[index];
+    const xVals = xField.values;
+    const xVal = xVals[index];
     let fromIdx = index;
     let toIdx = index;
 
-    while (xField.values[fromIdx - 1] === xVal) {
-      fromIdx--;
-    }
+    // Missing x values (e.g. a short column padded with undefined) never group with neighbors
+    if (xVal != null) {
+      while (fromIdx > 0 && xVals[fromIdx - 1] === xVal) {
+        fromIdx--;
+      }
 
-    while (xField.values[toIdx + 1] === xVal) {
-      toIdx++;
+      while (toIdx < xVals.length - 1 && xVals[toIdx + 1] === xVal) {
+        toIdx++;
+      }
     }
 
     const vals: VizTooltipItem[] = getDisplayData(fromIdx, toIdx);

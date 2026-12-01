@@ -11,10 +11,13 @@ export function renderHistogram(
 
   if (histCtx != null) {
     const barsGap = 1;
+    const xVal = xVals[index];
     let fromIdx = index;
 
-    while (xVals[fromIdx - 1] === xVals[index]) {
-      fromIdx--;
+    if (xVal != null) {
+      while (fromIdx > 0 && xVals[fromIdx - 1] === xVal) {
+        fromIdx--;
+      }
     }
 
     let toIdx = fromIdx + yBucketCount;
