@@ -226,6 +226,17 @@ func (moa *MultiOrgAlertmanager) setupClustering(cfg *setting.Cfg) error {
 	const settleTimeout = alertingCluster.DefaultGossipInterval * 10
 	// Redis setup.
 	if cfg.UnifiedAlerting.HARedisAddr != "" {
+		// Every client that can publish on the Redis server reaches all peers,
+		// so an unauthenticated or plaintext connection is refused.
+		if cfg.UnifiedAlerting.HARedisPassword == "" {
+			return errors.New("unable to initialize redis: ha_redis_password must be set when ha_redis_address is configured")
+		}
+		if !cfg.UnifiedAlerting.HARedisTLSEnabled {
+			return errors.New("unable to initialize redis: ha_redis_tls_enabled must be true when ha_redis_address is configured")
+		}
+		if cfg.SecretKey == "" {
+			clusterLogger.Warn("security.secret_key is empty, cluster messages are authenticated with the Redis password only")
+		}
 		redisPeer, err := newRedisPeer(redisConfig{
 			addr:             cfg.UnifiedAlerting.HARedisAddr,
 			name:             cfg.UnifiedAlerting.HARedisPeerName,
@@ -241,6 +252,7 @@ func (moa *MultiOrgAlertmanager) setupClustering(cfg *setting.Cfg) error {
 			masterName:       cfg.UnifiedAlerting.HARedisSentinelMasterName,
 			sentinelUsername: cfg.UnifiedAlerting.HARedisSentinelUsername,
 			sentinelPassword: cfg.UnifiedAlerting.HARedisSentinelPassword,
+			signingSecret:    cfg.SecretKey,
 		}, clusterLogger, moa.metrics.Registerer, cfg.UnifiedAlerting.HAPushPullInterval)
 		if err != nil {
 			return fmt.Errorf("unable to initialize redis: %w", err)

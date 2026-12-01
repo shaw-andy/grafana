@@ -37,6 +37,10 @@ type redisConfig struct {
 
 	tlsEnabled bool
 	tls        dstls.ClientConfig
+
+	// signingSecret is mixed with the password to derive the key that
+	// authenticates messages between peers.
+	signingSecret string
 }
 
 const (
@@ -64,6 +68,7 @@ type redisPeer struct {
 	redis     redis.UniversalClient
 	prefix    string
 	logger    log.Logger
+	signer    *redisMessageSigner
 	states    map[string]alertingCluster.State
 	subs      map[string]*redis.PubSub
 	statesMtx sync.RWMutex
@@ -141,6 +146,7 @@ func newRedisPeer(cfg redisConfig, logger log.Logger, reg prometheus.Registerer,
 		name:             name,
 		redis:            rdb,
 		logger:           logger,
+		signer:           newRedisMessageSigner(cfg.signingSecret, cfg.password),
 		states:           map[string]alertingCluster.State{},
 		subs:             map[string]*redis.PubSub{},
 		pushPullInterval: pushPullInterval,
@@ -463,35 +469,46 @@ func (p *redisPeer) AddState(key string, state alertingCluster.State, _ promethe
 	defer p.statesMtx.Unlock()
 	p.states[key] = state
 	// As we also want to get the state from other nodes, we subscribe to the key.
-	sub := p.redis.Subscribe(context.Background(), p.withPrefix(key))
-	go p.receiveLoop(sub)
+	channel := p.withPrefix(key)
+	sub := p.redis.Subscribe(context.Background(), channel)
+	go p.receiveLoop(key, channel, sub)
 	p.subsMtx.Lock()
 	p.subs[key] = sub
 	p.subsMtx.Unlock()
 	resolved := alertingCluster.ResolveOptions(opts...)
-	return newRedisChannel(p, key, p.withPrefix(key), update, resolved.QueueSize)
+	return newRedisChannel(p, key, channel, update, resolved.QueueSize)
 }
 
-func (p *redisPeer) receiveLoop(channel *redis.PubSub) {
+func (p *redisPeer) receiveLoop(key, channel string, sub *redis.PubSub) {
 	for {
 		select {
 		case <-p.shutdownc:
 			return
-		case data := <-channel.Channel():
-			p.mergePartialState([]byte(data.Payload))
+		case data := <-sub.Channel():
+			p.mergePartialState(key, channel, []byte(data.Payload))
 		default:
 			time.Sleep(waitForMsgIdle)
 		}
 	}
 }
 
-func (p *redisPeer) mergePartialState(buf []byte) {
+func (p *redisPeer) mergePartialState(key, channel string, msg []byte) {
 	p.messagesReceived.WithLabelValues(update).Inc()
-	p.messagesReceivedSize.WithLabelValues(update).Add(float64(len(buf)))
+	p.messagesReceivedSize.WithLabelValues(update).Add(float64(len(msg)))
+
+	buf, err := p.signer.verify(channel, msg)
+	if err != nil {
+		p.logger.Warn("Rejecting unauthenticated broadcast message", "err", err, "channel", channel)
+		return
+	}
 
 	var part alertingClusterPB.Part
 	if err := proto.Unmarshal(buf, &part); err != nil {
 		p.logger.Warn("Error decoding the received broadcast message", "err", err)
+		return
+	}
+	if part.Key != key {
+		p.logger.Warn("Rejecting broadcast message for a different state key", "channel", channel, "key", part.Key)
 		return
 	}
 
@@ -566,9 +583,16 @@ func (p *redisPeer) fullStateSyncReceiveLoop() {
 	}
 }
 
-func (p *redisPeer) mergeFullState(buf []byte) {
+func (p *redisPeer) mergeFullState(msg []byte) {
 	p.messagesReceived.WithLabelValues(fullState).Inc()
-	p.messagesReceivedSize.WithLabelValues(fullState).Add(float64(len(buf)))
+	p.messagesReceivedSize.WithLabelValues(fullState).Add(float64(len(msg)))
+
+	channel := p.withPrefix(fullStateChannel)
+	buf, err := p.signer.verify(channel, msg)
+	if err != nil {
+		p.logger.Warn("Rejecting unauthenticated remote state", "err", err, "channel", channel)
+		return
+	}
 
 	var fs alertingClusterPB.FullState
 	if err := proto.Unmarshal(buf, &fs); err != nil {
@@ -593,7 +617,8 @@ func (p *redisPeer) mergeFullState(buf []byte) {
 }
 
 func (p *redisPeer) fullStateSyncPublish() {
-	pub := p.redis.Publish(context.Background(), p.withPrefix(fullStateChannel), p.LocalState())
+	channel := p.withPrefix(fullStateChannel)
+	pub := p.redis.Publish(context.Background(), channel, p.signer.sign(channel, p.LocalState()))
 	if pub.Err() != nil {
 		p.messagesPublishFailures.WithLabelValues(fullState, reasonRedisIssue).Inc()
 		p.logger.Error("Error publishing a message to redis", "err", pub.Err(), "channel", p.withPrefix(fullStateChannel))

@@ -39,7 +39,7 @@ func (c *RedisChannel) handleMessages() {
 		case <-c.p.shutdownc:
 			return
 		case b := <-c.msgc:
-			pub := c.p.redis.Publish(context.Background(), c.channel, string(b))
+			pub := c.p.redis.Publish(context.Background(), c.channel, c.p.signer.sign(c.channel, b))
 			// An error here might not be as critical as one might think on first sight.
 			// The state will eventually be propagated to other members by the full sync.
 			if pub.Err() != nil {

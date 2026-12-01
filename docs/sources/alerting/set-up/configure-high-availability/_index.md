@@ -82,10 +82,11 @@ Memberlist is the preferred option for high availability. Use Redis only in envi
 1. Set `ha_redis_address` to the Redis server address or addresses Grafana should connect to. It can be a single Redis address if using Redis standalone, or a list of comma-separated addresses if using Redis Cluster or Sentinel.
 1. Optional: Set `ha_redis_cluster_mode_enabled` to `true` if you are using Redis Cluster.
 1. Optional: Set `ha_redis_sentinel_mode_enabled` to `true` if you are using Redis Sentinel. Also set `ha_redis_sentinel_master_name` to the Redis Sentinel master name.
-1. Optional: Set the username and password if authentication is enabled on the Redis server using `ha_redis_username` and `ha_redis_password`.
+1. Set `ha_redis_password` to the password of the Redis server, and `ha_redis_username` if the server uses ACL users. Grafana refuses to start when `ha_redis_address` is set without a password.
 1. Optional: Set the username and password if authentication is enabled on Redis Sentinel using `ha_redis_sentinel_username` and `ha_redis_sentinel_password`.
 1. Optional: Set `ha_redis_prefix` to something unique if you plan to share the Redis server with multiple Grafana instances.
-1. Optional: Set `ha_redis_tls_enabled` to `true` and configure the corresponding `ha_redis_tls_*` fields to secure communications between Grafana and Redis with Transport Layer Security (TLS).
+1. Set `ha_redis_tls_enabled` to `true` and configure the corresponding `ha_redis_tls_*` fields to secure communications between Grafana and Redis with Transport Layer Security (TLS). Grafana refuses to start when `ha_redis_address` is set without TLS.
+1. Make sure every Grafana instance uses the same `secret_key` in the `[security]` section and the same `ha_redis_password`. Grafana derives the key that signs messages between instances from these values and ignores messages with a missing or invalid signature.
 1. Set `[ha_advertise_address]` to `ha_advertise_address = "${POD_IP}:9094"`. This is required if the instance doesn't have an IP address that is part of RFC 6890 with a default route.
 
 For a demo, see this [example using Docker Compose](https://github.com/grafana/alerting-ha-docker-examples/tree/main/redis).
