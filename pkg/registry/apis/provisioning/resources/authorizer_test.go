@@ -3,6 +3,7 @@ package resources
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -721,28 +724,73 @@ func TestAuthorizeCreateAllSupported(t *testing.T) {
 }
 
 func TestAuthorizeDeleteAllSupported(t *testing.T) {
-	t.Run("authorized - checks delete on all supported resources at root", func(t *testing.T) {
+	t.Run("authorized - checks delete on an unknown object in an unknown folder for every kind", func(t *testing.T) {
 		repo := &provisioning.Repository{
 			ObjectMeta: metav1.ObjectMeta{Name: "my-repo"},
 		}
 		mockAccess := auth.NewMockAccessChecker(t)
 
+		var names, folders []string
 		for _, kind := range []schema.GroupVersionResource{DashboardResource, FolderResource} {
 			mockAccess.On("Check", mock.Anything, mock.MatchedBy(func(req authlib.CheckRequest) bool {
 				return req.Group == kind.Group &&
 					req.Resource == kind.Resource &&
 					req.Verb == utils.VerbDelete
-			}), "").Return(nil).Once()
+			}), mock.AnythingOfType("string")).Run(func(args mock.Arguments) {
+				names = append(names, args.Get(1).(authlib.CheckRequest).Name)
+				folders = append(folders, args.String(2))
+			}).Return(nil).Once()
 		}
 
 		authorizer := NewAuthorizer(repo, nil, mockAccess, authTestClients(t), false)
 		err := authorizer.AuthorizeDeleteAllSupported(context.Background())
 
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		mockAccess.AssertExpectations(t)
+		// An empty name and folder is a capability probe that a grant on a single
+		// folder satisfies, so both must be set.
+		require.Len(t, names, 2)
+		for i := range names {
+			require.NotEmpty(t, names[i])
+			require.NotEmpty(t, folders[i])
+		}
 	})
 
-	t.Run("unauthorized on first resource - returns error immediately", func(t *testing.T) {
+	t.Run("each call uses a fresh name and folder", func(t *testing.T) {
+		repo := &provisioning.Repository{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-repo"},
+		}
+		mockAccess := auth.NewMockAccessChecker(t)
+
+		var folders []string
+		mockAccess.On("Check", mock.Anything, mock.Anything, mock.AnythingOfType("string")).Run(func(args mock.Arguments) {
+			folders = append(folders, args.String(2))
+		}).Return(nil)
+
+		authorizer := NewAuthorizer(repo, nil, mockAccess, authTestClients(t), false)
+		require.NoError(t, authorizer.AuthorizeDeleteAllSupported(context.Background()))
+		require.NoError(t, authorizer.AuthorizeDeleteAllSupported(context.Background()))
+
+		require.Len(t, folders, 4)
+		require.NotEqual(t, folders[0], folders[2])
+	})
+
+	t.Run("forbidden on first resource - returns forbidden immediately", func(t *testing.T) {
+		repo := &provisioning.Repository{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-repo"},
+		}
+		mockAccess := auth.NewMockAccessChecker(t)
+		mockAccess.On("Check", mock.Anything, mock.Anything, mock.Anything).
+			Return(apierrors.NewForbidden(DashboardResource.GroupResource(), "x", errors.New("denied"))).Once()
+
+		authorizer := NewAuthorizer(repo, nil, mockAccess, authTestClients(t), false)
+		err := authorizer.AuthorizeDeleteAllSupported(context.Background())
+
+		require.Error(t, err)
+		require.True(t, apierrors.IsForbidden(err))
+	})
+
+	t.Run("other errors are returned as is", func(t *testing.T) {
 		repo := &provisioning.Repository{
 			ObjectMeta: metav1.ObjectMeta{Name: "my-repo"},
 		}
@@ -752,7 +800,7 @@ func TestAuthorizeDeleteAllSupported(t *testing.T) {
 		authorizer := NewAuthorizer(repo, nil, mockAccess, authTestClients(t), false)
 		err := authorizer.AuthorizeDeleteAllSupported(context.Background())
 
-		assert.Error(t, err)
+		require.ErrorIs(t, err, assert.AnError)
 	})
 }
 

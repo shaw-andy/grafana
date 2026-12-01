@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/google/uuid"
 	authlib "github.com/grafana/authlib/types"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/grafana/grafana/apps/provisioning/pkg/apis/auth"
@@ -102,10 +104,11 @@ type Authorizer interface {
 	// folder. For instance-scoped repositories the check runs against the root folder.
 	AuthorizeCreateAllSupported(ctx context.Context) error
 
-	// AuthorizeDeleteAllSupported checks if the current user has delete permission
-	// on every supported provisioning resource type at the root level. This is used
-	// before operations that remove all resources (e.g. a full migration, which
-	// deletes the migrated resources from the instance).
+	// AuthorizeDeleteAllSupported checks if the current user has a namespace-wide
+	// (wildcard) delete grant on every supported provisioning resource type. This
+	// is used before operations that remove all resources (e.g. a full migration,
+	// which deletes the migrated resources from the instance). Delete permission
+	// on some folders or objects is not sufficient.
 	AuthorizeDeleteAllSupported(ctx context.Context) error
 
 	// AuthorizeUpdateFolder checks if the current user has permission to update
@@ -545,9 +548,20 @@ func (a *ProvisioningAuthorizer) AuthorizeCreateAllSupported(ctx context.Context
 	return nil
 }
 
-// AuthorizeDeleteAllSupported checks if the current user has delete permission
-// on every supported provisioning resource type at the root level.
+// AuthorizeDeleteAllSupported checks if the current user holds a namespace-wide
+// delete grant on every supported provisioning resource type.
+//
+// Callers delete whatever resources exist when the job later runs as the
+// provisioning identity, so a grant covering only some folders or objects is not
+// enough. A check without a name and folder cannot be used for this: the
+// authorization service treats it as a capability probe and allows it when the
+// user can delete in any single scope. Instead each kind is checked against a
+// freshly generated object name inside a freshly generated folder, which no
+// object- or folder-scoped grant can match, so only a wildcard grant allows it.
 func (a *ProvisioningAuthorizer) AuthorizeDeleteAllSupported(ctx context.Context) error {
+	name := uuid.NewString()
+	folder := uuid.NewString()
+
 	for _, kind := range a.clients.SupportedResources() {
 		_, gvr, err := a.clients.ForKind(ctx, schema.GroupVersionKind{Group: kind.Group, Kind: kind.Kind})
 		if err != nil {
@@ -556,8 +570,13 @@ func (a *ProvisioningAuthorizer) AuthorizeDeleteAllSupported(ctx context.Context
 		if err := a.access.Check(ctx, authlib.CheckRequest{
 			Group:    gvr.Group,
 			Resource: gvr.Resource,
+			Name:     name,
 			Verb:     utils.VerbDelete,
-		}, ""); err != nil {
+		}, folder); err != nil {
+			if apierrors.IsForbidden(err) {
+				return apierrors.NewForbidden(gvr.GroupResource(), "",
+					fmt.Errorf("delete permission on all %s is required", gvr.Resource))
+			}
 			return err
 		}
 	}
