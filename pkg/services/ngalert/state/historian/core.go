@@ -79,13 +79,16 @@ func labelFingerprint(labels data.Labels) string {
 type PanelKey struct {
 	orgID   int64
 	dashUID string
+	// dashID is the internal ID of the dashboard that was authorized for dashUID, or 0 if none was.
+	dashID  int64
 	panelID int64
 }
 
-func NewPanelKey(orgID int64, dashUID string, panelID int64) PanelKey {
+func NewPanelKey(orgID int64, dashUID string, dashID int64, panelID int64) PanelKey {
 	return PanelKey{
 		orgID:   orgID,
 		dashUID: dashUID,
+		dashID:  dashID,
 		panelID: panelID,
 	}
 }
@@ -93,7 +96,7 @@ func NewPanelKey(orgID int64, dashUID string, panelID int64) PanelKey {
 // PanelKey attempts to get the key of the panel attached to the given rule. Returns nil if the rule is not attached to a panel.
 func parsePanelKey(rule history_model.RuleMeta, logger log.Logger) *PanelKey {
 	if rule.DashboardUID != "" {
-		key := NewPanelKey(rule.OrgID, rule.DashboardUID, rule.PanelID)
+		key := NewPanelKey(rule.OrgID, rule.DashboardUID, rule.DashboardID, rule.PanelID)
 		return &key
 	}
 	return nil

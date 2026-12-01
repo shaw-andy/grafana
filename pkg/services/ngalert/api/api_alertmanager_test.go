@@ -562,7 +562,7 @@ func createSut(t *testing.T) AlertmanagerSrv {
 	log := log.NewNopLogger()
 	ac := acimpl.ProvideAccessControl(featuremgmt.WithFeatures())
 	ruleStore := ngfakes.NewRuleStore(t)
-	ruleAuthzService := accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures()))
+	ruleAuthzService := accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures()), nil)
 	return AlertmanagerSrv{
 		mam:            mam,
 		crypto:         mam.Crypto,

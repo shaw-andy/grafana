@@ -59,7 +59,7 @@ func ProvisionedAlertRuleFromAlertRule(rule models.AlertRule, provenance models.
 		Updated:                     rule.Updated,
 		NoDataState:                 definitions.NoDataState(rule.NoDataState),          // TODO there may be a validation
 		ExecErrState:                definitions.ExecutionErrorState(rule.ExecErrState), // TODO there may be a validation
-		Annotations:                 rule.Annotations,
+		Annotations:                 models.WithoutServerManagedAnnotations(rule.Annotations),
 		Labels:                      rule.Labels,
 		Provenance:                  definitions.Provenance(provenance), // TODO validate enum conversion?
 		IsPaused:                    rule.IsPaused,
@@ -195,7 +195,8 @@ func AlertRuleExportFromAlertRule(rule models.AlertRule) (definitions.AlertRuleE
 		IsPaused: rule.IsPaused,
 	}
 	if rule.Annotations != nil {
-		result.Annotations = &rule.Annotations
+		annotations := models.WithoutServerManagedAnnotations(rule.Annotations)
+		result.Annotations = &annotations
 	}
 	if rule.Labels != nil {
 		result.Labels = &rule.Labels

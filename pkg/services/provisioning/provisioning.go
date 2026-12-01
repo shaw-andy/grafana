@@ -413,7 +413,7 @@ func (ps *ProvisioningServiceImpl) ProvisionAlerting(ctx context.Context) error 
 		ps.Cfg.UnifiedAlerting.RulesPerRuleGroupLimit,
 		ps.log,
 		notifier.NewCachedNotificationSettingsValidationService(ps.alertingStore),
-		alertingauthz.NewRuleService(ps.ac),
+		alertingauthz.NewRuleService(ps.ac, ps.dashboardService),
 		ps.ruleMutationValidator,
 	)
 	var features featuremgmt.FeatureToggles

@@ -24,16 +24,18 @@ const (
 type RuleService struct {
 	genericService
 	notificationSettingsAuth notificationSettingsAuth
+	dashboards               DashboardGetter
 }
 
 type notificationSettingsAuth interface {
 	AuthorizeRead(context.Context, identity.Requester, *models.ContactPointRouting) error
 }
 
-func NewRuleService(ac accesscontrol.AccessControl) *RuleService {
+func NewRuleService(ac accesscontrol.AccessControl, dashboards DashboardGetter) *RuleService {
 	return &RuleService{
 		genericService:           genericService{ac: ac},
 		notificationSettingsAuth: NewReceiverAccess[*models.ContactPointRouting](ac, true),
+		dashboards:               dashboards,
 	}
 }
 

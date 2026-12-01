@@ -1100,7 +1100,7 @@ func createService(store *fakes.RuleStore, _userService *usertest.FakeUserServic
 		cfg: &setting.UnifiedAlertingSettings{
 			BaseInterval: 10 * time.Second,
 		},
-		authz:              accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures())),
+		authz:              accesscontrol.NewRuleService(acimpl.ProvideAccessControl(featuremgmt.WithFeatures()), nil),
 		amConfigStore:      &fakeAMRefresher{},
 		amRefresher:        &fakeAMRefresher{},
 		userService:        userService,

@@ -174,6 +174,8 @@ var provisionerUser = func(orgID int64) identity.Requester {
 			{Action: accesscontrol.ActionAlertingReceiversDelete, Scope: alert_models.ScopeReceiversAll},
 			// Required for updating protected fields in contact points
 			{Action: accesscontrol.ActionAlertingReceiversUpdateProtected, Scope: alert_models.ScopeReceiversAll},
+			// Required for rules linked to a dashboard panel, whose state history is written as annotations on that dashboard
+			{Action: accesscontrol.ActionAnnotationsCreate, Scope: dashboards.ScopeDashboardsAll},
 		},
 	)
 }

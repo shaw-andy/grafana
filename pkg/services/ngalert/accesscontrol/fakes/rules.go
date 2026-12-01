@@ -35,6 +35,7 @@ type FakeRuleService struct {
 	AuthorizeAccessInFolderFunc               func(context.Context, identity.Requester, models.Namespaced) error
 	AuthorizeRuleChangesFunc                  func(context.Context, identity.Requester, *store.GroupDelta) error
 	CanReadAllRulesFunc                       func(context.Context, identity.Requester) (bool, error)
+	AuthorizeDashboardPanelsFunc              func(context.Context, identity.Requester, ...*models.AlertRule) error
 
 	Calls []Call
 }
@@ -117,4 +118,20 @@ func (s *FakeRuleService) CanReadAllRules(ctx context.Context, user identity.Req
 		return s.CanReadAllRulesFunc(ctx, user)
 	}
 	return false, nil
+}
+
+func (s *FakeRuleService) AuthorizeDashboardPanels(ctx context.Context, user identity.Requester, rules ...*models.AlertRule) error {
+	s.Calls = append(s.Calls, Call{"AuthorizeDashboardPanels", []interface{}{ctx, user, rules}})
+	if s.AuthorizeDashboardPanelsFunc != nil {
+		return s.AuthorizeDashboardPanelsFunc(ctx, user, rules...)
+	}
+	return nil
+}
+
+func (s *FakeRuleService) AuthorizeExistingDashboardPanels(ctx context.Context, user identity.Requester, rules ...*models.AlertRule) error {
+	s.Calls = append(s.Calls, Call{"AuthorizeExistingDashboardPanels", []interface{}{ctx, user, rules}})
+	if s.AuthorizeDashboardPanelsFunc != nil {
+		return s.AuthorizeDashboardPanelsFunc(ctx, user, rules...)
+	}
+	return nil
 }

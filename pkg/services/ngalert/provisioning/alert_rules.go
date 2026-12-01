@@ -31,6 +31,8 @@ type ruleAccessControlService interface {
 	// CanWriteAllRules returns true if the user has full access to write rules via provisioning API and bypass regular checks
 	CanWriteAllRules(ctx context.Context, user identity.Requester) (bool, error)
 	HasAccessInFolder(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
+	AuthorizeDashboardPanels(ctx context.Context, user identity.Requester, rules ...*models.AlertRule) error
+	AuthorizeExistingDashboardPanels(ctx context.Context, user identity.Requester, rules ...*models.AlertRule) error
 }
 
 var errProvenanceMismatch = errutil.NewBase(errutil.StatusConflict, "alerting.provenanceMismatch").MustTemplate(
@@ -511,6 +513,9 @@ func (service *AlertRuleService) CreateAlertRule(ctx context.Context, user ident
 	if err != nil {
 		return models.AlertRule{}, err
 	}
+	if err := service.authorizeDashboardPanels(ctx, user, manager, &rule); err != nil {
+		return models.AlertRule{}, err
+	}
 	if err := service.validateRuleMutations(ctx, []*models.AlertRule{&rule}, manager); err != nil {
 		return models.AlertRule{}, err
 	}
@@ -734,6 +739,10 @@ func (service *AlertRuleService) ReplaceRuleGroup(ctx context.Context, user iden
 		if err := service.authz.AuthorizeRuleGroupWrite(ctx, user, delta); err != nil {
 			return err
 		}
+	}
+
+	if err := service.authorizeDashboardPanels(ctx, user, manager, delta.RulesAffectingDashboardAnnotations()...); err != nil {
+		return err
 	}
 
 	newOrUpdatedNotificationSettings := delta.NewOrUpdatedNotificationSettings()
@@ -1028,6 +1037,14 @@ func (service *AlertRuleService) UpdateAlertRule(ctx context.Context, user ident
 	if err != nil {
 		return models.AlertRule{}, err
 	}
+	storedDashboardID, _ := storedRule.AuthorizedDashboardID()
+	rule.SetAuthorizedDashboardID(storedDashboardID)
+	update := store.RuleDelta{Existing: storedRule, New: &rule, Diff: storedRule.Diff(&rule, store.AlertRuleFieldsToIgnoreInDiff[:]...)}
+	if update.AffectsDashboardAnnotations() || isFileProvisioning(manager) {
+		if err := service.authorizeDashboardPanels(ctx, user, manager, &rule); err != nil {
+			return models.AlertRule{}, err
+		}
+	}
 	if err := service.validateRuleMutations(ctx, []*models.AlertRule{&rule}, manager); err != nil {
 		return models.AlertRule{}, err
 	}
@@ -1313,6 +1330,19 @@ func (service *AlertRuleService) ensureNamespace(ctx context.Context, user ident
 	}
 
 	return nil
+}
+
+// authorizeDashboardPanels authorizes the dashboard links of the rules. File provisioning runs before dashboards are
+// provisioned, so links to dashboards that do not exist yet do not fail it; they stay unauthorized until a later run.
+func (service *AlertRuleService) authorizeDashboardPanels(ctx context.Context, user identity.Requester, manager utils.ManagerProperties, rules ...*models.AlertRule) error {
+	if isFileProvisioning(manager) {
+		return service.authz.AuthorizeExistingDashboardPanels(ctx, user, rules...)
+	}
+	return service.authz.AuthorizeDashboardPanels(ctx, user, rules...)
+}
+
+func isFileProvisioning(manager utils.ManagerProperties) bool {
+	return manager.Kind == utils.ManagerKindClassicFP //nolint:staticcheck
 }
 
 func userUidOrFallback(user identity.Requester) *models.UserUID {

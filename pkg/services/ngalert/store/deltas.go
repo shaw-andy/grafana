@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
@@ -14,6 +15,13 @@ var AlertRuleFieldsToIgnoreInDiff = [...]string{"ID", "Version", "Updated", "Upd
 
 // AlertRuleFieldsWhichAffectQuery contains fields which affect the rule's query(s)
 var AlertRuleFieldsWhichAffectQuery = [...]string{"Data", "IntervalSeconds"}
+
+// AlertRuleFieldsWithoutEffectOnDashboardAnnotations contains fields whose changes alter neither the text that state
+// history writes as annotations on the rule's linked dashboard, nor the dashboard and panel it writes them to.
+var AlertRuleFieldsWithoutEffectOnDashboardAnnotations = [...]string{
+	"GUID", "IntervalSeconds", "NamespaceUID", "FolderFullpath", "RuleGroup", "RuleGroupIndex", "NoDataState", "ExecErrState",
+	"For", "KeepFiringFor", "Annotations", "IsPaused", "NotificationSettings", "Metadata", "MissingSeriesEvalsToResolve",
+}
 
 type RuleDelta struct {
 	Existing *models.AlertRule
@@ -30,6 +38,19 @@ func (d *RuleDelta) AffectsQuery() bool {
 			if strings.HasPrefix(path, field) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// AffectsDashboardAnnotations returns true if the change can alter what state history writes to the rule's linked
+// dashboard, or which dashboard and panel it writes to.
+func (d *RuleDelta) AffectsDashboardAnnotations() bool {
+	for _, path := range d.Diff.Paths() {
+		if !slices.ContainsFunc(AlertRuleFieldsWithoutEffectOnDashboardAnnotations[:], func(field string) bool {
+			return path == field || strings.HasPrefix(path, field+".") || strings.HasPrefix(path, field+"[")
+		}) {
+			return true
 		}
 	}
 	return false
@@ -68,6 +89,19 @@ func (c *GroupDelta) NewOrUpdatedNotificationSettings() []models.NotificationSet
 		settings = append(settings, *delta.New.NotificationSettings)
 	}
 	return settings
+}
+
+// RulesAffectingDashboardAnnotations returns the added rules, and the updated rules whose changes can alter what
+// state history writes to their linked dashboard, or which dashboard and panel it writes to.
+func (c *GroupDelta) RulesAffectingDashboardAnnotations() []*models.AlertRule {
+	rules := make([]*models.AlertRule, 0, len(c.New)+len(c.Update))
+	rules = append(rules, c.New...)
+	for _, delta := range c.Update {
+		if delta.AffectsDashboardAnnotations() {
+			rules = append(rules, delta.New)
+		}
+	}
+	return rules
 }
 
 type RuleReader interface {

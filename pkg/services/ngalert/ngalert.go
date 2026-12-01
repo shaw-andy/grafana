@@ -428,7 +428,7 @@ func (ng *AlertNG) init() error {
 		ng.Metrics.GetHistorianMetrics(),
 		ng.Log,
 		ng.tracer,
-		ac.NewRuleService(ng.accesscontrol),
+		ac.NewRuleService(ng.accesscontrol, ng.dashboardService),
 		ng.DataSourceService,
 		ng.httpClientProvider,
 		ng.pluginContextProvider,
@@ -601,7 +601,7 @@ func (ng *AlertNG) init() error {
 		int64(ng.Cfg.UnifiedAlerting.DefaultRuleEvaluationInterval.Seconds()),
 		int64(ng.Cfg.UnifiedAlerting.BaseInterval.Seconds()),
 		ng.Cfg.UnifiedAlerting.RulesPerRuleGroupLimit, ng.Log, notifier.NewNotificationSettingsValidationService(ng.store),
-		ac.NewRuleService(ng.accesscontrol), ng.ruleMutationValidator)
+		ac.NewRuleService(ng.accesscontrol, ng.dashboardService), ng.ruleMutationValidator)
 
 	// External Mimir ruler sync worker. Routes the ruler config GET through
 	// the datasource proxy service (same transport, auth and egress validation as
@@ -639,6 +639,7 @@ func (ng *AlertNG) init() error {
 		StateManager:          apiStateManager,
 		RuleMutator:           ruleMutator,
 		AccessControl:         ng.accesscontrol,
+		DashboardService:      ng.dashboardService,
 		Policies:              policyService,
 		RouteService:          routeService,
 		ReceiverService:       receiverService,

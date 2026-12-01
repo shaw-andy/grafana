@@ -573,7 +573,7 @@ func TestAuthorizeRuleChanges(t *testing.T) {
 				permissionCombinations = permissionCombinations[0 : len(permissionCombinations)-1] // exclude all permissions
 				for _, missing := range permissionCombinations {
 					ac := &recordingAccessControlFake{}
-					srv := NewRuleService(ac)
+					srv := NewRuleService(ac, nil)
 					err := srv.AuthorizeRuleChanges(context.Background(), createUserWithPermissions(missing), groupChanges)
 
 					assert.Errorf(t, err, "expected error because less permissions than expected were provided. Provided: %v; Expected: %v; Diff: %v", missing, permissions, cmp.Diff(permissions, missing))
@@ -582,7 +582,7 @@ func TestAuthorizeRuleChanges(t *testing.T) {
 			})
 
 			ac := acimpl.ProvideAccessControl(featuremgmt.WithFeatures())
-			srv := NewRuleService(ac)
+			srv := NewRuleService(ac, nil)
 			err := srv.AuthorizeRuleChanges(context.Background(), createUserWithPermissions(permissions), groupChanges)
 			require.NoError(t, err)
 		})
@@ -622,7 +622,7 @@ func TestCheckDatasourcePermissionsForRule(t *testing.T) {
 		}
 
 		ac := &recordingAccessControlFake{}
-		svc := NewRuleService(ac)
+		svc := NewRuleService(ac, nil)
 
 		eval := svc.AuthorizeDatasourceAccessForRule(context.Background(), createUserWithPermissions(permissions), rule)
 
@@ -636,7 +636,7 @@ func TestCheckDatasourcePermissionsForRule(t *testing.T) {
 				return false, nil
 			},
 		}
-		svc := NewRuleService(ac)
+		svc := NewRuleService(ac, nil)
 
 		result := svc.AuthorizeDatasourceAccessForRule(context.Background(), createUserWithPermissions(nil), rule)
 
@@ -657,7 +657,7 @@ func Test_authorizeAccessToRuleGroup(t *testing.T) {
 			folder.ActionFoldersRead: namespaceScopes,
 		}
 		ac := &recordingAccessControlFake{}
-		svc := NewRuleService(ac)
+		svc := NewRuleService(ac, nil)
 
 		result := svc.AuthorizeAccessToRuleGroup(context.Background(), createUserWithPermissions(permissions), rules)
 
@@ -672,7 +672,7 @@ func Test_authorizeAccessToRuleGroup(t *testing.T) {
 		rules := genWithFolder.GenerateManyRef(1, 5)
 
 		ac := &recordingAccessControlFake{}
-		svc := NewRuleService(ac)
+		svc := NewRuleService(ac, nil)
 
 		result := svc.AuthorizeAccessToRuleGroup(context.Background(), createUserWithPermissions(map[string][]string{}), rules)
 
@@ -683,7 +683,7 @@ func Test_authorizeAccessToRuleGroup(t *testing.T) {
 
 func TestCanReadAllRules(t *testing.T) {
 	ac := &recordingAccessControlFake{}
-	svc := NewRuleService(ac)
+	svc := NewRuleService(ac, nil)
 
 	testCases := []struct {
 		permissions map[string][]string
@@ -843,7 +843,7 @@ func TestHasAccessInFolder(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ac := &recordingAccessControlFake{}
-			svc := NewRuleService(ac)
+			svc := NewRuleService(ac, nil)
 
 			result, err := svc.HasAccessInFolder(context.Background(), createUserWithPermissions(tc.permissions), tc.namespace)
 			require.NoError(t, err)
@@ -915,7 +915,7 @@ func TestAuthorizeAccessInFolder(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ac := &recordingAccessControlFake{}
-			svc := NewRuleService(ac)
+			svc := NewRuleService(ac, nil)
 
 			err := svc.AuthorizeAccessInFolder(context.Background(), createUserWithPermissions(tc.permissions), tc.namespace)
 
@@ -952,7 +952,7 @@ func TestHasAccessInFolderWithScopeResolver(t *testing.T) {
 	ac := acimpl.ProvideAccessControl(featuremgmt.WithFeatures())
 	ac.RegisterScopeAttributeResolver(folder.NewFolderUIDScopeResolver(folderSvc))
 
-	svc := NewRuleService(ac)
+	svc := NewRuleService(ac, nil)
 
 	testCases := []struct {
 		name        string

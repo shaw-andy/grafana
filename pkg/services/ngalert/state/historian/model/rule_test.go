@@ -11,22 +11,23 @@ import (
 
 func TestNewRuleMeta(t *testing.T) {
 	logger := log.NewNopLogger()
+	dashUID := "abcd-uid"
+	panelID := int64(123)
 
 	type testCase struct {
-		name     string
-		in       models.AlertRule
-		expDash  string
-		expPanel int64
+		name      string
+		in        models.AlertRule
+		expDash   string
+		expDashID int64
+		expPanel  int64
 	}
 
 	cases := []testCase{
 		{
 			name: "no dash UID",
 			in: models.AlertRule{
-				OrgID: 1,
-				Annotations: map[string]string{
-					models.PanelIDAnnotation: "123",
-				},
+				OrgID:   1,
+				PanelID: &panelID,
 			},
 			expDash:  "",
 			expPanel: 0,
@@ -34,37 +35,63 @@ func TestNewRuleMeta(t *testing.T) {
 		{
 			name: "no panel ID",
 			in: models.AlertRule{
-				OrgID: 1,
-				Annotations: map[string]string{
-					models.DashboardUIDAnnotation: "abcd-uid",
-				},
+				OrgID:        1,
+				DashboardUID: &dashUID,
 			},
 			expDash:  "",
 			expPanel: 0,
 		},
 		{
-			name: "invalid panel ID",
-			in: models.AlertRule{
-				OrgID: 1,
-				Annotations: map[string]string{
-					models.DashboardUIDAnnotation: "abcd-uid",
-					models.PanelIDAnnotation:      "bad-id",
-				},
-			},
-			expDash:  "",
-			expPanel: 0,
-		},
-		{
-			name: "success",
+			name: "dashboard only in annotations",
 			in: models.AlertRule{
 				OrgID: 1,
 				Annotations: map[string]string{
 					models.DashboardUIDAnnotation: "abcd-uid",
 					models.PanelIDAnnotation:      "123",
+					models.DashboardIDAnnotation:  "10",
 				},
 			},
-			expDash:  "abcd-uid",
-			expPanel: 123,
+			expDash:  "",
+			expPanel: 0,
+		},
+		{
+			name: "dashboard link that was not authorized",
+			in: models.AlertRule{
+				OrgID:        1,
+				DashboardUID: &dashUID,
+				PanelID:      &panelID,
+			},
+			expDash:   "abcd-uid",
+			expDashID: 0,
+			expPanel:  123,
+		},
+		{
+			name: "invalid authorized dashboard ID",
+			in: models.AlertRule{
+				OrgID:        1,
+				DashboardUID: &dashUID,
+				PanelID:      &panelID,
+				Annotations: map[string]string{
+					models.DashboardIDAnnotation: "bad-id",
+				},
+			},
+			expDash:   "abcd-uid",
+			expDashID: 0,
+			expPanel:  123,
+		},
+		{
+			name: "authorized dashboard link",
+			in: models.AlertRule{
+				OrgID:        1,
+				DashboardUID: &dashUID,
+				PanelID:      &panelID,
+				Annotations: map[string]string{
+					models.DashboardIDAnnotation: "10",
+				},
+			},
+			expDash:   "abcd-uid",
+			expDashID: 10,
+			expPanel:  123,
 		},
 	}
 
@@ -72,6 +99,7 @@ func TestNewRuleMeta(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := NewRuleMeta(&tc.in, logger)
 			require.Equal(t, tc.expDash, res.DashboardUID)
+			require.Equal(t, tc.expDashID, res.DashboardID)
 			require.Equal(t, tc.expPanel, res.PanelID)
 		})
 	}
