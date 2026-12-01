@@ -183,6 +183,12 @@ func NewAuthorizer(repo *provisioning.Repository, reader repository.Reader, acce
 //   - Checks: update on "team-a" (passes) AND update on "team-b" (fails)
 //   - Result: DENIED
 func (a *ProvisioningAuthorizer) AuthorizeResource(ctx context.Context, parsed *ParsedResource, verb string) error {
+	// Without a lookup of the saved object, a nil Existing would silently skip
+	// the check on the folder the resource is actually stored in.
+	if parsed.Existing == nil && parsed.Client != nil && !parsed.existingResolved() {
+		return fmt.Errorf("existing resource must be loaded before authorization")
+	}
+
 	// Determine the resource name for the authorization check
 	var name string
 	if parsed.Existing != nil {
