@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/grafana/grafana/pkg/infra/kvstore"
@@ -101,7 +102,8 @@ func (s *CacheKvStore) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-// ListKeys returns all the keys in the store.
+// ListKeys returns all the keys in the store, without the store prefix,
+// so they can be passed back to Get, Set and Delete.
 func (s *CacheKvStore) ListKeys(ctx context.Context) ([]string, error) {
 	keys, err := s.kv.Keys(ctx, s.storeKey(""))
 	if err != nil {
@@ -110,13 +112,18 @@ func (s *CacheKvStore) ListKeys(ctx context.Context) ([]string, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	res := make([]string, 0, len(keys)-1)
+	res := make([]string, 0, len(keys))
 	for _, key := range keys {
 		// Filter out last updated time
 		if key.Key == keyLastUpdated {
 			continue
 		}
-		res = append(res, key.Key)
+		// The SQL store matches the prefix with LIKE, which treats '_' and '%' as wildcards.
+		k, ok := strings.CutPrefix(key.Key, s.keyPrefix)
+		if !ok {
+			continue
+		}
+		res = append(res, k)
 	}
 	return res, nil
 }
