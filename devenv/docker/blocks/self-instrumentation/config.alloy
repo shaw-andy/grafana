@@ -88,9 +88,13 @@ pyroscope.scrape "default" {
 
 faro.receiver "frontend" {
     server {
-        listen_address = "0.0.0.0"
+        listen_address = coalesce(sys.env("FARO_LISTEN_ADDRESS"), "127.0.0.1")
         listen_port = 12347
-        cors_allowed_origins = ["*"]
+        cors_allowed_origins = [coalesce(sys.env("FARO_ALLOWED_ORIGIN"), "http://localhost:3000")]
+        // The receiver skips the X-API-Key check when api_key is empty. The fallback holds a
+        // newline, which no HTTP header can carry, so every payload is refused until
+        // FARO_API_KEY is set.
+        api_key = coalesce(sys.env("FARO_API_KEY"), "FARO_API_KEY is not set\n")
     }
 
     output {
