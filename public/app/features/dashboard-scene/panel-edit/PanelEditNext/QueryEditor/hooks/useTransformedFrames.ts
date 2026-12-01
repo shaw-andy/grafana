@@ -36,12 +36,6 @@ function getTransformationContext(): DataTransformContext {
 }
 
 /**
- * Configs already reported as unresolvable, so resolving on every render does not repeat the report.
- * Keyed on the object Scene state holds, so an edit to the transformation reports afresh.
- */
-const reportedUnresolvable = new WeakSet<DataTransformerConfig>();
-
-/**
  * Resolves variables in transformation options the way the panel's pipeline does before it runs
  * them, because `transformDataFrame` will not: it skips interpolation while a scene is active, and
  * `SceneDataTransformer` compensates by interpolating the configs first. Replaying without this
@@ -51,26 +45,38 @@ const reportedUnresolvable = new WeakSet<DataTransformerConfig>();
  * there is nothing here to resolve.
  */
 function interpolateConfigs(configs: TransformationConfigs): TransformationConfigs {
-  return configs.map((config) => {
-    if (!isInterpolatable(config)) {
-      return config;
-    }
+  const replace = (value: string) => getTemplateSrv().replace(value);
 
-    try {
-      return JSON.parse(getTemplateSrv().replace(JSON.stringify(config)));
-    } catch (err) {
-      // A variable value can carry characters that do not survive the round trip. The pipeline has
-      // the same exposure; running the config uninterpolated beats dropping the transformation.
-      // Reported, because the symptom is an editor quietly describing a transformation that matches
-      // on the literal `$var`, which is indistinguishable from the editor simply being wrong.
-      if (!reportedUnresolvable.has(config)) {
-        reportedUnresolvable.add(config);
-        console.error(`Failed to resolve variables in the "${config.id}" transformation for the panel editor`, err);
-      }
+  return configs.map((config) =>
+    // The id is kept as written, so a variable can never choose which transformation runs.
+    isInterpolatable(config) ? { ...interpolateStrings(config, replace), id: config.id } : config
+  );
+}
 
-      return config;
-    }
-  });
+/**
+ * Resolves each string in `value` on its own. A variable value is opaque text wherever it lands: it
+ * cannot close the string it was stored in and add or replace keys, which substituting into the
+ * serialized config and parsing the result allows, since values are inserted with quotes intact.
+ */
+function interpolateStrings<T>(value: T, replace: (value: string) => string): T;
+// eslint-disable-next-line no-redeclare
+function interpolateStrings(value: unknown, replace: (value: string) => string): unknown {
+  if (typeof value === 'string') {
+    return replace(value);
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => interpolateStrings(item, replace));
+  }
+
+  if (value !== null && typeof value === 'object') {
+    // `Object.fromEntries` defines own properties, so a key resolving to `__proto__` stays plain data.
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [replace(key), interpolateStrings(item, replace)])
+    );
+  }
+
+  return value;
 }
 
 /**

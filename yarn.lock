@@ -3097,6 +3097,68 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@grafana/scenes@patch:@grafana/scenes@npm%3A8.18.2#~/.yarn/patches/@grafana-scenes-npm-8.18.2-99b05db493.patch":
+  version: 8.18.2
+  resolution: "@grafana/scenes@patch:@grafana/scenes@npm%3A8.18.2#~/.yarn/patches/@grafana-scenes-npm-8.18.2-99b05db493.patch::version=8.18.2&hash=895af5"
+  dependencies:
+    "@emotion/css": "npm:^11.13.5"
+    "@emotion/react": "npm:^11.14.0"
+    "@floating-ui/react": "npm:^0.27.0"
+    "@leeoniya/ufuzzy": "npm:^1.0.16"
+    "@tanstack/react-virtual": "npm:^3.9.0"
+    history: "npm:^4.9.0"
+    lodash: "npm:^4.17.21"
+    react-grid-layout: "npm:^1.3.4"
+    react-select: "npm:^5.10.2"
+    react-use: "npm:^17.5.0"
+    react-virtualized-auto-sizer: "npm:^1.0.24"
+    uuid: "npm:^11.0.0"
+  peerDependencies:
+    "@grafana/data": ">=11.6"
+    "@grafana/e2e-selectors": ">=11.6"
+    "@grafana/i18n": "*"
+    "@grafana/runtime": ">=11.6"
+    "@grafana/schema": ">=11.6"
+    "@grafana/ui": ">=11.6"
+    react: ^18.0.0 || ^19.0.0
+    react-dom: ^18.0.0 || ^19.0.0
+    react-router-dom: ^6.28.0
+    rxjs: ^7.8.1
+  checksum: 10/04e90357145eab9daf55b23d382934cb95c084d5e63ba3ac162983d4d6b340a0f26771ec738d27621278d608d1e6e1cccff8b9f0066b607a42b18a0e73ce9ee9
+  languageName: node
+  linkType: hard
+
+"@grafana/scenes@patch:@grafana/scenes@npm%3A8.18.3#~/.yarn/patches/@grafana-scenes-npm-8.18.3-5b5399e5c1.patch":
+  version: 8.18.3
+  resolution: "@grafana/scenes@patch:@grafana/scenes@npm%3A8.18.3#~/.yarn/patches/@grafana-scenes-npm-8.18.3-5b5399e5c1.patch::version=8.18.3&hash=4f0697"
+  dependencies:
+    "@emotion/css": "npm:^11.13.5"
+    "@emotion/react": "npm:^11.14.0"
+    "@floating-ui/react": "npm:^0.27.0"
+    "@leeoniya/ufuzzy": "npm:^1.0.16"
+    "@tanstack/react-virtual": "npm:^3.9.0"
+    history: "npm:^4.9.0"
+    lodash: "npm:^4.17.21"
+    react-grid-layout: "npm:^1.3.4"
+    react-select: "npm:^5.10.2"
+    react-use: "npm:^17.5.0"
+    react-virtualized-auto-sizer: "npm:^1.0.24"
+    uuid: "npm:^11.0.0"
+  peerDependencies:
+    "@grafana/data": ">=11.6"
+    "@grafana/e2e-selectors": ">=11.6"
+    "@grafana/i18n": "*"
+    "@grafana/runtime": ">=11.6"
+    "@grafana/schema": ">=11.6"
+    "@grafana/ui": ">=11.6"
+    react: ^18.0.0 || ^19.0.0
+    react-dom: ^18.0.0 || ^19.0.0
+    react-router-dom: ^6.28.0
+    rxjs: ^7.8.1
+  checksum: 10/6120a21d1c6e23220237cf76e99d71c3bf6af1db5ee22c4245c44706c7e3e1f42bdfafa4ceb42138649c3a31264ace7b6509ff54df1e79807f6022dead470c7c
+  languageName: node
+  linkType: hard
+
 "@grafana/schema@npm:13.3.0-pre, @grafana/schema@workspace:*, @grafana/schema@workspace:packages/grafana-schema":
   version: 0.0.0-use.local
   resolution: "@grafana/schema@workspace:packages/grafana-schema"

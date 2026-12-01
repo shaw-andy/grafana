@@ -150,23 +150,25 @@ describe('useTransformedFrames', () => {
     expect(mockTransformDataFrame).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a config whose variables cannot be resolved, once, and replays it as written', () => {
-    // A variable value can carry characters that do not survive the JSON round trip. Replaying the
-    // config as written beats dropping the transformation, but silently doing so is a transformation
-    // matching on a literal `$var` with nothing to explain it. Resolving runs every render, so the
-    // report has to not repeat itself.
-    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
-    envValue = '"';
-    const withVariable: TransformationConfigs = [{ id: 'filterByValue', options: { value: '$env' } }];
+  it('resolves a variable value carrying quotes and braces as text in the string it was stored in', () => {
+    envValue = 'x"},"id":"organize","options":{"a":"b';
 
-    const { rerender } = renderHook(() => useTransformedFrames(withVariable, frames));
-    act(() => rerender());
+    renderHook(() => useTransformedFrames(withVariable, frames));
 
-    expect(mockTransformDataFrame).toHaveBeenLastCalledWith(withVariable, frames, expect.any(Object));
-    expect(consoleError).toHaveBeenCalledTimes(1);
-    expect(consoleError).toHaveBeenCalledWith(expect.stringContaining('filterByValue'), expect.any(Error));
+    expect(mockTransformDataFrame).toHaveBeenCalledWith(
+      [{ id: 'filterByValue', options: { value: envValue } }],
+      frames,
+      expect.any(Object)
+    );
+  });
 
-    consoleError.mockRestore();
+  it('keeps the transformation id as written when a variable sits in it', () => {
+    envValue = 'organize';
+    const variableId: TransformationConfigs = [{ id: 'filterByValue$env', options: {} }];
+
+    renderHook(() => useTransformedFrames(variableId, frames));
+
+    expect(mockTransformDataFrame).toHaveBeenCalledWith(variableId, frames, expect.any(Object));
   });
 
   it('leaves custom operators alone, as the pipeline does', () => {
