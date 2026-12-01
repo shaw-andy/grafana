@@ -2,15 +2,12 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/mail"
 
 	"github.com/grafana/grafana/pkg/api/response"
 	"github.com/grafana/grafana/pkg/middleware/cookies"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
-	"github.com/grafana/grafana/pkg/services/login"
-	"github.com/grafana/grafana/pkg/services/user"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -39,17 +36,17 @@ func (hs *HTTPServer) errOnExternalUser(ctx context.Context, userID int64) respo
 }
 
 func (hs *HTTPServer) isExternalUser(ctx context.Context, userID int64) (bool, error) {
-	info, err := hs.authInfoService.GetAuthInfo(ctx, &login.GetAuthInfoQuery{UserId: userID})
-
-	if errors.Is(err, user.ErrUserNotFound) {
-		return false, nil
-	}
-
+	authModules, err := hs.userAuthModules(ctx, userID)
 	if err != nil {
 		return true, err
 	}
 
-	return hs.isProviderEnabled(ctx, hs.Cfg, info.AuthModule), nil
+	for _, authModule := range authModules {
+		if hs.isProviderEnabled(ctx, hs.Cfg, authModule) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func ValidateAndNormalizeEmail(email string) (string, error) {

@@ -14,6 +14,7 @@ type FakeService struct {
 	ExpectedError             error
 	ExpectedRecentlyUsedLabel map[int64]string
 	ExpectedAuthModuleLabels  []string
+	ExpectedUsersAuthModules  map[int64][]string
 
 	SetAuthInfoFn        func(ctx context.Context, cmd *login.SetAuthInfoCommand) error
 	UpdateAuthInfoFn     func(ctx context.Context, cmd *login.UpdateAuthInfoCommand) error
@@ -31,6 +32,18 @@ func (a *FakeService) GetUsersRecentlyUsedLabel(ctx context.Context, query login
 
 func (a *FakeService) GetUserAuthModuleLabels(ctx context.Context, userID int64) ([]string, error) {
 	return a.ExpectedAuthModuleLabels, a.ExpectedError
+}
+
+// GetUsersAuthModules treats ExpectedUserAuth, when set alone, as each queried user's only login.
+func (a *FakeService) GetUsersAuthModules(ctx context.Context, query login.GetUserLabelsQuery) (map[int64][]string, error) {
+	if a.ExpectedUsersAuthModules == nil && a.ExpectedUserAuth != nil && a.ExpectedUserAuth.AuthModule != "" {
+		modules := make(map[int64][]string, len(query.UserIDs))
+		for _, id := range query.UserIDs {
+			modules[id] = []string{a.ExpectedUserAuth.AuthModule}
+		}
+		return modules, a.ExpectedError
+	}
+	return a.ExpectedUsersAuthModules, a.ExpectedError
 }
 
 func (a *FakeService) SetAuthInfo(ctx context.Context, cmd *login.SetAuthInfoCommand) error {

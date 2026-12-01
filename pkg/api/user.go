@@ -84,19 +84,21 @@ func (hs *HTTPServer) getUserUserProfile(c *contextmodel.ReqContext, userID int6
 	}
 
 	userProfile.AuthLabels = []string{}
-	if len(userProfile.AuthModules) > 0 {
+	authModules := userProfile.AuthModules
+	if len(authModules) == 0 {
+		// Legacy fallback: read auth modules from the user_auth table.
+		authModules, err = hs.userAuthModules(c.Req.Context(), userID)
+		if err != nil {
+			hs.log.FromContext(c.Req.Context()).Warn("Failed to get user auth modules", "userId", userID, "error", err)
+		}
+	}
+	if len(authModules) > 0 {
 		userProfile.IsExternal = true
-		for _, authModule := range userProfile.AuthModules {
+		for _, authModule := range authModules {
 			userProfile.AuthLabels = append(userProfile.AuthLabels, login.GetAuthProviderLabel(authModule))
 			userProfile.IsExternallySynced = userProfile.IsExternallySynced || hs.isExternallySynced(c.Req.Context(), hs.Cfg, authModule)
 			userProfile.IsGrafanaAdminExternallySynced = userProfile.IsGrafanaAdminExternallySynced || hs.isGrafanaAdminExternallySynced(c.Req.Context(), hs.Cfg, authModule)
 		}
-	} else if authInfo, err := hs.authInfoService.GetAuthInfo(c.Req.Context(), &login.GetAuthInfoQuery{UserId: userID}); err == nil {
-		// Legacy fallback: extract auth info from the user_auth table.
-		userProfile.AuthLabels = append(userProfile.AuthLabels, login.GetAuthProviderLabel(authInfo.AuthModule))
-		userProfile.IsExternal = true
-		userProfile.IsExternallySynced = hs.isExternallySynced(c.Req.Context(), hs.Cfg, authInfo.AuthModule)
-		userProfile.IsGrafanaAdminExternallySynced = hs.isGrafanaAdminExternallySynced(c.Req.Context(), hs.Cfg, authInfo.AuthModule)
 	}
 
 	userProfile.AccessControl = getAccessControlMetadata(c, "global.users:id:", strconv.FormatInt(userID, 10))

@@ -152,6 +152,48 @@ func (s *Store) GetUserAuthModules(ctx context.Context, userID int64) ([]string,
 	return modules, nil
 }
 
+// GetUsersAuthModules returns, for each user, every auth module the user has used ordered by most recently used first.
+func (s *Store) GetUsersAuthModules(ctx context.Context, query login.GetUserLabelsQuery) (map[int64][]string, error) {
+	result := make(map[int64][]string, len(query.UserIDs))
+	if len(query.UserIDs) == 0 {
+		return result, nil
+	}
+
+	params := make([]interface{}, 0, len(query.UserIDs))
+	for _, id := range query.UserIDs {
+		params = append(params, id)
+	}
+
+	rows := make([]struct {
+		UserID     int64  `xorm:"user_id"`
+		AuthModule string `xorm:"auth_module"`
+	}, 0)
+	dbHelper, err := s.sql(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get legacy DB: %w", err)
+	}
+
+	err = dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
+		return sess.Table(dbHelper.Table("user_auth")).In("user_id", params).Desc("created").Cols("user_id", "auth_module").Find(&rows)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	seen := make(map[int64]map[string]struct{}, len(query.UserIDs))
+	for _, r := range rows {
+		if seen[r.UserID] == nil {
+			seen[r.UserID] = make(map[string]struct{})
+		}
+		if _, ok := seen[r.UserID][r.AuthModule]; ok {
+			continue
+		}
+		seen[r.UserID][r.AuthModule] = struct{}{}
+		result[r.UserID] = append(result[r.UserID], r.AuthModule)
+	}
+	return result, nil
+}
+
 func (s *Store) SetAuthInfo(ctx context.Context, cmd *login.SetAuthInfoCommand) error {
 	authUser := &login.UserAuth{
 		UserId:      cmd.UserId,
