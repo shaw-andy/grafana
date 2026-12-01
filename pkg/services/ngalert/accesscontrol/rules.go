@@ -3,6 +3,7 @@ package accesscontrol
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
@@ -11,6 +12,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/folder"
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
+	v1 "github.com/grafana/grafana/pkg/services/ngalert/notifier/legacy_storage/v1"
 	"github.com/grafana/grafana/pkg/services/ngalert/store"
 )
 
@@ -24,16 +26,22 @@ const (
 type RuleService struct {
 	genericService
 	notificationSettingsAuth notificationSettingsAuth
+	routeAuth                routeReadAuth
 }
 
 type notificationSettingsAuth interface {
 	AuthorizeRead(context.Context, identity.Requester, *models.ContactPointRouting) error
 }
 
+type routeReadAuth interface {
+	AuthorizeReadByUID(context.Context, identity.Requester, string) error
+}
+
 func NewRuleService(ac accesscontrol.AccessControl) *RuleService {
 	return &RuleService{
 		genericService:           genericService{ac: ac},
 		notificationSettingsAuth: NewReceiverAccess[*models.ContactPointRouting](ac, true),
+		routeAuth:                NewRouteAccess[*v1.ManagedRoute](ac, nil, true),
 	}
 }
 
@@ -229,7 +237,7 @@ func (r *RuleService) AuthorizeRuleChanges(ctx context.Context, user identity.Re
 				return err
 			}
 
-			if err := r.authorizeNotificationSettings(ctx, user, rule); err != nil {
+			if err := r.authorizeNotificationSettings(ctx, user, nil, rule); err != nil {
 				return err
 			}
 		}
@@ -276,22 +284,52 @@ func (r *RuleService) AuthorizeRuleChanges(ctx context.Context, user identity.Re
 			updateAuthorized = true
 		}
 
-		if !rule.Existing.NotificationSettings.Equals(rule.New.NotificationSettings) {
-			if err := r.authorizeNotificationSettings(ctx, user, rule.New); err != nil {
-				return err
-			}
+		if err := r.authorizeNotificationSettings(ctx, user, rule.Existing, rule.New); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// authorizeNotificationSettings checks if the user has access to all receivers that are used by the rule's notification settings.
-func (r *RuleService) authorizeNotificationSettings(ctx context.Context, user identity.Requester, rule *models.AlertRule) error {
-	if rule.NotificationSettings == nil || rule.NotificationSettings.ContactPointRouting == nil {
-		return nil
+// authorizeNotificationSettings checks that the user can read every receiver and named notification policy
+// that the rule routes its alerts to. When existing is not nil, only the routing that the change introduces is checked.
+func (r *RuleService) authorizeNotificationSettings(ctx context.Context, user identity.Requester, existing, rule *models.AlertRule) error {
+	if rule.NotificationSettings != nil && rule.NotificationSettings.ContactPointRouting != nil &&
+		(existing == nil || !existing.NotificationSettings.Equals(rule.NotificationSettings)) {
+		if err := r.notificationSettingsAuth.AuthorizeRead(ctx, user, rule.NotificationSettings.ContactPointRouting); err != nil {
+			return err
+		}
 	}
-	if err := r.notificationSettingsAuth.AuthorizeRead(ctx, user, rule.NotificationSettings.ContactPointRouting); err != nil {
-		return err
+
+	var existingPolicies []string
+	if existing != nil {
+		existingPolicies = routedPolicies(existing)
+	}
+	for _, policy := range routedPolicies(rule) {
+		if slices.Contains(existingPolicies, policy) {
+			continue
+		}
+		if err := r.routeAuth.AuthorizeReadByUID(ctx, user, policy); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// routedPolicies returns the named notification policies that alerts of the rule are matched to.
+// Alertmanager matches a named policy on the value of models.NamedRouteLabel, which is set either from
+// policy routing or directly as a rule label, so both must be considered.
+func routedPolicies(rule *models.AlertRule) []string {
+	var policies []string
+	add := func(policy string) {
+		if policy == "" || models.IsDefaultRoutingTreeName(policy) || slices.Contains(policies, policy) {
+			return
+		}
+		policies = append(policies, policy)
+	}
+	if rule.NotificationSettings != nil && rule.NotificationSettings.PolicyRouting != nil {
+		add(rule.NotificationSettings.PolicyRouting.Policy)
+	}
+	add(rule.Labels[models.NamedRouteLabel])
+	return policies
 }
