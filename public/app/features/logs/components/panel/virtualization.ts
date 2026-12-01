@@ -138,35 +138,44 @@ export class LogLineVirtualization {
     let logLineCharsLength = Math.round(maxWidth / charWidth);
     const firstLineCharsLength = Math.floor((maxWidth - beforeWidth) / charWidth) - 2 * charWidth;
     const textLines = text.split('\n');
+    const singleLine = {
+      lines: 1,
+      height: this.getLineHeight() + this.paddingBottom,
+    };
 
     // Skip unnecessary measurements
     if (textLines.length === 1 && text.length < firstLineCharsLength) {
-      return {
-        lines: 1,
-        height: this.getLineHeight() + this.paddingBottom,
-      };
+      return singleLine;
     }
 
     const availableWidth = maxWidth - beforeWidth;
+    // No character fits, so the wrapping loop below could never advance.
+    if (!(availableWidth > charWidth)) {
+      return singleLine;
+    }
+
     for (const textLine of textLines) {
       for (let start = 0; start < textLine.length; ) {
-        let testLogLine: string;
-        let width = 0;
-        let delta = 0;
-        do {
-          testLogLine = textLine.substring(start, start + logLineCharsLength - delta);
-          let measuredLine = testLogLine;
+        let end = Number.isFinite(logLineCharsLength)
+          ? Math.min(textLine.length, start + logLineCharsLength)
+          : textLine.length;
+        for (; end > start; end--) {
+          let measuredLine = textLine.substring(start, end);
           if (logLines > 0) {
             measuredLine = measuredLine.trimStart();
           }
-          width = this.measureTextWidth(measuredLine);
-          delta += 1;
-        } while (width >= availableWidth);
+          if (this.measureTextWidth(measuredLine) < availableWidth) {
+            break;
+          }
+        }
+        if (!(end > start)) {
+          return singleLine;
+        }
         if (beforeWidth) {
           beforeWidth = 0;
         }
         logLines += 1;
-        start += testLogLine.length;
+        start = end;
       }
     }
 
