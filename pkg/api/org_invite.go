@@ -299,13 +299,9 @@ func (hs *HTTPServer) CompleteInvite(c *contextmodel.ReqContext) response.Respon
 		SkipOrgSetup: true,
 	}
 
-	usr, err := hs.userService.Create(c.Req.Context(), &cmd)
-	if err != nil {
-		if errors.Is(err, user.ErrUserAlreadyExists) {
-			return response.Error(http.StatusPreconditionFailed, fmt.Sprintf("User with email '%s' or username '%s' already exists", completeInvite.Email, completeInvite.Username), err)
-		}
-
-		return response.Error(http.StatusInternalServerError, "failed to create user", err)
+	usr, rsp := hs.createInvitedUser(c.Req.Context(), &cmd, invite)
+	if rsp != nil {
+		return rsp
 	}
 
 	if err := hs.bus.Publish(c.Req.Context(), &events.SignUpCompleted{
@@ -313,10 +309,6 @@ func (hs *HTTPServer) CompleteInvite(c *contextmodel.ReqContext) response.Respon
 		Email: usr.Email,
 	}); err != nil {
 		return response.Error(http.StatusInternalServerError, "failed to publish event", err)
-	}
-
-	if ok, rsp := hs.applyUserInvite(c.Req.Context(), usr, invite, true); !ok {
-		return rsp
 	}
 
 	err = hs.loginUserWithUser(usr, c)
@@ -331,6 +323,30 @@ func (hs *HTTPServer) CompleteInvite(c *contextmodel.ReqContext) response.Respon
 		"message": "User created and logged in",
 		"id":      usr.ID,
 	})
+}
+
+// createInvitedUser creates the user and adds it to the invite's org, provided that neither
+// the global user quota nor the quota of that org is reached.
+func (hs *HTTPServer) createInvitedUser(ctx context.Context, cmd *user.CreateUserCommand, invite *tempuser.TempUserDTO) (*user.User, response.Response) {
+	hs.newUserQuotaMu.Lock()
+	defer hs.newUserQuotaMu.Unlock()
+
+	if rsp := hs.checkNewUserQuota(ctx, invite.OrgID); rsp != nil {
+		return nil, rsp
+	}
+
+	usr, err := hs.userService.Create(ctx, cmd)
+	if err != nil {
+		if errors.Is(err, user.ErrUserAlreadyExists) {
+			return nil, response.Error(http.StatusPreconditionFailed, fmt.Sprintf("User with email '%s' or username '%s' already exists", cmd.Email, cmd.Login), err)
+		}
+		return nil, response.Error(http.StatusInternalServerError, "failed to create user", err)
+	}
+
+	if ok, rsp := hs.applyUserInvite(ctx, usr, invite, true); !ok {
+		return nil, rsp
+	}
+	return usr, nil
 }
 
 func (hs *HTTPServer) updateTempUserStatus(ctx context.Context, code string, status tempuser.TempUserStatus) (bool, response.Response) {
