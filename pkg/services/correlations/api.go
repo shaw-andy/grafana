@@ -49,6 +49,8 @@ func (s *CorrelationsService) createHandler(c *contextmodel.ReqContext) response
 	}
 	cmd.SourceUID = web.Params(c.Req)[":uid"]
 	cmd.OrgId = c.GetOrgID()
+	// Provisioned correlations are read-only for every user, so only the provisioner may create them.
+	cmd.Provisioned = false
 
 	correlation, err := s.CreateCorrelation(c.Req.Context(), cmd)
 	if err != nil {
@@ -380,6 +382,8 @@ func (s *CorrelationsK8sService) createHandler(c *contextmodel.ReqContext) respo
 	}
 	cmd.SourceUID = web.Params(c.Req)[":uid"]
 	cmd.OrgId = c.GetOrgID()
+	// Provisioned correlations are read-only for every user, so only the provisioner may create them.
+	cmd.Provisioned = false
 
 	correlation, err := s.CreateCorrelation(c.Req.Context(), cmd)
 	if err != nil {
