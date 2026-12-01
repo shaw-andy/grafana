@@ -214,7 +214,9 @@ func validateOnUpdate(ctx context.Context,
 	// k6 folders stay together, so folders under k6 may not be moved out either
 	if !folder.IsRootFolderUID(oldFolder.GetFolder()) {
 		oldInfo, err := parents(ctx, old)
-		if err != nil {
+		// Folders in the k6 tree can never be moved, so a folder whose current ancestry is cyclic
+		// is not in it. Letting it move is how a stored cycle gets repaired.
+		if err != nil && !folder.ErrCyclicReference.Is(err) {
 			return err
 		}
 		if hasK6Ancestor(oldInfo, obj.Name) {
