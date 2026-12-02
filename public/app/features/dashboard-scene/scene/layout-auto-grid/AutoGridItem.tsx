@@ -12,11 +12,12 @@ import {
   type VizPanel,
 } from '@grafana/scenes';
 import { type OptionsPaneCategoryDescriptor } from 'app/features/dashboard/components/PanelEditor/OptionsPaneCategoryDescriptor';
+import { notifyRepeatLimitExceeded } from 'app/features/dashboard/utils/repeatLimit';
 
 import { ConditionalRenderingGroup } from '../../conditional-rendering/group/ConditionalRenderingGroup';
 import { RepeatsUpdatedEvent, DashboardStateChangedEvent } from '../../sidebar/events';
 import { getCloneKey, getLocalVariableValueSet } from '../../utils/clone';
-import { getMultiVariableValues } from '../../utils/utils';
+import { getMultiVariableValues, getRepeatLimit } from '../../utils/utils';
 import { scrollCanvasElementIntoView } from '../layouts-shared/scrollCanvasElementIntoView';
 import { type DashboardLayoutItem } from '../types/DashboardLayoutItem';
 
@@ -112,10 +113,15 @@ export class AutoGridItem extends SceneObjectBase<AutoGridItemState> implements 
       return;
     }
 
-    const { values, texts } = getMultiVariableValues(variable);
+    const limit = getRepeatLimit(this);
+    const { values, texts, totalCount } = getMultiVariableValues(variable, limit);
 
     if (isEqual(this._prevRepeatValues, values)) {
       return;
+    }
+
+    if (totalCount > limit) {
+      notifyRepeatLimitExceeded(variable.state.name, totalCount, limit);
     }
 
     const panelToRepeat = this.state.body;

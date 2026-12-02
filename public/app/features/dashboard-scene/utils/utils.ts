@@ -10,6 +10,8 @@ import {
   type MultiValueVariable,
   SceneDataTransformer,
   sceneGraph,
+  SceneGridLayout,
+  SceneGridRow,
   type SceneObject,
   SceneObjectBase,
   type SceneObjectState,
@@ -21,6 +23,7 @@ import {
 import { type Dashboard, type Panel, type RowPanel } from '@grafana/schema';
 import { createLogger } from '@grafana/ui';
 import kbn from 'app/core/utils/kbn';
+import { MAX_NESTED_REPEAT_ITEMS, MAX_REPEAT_ITEMS } from 'app/features/dashboard/utils/repeatLimit';
 import { type RowItem } from 'app/features/dashboard-scene/scene/layout-rows/RowItem';
 import { type TabItem } from 'app/features/dashboard-scene/scene/layout-tabs/TabItem';
 import { initialIntervalVariableModelState } from 'app/features/variables/interval/reducer';
@@ -103,20 +106,76 @@ export function forceRenderChildren(model: SceneObject, recursive?: boolean) {
   });
 }
 
-export function getMultiVariableValues(variable: MultiValueVariable | CustomVariable) {
+/**
+ * Returns the values a repeat should create items for, capped at `limit`.
+ * totalCount is the number of values before the cap, so callers can tell the user when it was applied.
+ */
+export function getMultiVariableValues(variable: MultiValueVariable | CustomVariable, limit = MAX_REPEAT_ITEMS) {
   const { value, text, options } = variable.state;
 
   if (variable.hasAllValue()) {
+    const limitedOptions = options.slice(0, limit);
     return {
-      values: options.map((o) => o.value),
-      texts: options.map((o) => o.label),
+      values: limitedOptions.map((o) => o.value),
+      texts: limitedOptions.map((o) => o.label),
+      totalCount: options.length,
     };
   }
 
+  const values = Array.isArray(value) ? value : [value];
+  const texts = Array.isArray(text) ? text : [text];
+
   return {
-    values: Array.isArray(value) ? value : [value],
-    texts: Array.isArray(text) ? text : [text],
+    values: values.slice(0, limit),
+    texts: texts.slice(0, limit),
+    totalCount: values.length,
   };
+}
+
+/**
+ * Returns how many items `repeater` may create. Every repeat clones `content` once per item, and every
+ * enclosing repeated row or tab already exists once per its own items, so the per-repeat cap alone
+ * would multiply with nesting depth. The limit keeps the panels all these repeats create together
+ * within MAX_NESTED_REPEAT_ITEMS.
+ */
+export function getRepeatLimit(repeater: SceneObject, content: SceneObject[] = []): number {
+  let enclosingCopies = 1;
+  for (let ancestor = repeater.parent; ancestor; ancestor = ancestor.parent) {
+    enclosingCopies *= getRepeatCopyCount(ancestor);
+  }
+
+  let contentPanels = 0;
+  for (const object of content) {
+    contentPanels += sceneGraph.findAllObjects(object, (child) => child instanceof VizPanel).length;
+  }
+
+  const limit = Math.floor(MAX_NESTED_REPEAT_ITEMS / (enclosingCopies * Math.max(contentPanels, 1)));
+  return Math.max(1, Math.min(MAX_REPEAT_ITEMS, limit));
+}
+
+function getRepeatCopyCount(object: SceneObject): number {
+  if (object instanceof SceneGridRow) {
+    const grid = object.parent;
+    if (!(grid instanceof SceneGridLayout)) {
+      return 1;
+    }
+    const sourceKey = object.state.repeatSourceKey ?? object.state.key;
+    const copies = grid.state.children.filter(
+      (child) =>
+        child instanceof SceneGridRow && (child.state.key === sourceKey || child.state.repeatSourceKey === sourceKey)
+    );
+    return Math.max(copies.length, 1);
+  }
+
+  // Repeated row and tab clones are children of their source, so the copies are counted once, at the source.
+  const { state } = object;
+  if ('repeatedRows' in state && Array.isArray(state.repeatedRows)) {
+    return state.repeatedRows.length + 1;
+  }
+  if ('repeatedTabs' in state && Array.isArray(state.repeatedTabs)) {
+    return state.repeatedTabs.length + 1;
+  }
+  return 1;
 }
 
 // used to transform old interval model to new interval model from scenes

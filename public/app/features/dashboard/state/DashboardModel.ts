@@ -43,6 +43,7 @@ import {
 } from '../../variables/types';
 import { isAllVariable } from '../../variables/utils';
 import { getTimeSrv } from '../services/TimeSrv';
+import { MAX_REPEAT_ITEMS, notifyRepeatLimitExceeded } from '../utils/repeatLimit';
 
 import { DashboardMigrator } from './DashboardMigrator';
 import { PanelModel } from './PanelModel';
@@ -735,7 +736,7 @@ export class DashboardModel implements TimeModel {
       return;
     }
 
-    const selectedOptions = this.getSelectedVariableOptions(variable);
+    const selectedOptions = this.getRepeatVariableOptions(variable);
 
     const maxPerRow = panel.maxPerRow || 4;
     let xPos = 0;
@@ -786,7 +787,7 @@ export class DashboardModel implements TimeModel {
   }
 
   repeatRow(panel: PanelModel, panelIndex: number, variable: TypedVariableModel) {
-    const selectedOptions = this.getSelectedVariableOptions(variable);
+    const selectedOptions = this.getRepeatVariableOptions(variable);
 
     for (let optionIndex = 0; optionIndex < selectedOptions.length; optionIndex++) {
       const curOption = selectedOptions[optionIndex];
@@ -860,6 +861,17 @@ export class DashboardModel implements TimeModel {
     } else {
       selectedOptions = filter(variable.options, { selected: true });
     }
+    return selectedOptions;
+  }
+
+  private getRepeatVariableOptions(variable: TypedVariableModel) {
+    const selectedOptions = this.getSelectedVariableOptions(variable);
+
+    if (selectedOptions.length > MAX_REPEAT_ITEMS) {
+      notifyRepeatLimitExceeded(variable.name, selectedOptions.length);
+      return selectedOptions.slice(0, MAX_REPEAT_ITEMS);
+    }
+
     return selectedOptions;
   }
 
