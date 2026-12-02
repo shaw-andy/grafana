@@ -124,16 +124,16 @@ func (c *connection) get(ctx context.Context) (*natsclient.Conn, error) {
 }
 
 func (c *connection) connect(ctx context.Context) (*natsclient.Conn, error) {
-	urls := c.config.URLs()
+	target := c.config.dialTarget()
+	urls := target.urls
 	if len(urls) == 0 {
 		return nil, fmt.Errorf("no nats client urls configured")
 	}
 
-	options, err := c.connectOptions()
+	options, err := c.connectOptions(target)
 	if err != nil {
 		return nil, err
 	}
-	options = append(options, c.config.DialOptions()...)
 
 	// nats.Connect blocks on the initial dial; honour ctx cancellation.
 	type result struct {
@@ -174,7 +174,7 @@ func (c *connection) connect(ctx context.Context) (*natsclient.Conn, error) {
 	}
 }
 
-func (c *connection) connectOptions() ([]natsclient.Option, error) {
+func (c *connection) connectOptions(target dialTarget) ([]natsclient.Option, error) {
 	roleStr := string(c.role)
 	options := []natsclient.Option{
 		natsclient.Name("grafana-nats-" + roleStr),
@@ -220,12 +220,23 @@ func (c *connection) connectOptions() ([]natsclient.Option, error) {
 		}),
 	}
 
-	if tls := c.config.TLS(); tls.Enabled {
-		tc, err := buildTLSConfig(tls)
-		if err != nil {
-			return nil, err
+	// The in-process hop never touches the network and the embedded server
+	// offers no TLS, so Secure would only make it fail. Every other dial writes
+	// the auth material in the CONNECT line, which nats.go sends in the clear
+	// unless Secure is set.
+	if !target.inProcess {
+		tls := c.config.TLS()
+		if !tls.Enabled {
+			if err := requireTLSForAuth(c.config.AuthMode(), target.urls); err != nil {
+				return nil, fmt.Errorf("nats %s: %w", c.role, err)
+			}
+		} else {
+			tc, err := buildTLSConfig(tls)
+			if err != nil {
+				return nil, err
+			}
+			options = append(options, natsclient.Secure(tc))
 		}
-		options = append(options, natsclient.Secure(tc))
 	}
 
 	// The auth mechanism is selected explicitly by mode, not inferred from which
@@ -242,7 +253,48 @@ func (c *connection) connectOptions() ([]natsclient.Option, error) {
 	case setting.NATSAuthModeNone:
 	}
 
-	return options, nil
+	return append(options, target.options...), nil
+}
+
+// requireTLSForAuth refuses a plaintext network dial that would present
+// credentials: an auth_mode that attaches them, or userinfo in a client URL,
+// which nats.go sends as auth_token or user and pass.
+func requireTLSForAuth(mode setting.NATSAuthMode, urls []string) error {
+	switch mode {
+	case setting.NATSAuthModeToken, setting.NATSAuthModeCredentials, setting.NATSAuthModeTokenExchange:
+		return fmt.Errorf("auth_mode %q requires tls_enabled when connecting over the network", mode)
+	}
+	for _, raw := range urls {
+		hasUser, err := urlHasUserinfo(raw)
+		if err != nil {
+			return err
+		}
+		if hasUser {
+			return fmt.Errorf("client url %s carries credentials and requires tls_enabled", redactURL(raw))
+		}
+	}
+	return nil
+}
+
+// urlHasUserinfo mirrors how nats.go parses a server URL, which defaults the
+// scheme when it is missing. A URL it cannot parse is an error rather than
+// assumed credential-free.
+func urlHasUserinfo(raw string) (bool, error) {
+	u, err := parseServerURL(raw)
+	if err != nil {
+		return false, fmt.Errorf("invalid nats client url %s", redactURL(raw))
+	}
+	return u.User != nil, nil
+}
+
+// parseServerURL defaults a missing scheme the way nats.go does, so that
+// "user:pass@host" is read as userinfo rather than as a "user" scheme.
+func parseServerURL(raw string) (*url.URL, error) {
+	s := strings.TrimSpace(raw)
+	if !strings.Contains(s, "://") {
+		s = "nats://" + s
+	}
+	return url.Parse(s)
 }
 
 // tokenHandler mints a fresh access token for this connection. It satisfies
@@ -319,7 +371,7 @@ func redactURL(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	u, err := url.Parse(raw)
+	u, err := parseServerURL(raw)
 	if err != nil {
 		return "<invalid url>"
 	}
