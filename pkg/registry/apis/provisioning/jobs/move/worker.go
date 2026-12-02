@@ -81,16 +81,22 @@ func (w *Worker) Process(ctx context.Context, repo repository.Repository, job pr
 		}
 
 		// Resolve ResourceRef entries to file paths using RepositoryResources
+		var resourcesByPath map[string]provisioning.ResourceRef
 		if len(opts.Resources) > 0 {
-			resolvedPaths, err := w.resolveResourcesToPaths(ctx, rw, progress, opts.Resources)
+			resolvedPaths, resolved, err := w.resolveResourcesToPaths(ctx, rw, progress, opts.Resources)
 			if err != nil {
 				return err
 			}
 			paths = append(paths, resolvedPaths...)
+			resourcesByPath = resolved
 		}
 
 		// Deduplicate paths to avoid attempting to move the same file multiple times
 		paths = deduplicatePaths(paths)
+
+		if err := jobs.RequireAuthorizedBranchFiles(ctx, rw, opts.Ref, paths, resourcesByPath); err != nil {
+			return err
+		}
 
 		return w.moveFiles(ctx, rw, progress, opts, paths...)
 	}
@@ -188,19 +194,21 @@ func (w *Worker) constructTargetPath(jobTargetPath, sourcePath string) string {
 	return safepath.Join(targetDir, fileName)
 }
 
-// resolveResourcesToPaths converts ResourceRef entries to file paths, recording errors for individual resources
-func (w *Worker) resolveResourcesToPaths(ctx context.Context, rw repository.ReaderWriter, progress jobs.JobProgressRecorder, resources []provisioning.ResourceRef) ([]string, error) {
+// resolveResourcesToPaths converts ResourceRef entries to file paths, recording errors for individual resources.
+// It also returns the reference each path was resolved from.
+func (w *Worker) resolveResourcesToPaths(ctx context.Context, rw repository.ReaderWriter, progress jobs.JobProgressRecorder, resources []provisioning.ResourceRef) ([]string, map[string]provisioning.ResourceRef, error) {
 	if len(resources) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	progress.SetMessage(ctx, "Resolving resource paths")
 	repositoryResources, err := w.resourcesFactory.Client(ctx, rw)
 	if err != nil {
-		return nil, fmt.Errorf("create repository resources client: %w", err)
+		return nil, nil, fmt.Errorf("create repository resources client: %w", err)
 	}
 
 	resolvedPaths := make([]string, 0, len(resources))
+	resolved := make(map[string]provisioning.ResourceRef, len(resources))
 	for _, resource := range resources {
 		gvk := schema.GroupVersionKind{
 			Group: resource.Group,
@@ -216,15 +224,16 @@ func (w *Worker) resolveResourcesToPaths(ctx context.Context, rw repository.Read
 			progress.Record(ctx, resultBuilder.Build())
 			// Continue with next resource instead of failing fast
 			if err := progress.TooManyErrors(); err != nil {
-				return resolvedPaths, err
+				return resolvedPaths, resolved, err
 			}
 			continue
 		}
 
 		resolvedPaths = append(resolvedPaths, resourcePath)
+		resolved[resourcePath] = resource
 	}
 
-	return resolvedPaths, nil
+	return resolvedPaths, resolved, nil
 }
 
 // deduplicatePaths removes duplicate file paths from the slice while preserving order

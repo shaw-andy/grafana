@@ -29,6 +29,15 @@ func (m *mockReaderWriter) Move(ctx context.Context, oldPath, newPath, ref, mess
 	return args.Error(0)
 }
 
+func repositoryOnMain() *provisioning.Repository {
+	return &provisioning.Repository{
+		Spec: provisioning.RepositorySpec{
+			Type: provisioning.GitRepositoryType,
+			Git:  &provisioning.GitRepositoryConfig{Branch: "main"},
+		},
+	}
+}
+
 func TestMoveWorker_IsSupported(t *testing.T) {
 	metrics := jobs.RegisterJobMetrics(prometheus.NewPedanticRegistry())
 	tests := []struct {
@@ -225,6 +234,7 @@ func TestMoveWorker_ProcessMoveFilesSuccess(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 
@@ -273,6 +283,7 @@ func TestMoveWorker_ProcessMoveFilesSkipsSameSourceAndTarget(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 
@@ -311,6 +322,7 @@ func TestMoveWorker_ProcessMoveFilesWithError(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 
@@ -887,7 +899,7 @@ func TestMoveWorker_resolveResourcesToPaths(t *testing.T) {
 			}
 
 			worker := NewWorker(nil, nil, mockResourcesFactory, jobs.RegisterJobMetrics(prometheus.NewPedanticRegistry()))
-			paths, err := worker.resolveResourcesToPaths(context.Background(), mockRepo, mockProgress, tt.resources)
+			paths, resolved, err := worker.resolveResourcesToPaths(context.Background(), mockRepo, mockProgress, tt.resources)
 
 			if tt.expectedError != "" {
 				require.EqualError(t, err, tt.expectedError)
@@ -896,6 +908,11 @@ func TestMoveWorker_resolveResourcesToPaths(t *testing.T) {
 			}
 
 			require.Equal(t, tt.expectedPaths, paths)
+			for _, resource := range tt.resources {
+				if path, ok := tt.resourcePaths[resource.Name]; ok {
+					require.Equal(t, resource, resolved[path])
+				}
+			}
 
 			mockResourcesFactory.AssertExpectations(t)
 			if len(tt.resources) > 0 {
@@ -977,6 +994,10 @@ func TestMoveWorker_RefURLsSetWithRef(t *testing.T) {
 	mockProgress.On("SetRefURLs", mock.Anything, expectedRefURLs).Once()
 	mockProgress.On("Complete", mock.Anything, mock.Anything).Return(provisioning.JobStatus{})
 	mockReaderWriter := repository.NewMockReaderWriter(t)
+	mockReaderWriter.On("Config").Return(repositoryOnMain()).Maybe()
+	dashboardFile := &repository.FileInfo{Path: "test.json", Data: []byte(`{"apiVersion":"dashboard.grafana.app/v1","kind":"Dashboard","metadata":{"name":"test"},"spec":{}}`)}
+	mockReaderWriter.On("Read", mock.Anything, "test.json", "").Return(dashboardFile, nil)
+	mockReaderWriter.On("Read", mock.Anything, "test.json", "feature-branch").Return(dashboardFile, nil)
 	mockReaderWriter.On("Move", mock.Anything, "test.json", "target/test.json", "feature-branch", "Move test.json to target/test.json").Return(nil)
 
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
@@ -1087,6 +1108,10 @@ func TestMoveWorker_RefURLsNotSetForNonURLRepository(t *testing.T) {
 	// SetRefURLs should NOT be called since repo doesn't support URLs
 
 	mockReaderWriter := repository.NewMockReaderWriter(t)
+	mockReaderWriter.On("Config").Return(repositoryOnMain()).Maybe()
+	dashboardFile := &repository.FileInfo{Path: "test.json", Data: []byte(`{"apiVersion":"dashboard.grafana.app/v1","kind":"Dashboard","metadata":{"name":"test"},"spec":{}}`)}
+	mockReaderWriter.On("Read", mock.Anything, "test.json", "").Return(dashboardFile, nil)
+	mockReaderWriter.On("Read", mock.Anything, "test.json", "feature-branch").Return(dashboardFile, nil)
 	mockReaderWriter.On("Move", mock.Anything, "test.json", "target/test.json", "feature-branch", "Move test.json to target/test.json").Return(nil)
 
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)

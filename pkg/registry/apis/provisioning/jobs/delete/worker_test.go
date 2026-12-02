@@ -29,6 +29,15 @@ func (m *mockReaderWriter) Delete(ctx context.Context, path, ref, message string
 	return args.Error(0)
 }
 
+func repositoryOnMain() *v0alpha1.Repository {
+	return &v0alpha1.Repository{
+		Spec: v0alpha1.RepositorySpec{
+			Type: v0alpha1.GitRepositoryType,
+			Git:  &v0alpha1.GitRepositoryConfig{Branch: "main"},
+		},
+	}
+}
+
 // simpleRepository implements only the base Repository interface, not ReaderWriter
 type simpleRepository struct{}
 
@@ -193,6 +202,7 @@ func TestDeleteWorker_ProcessDeleteFilesSuccess(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 
@@ -242,6 +252,7 @@ func TestDeleteWorker_ProcessDeleteFilesWithError(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 
@@ -456,6 +467,7 @@ func TestDeleteWorker_Process_FileNotFoundIsWarning(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 
@@ -507,6 +519,7 @@ func TestDeleteWorker_Process_ResourceNotFoundIsWarning(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 	mockResourcesFactory := resources.NewMockRepositoryResourcesFactory(t)
@@ -627,6 +640,7 @@ func TestDeleteWorker_ProcessWithResourceRefs(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 	mockResourcesFactory := resources.NewMockRepositoryResourcesFactory(t)
@@ -710,6 +724,7 @@ func TestDeleteWorker_ProcessResourceRefsOnly(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 	mockResourcesFactory := resources.NewMockRepositoryResourcesFactory(t)
@@ -1027,6 +1042,7 @@ func TestDeleteWorker_ProcessMixedResourcesWithPartialFailure(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 	mockResourcesFactory := resources.NewMockRepositoryResourcesFactory(t)
@@ -1126,6 +1142,7 @@ func TestDeleteWorker_ProcessWithPathDeduplication(t *testing.T) {
 	mockRepo := &mockReaderWriter{
 		MockRepository: repository.NewMockRepository(t),
 	}
+	mockRepo.On("Config").Return(repositoryOnMain()).Maybe()
 	mockProgress := jobs.NewMockJobProgressRecorder(t)
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
 
@@ -1361,6 +1378,10 @@ func TestDeleteWorker_RefURLsSetWithRef(t *testing.T) {
 	mockProgress.On("SetRefURLs", mock.Anything, expectedRefURLs).Once()
 	mockProgress.On("Complete", mock.Anything, mock.Anything).Return(v0alpha1.JobStatus{})
 	mockReaderWriter := repository.NewMockReaderWriter(t)
+	mockReaderWriter.On("Config").Return(repositoryOnMain()).Maybe()
+	dashboardFile := &repository.FileInfo{Path: "test.json", Data: []byte(`{"apiVersion":"dashboard.grafana.app/v1","kind":"Dashboard","metadata":{"name":"test"},"spec":{}}`)}
+	mockReaderWriter.On("Read", mock.Anything, "test.json", "").Return(dashboardFile, nil)
+	mockReaderWriter.On("Read", mock.Anything, "test.json", "feature-branch").Return(dashboardFile, nil)
 	mockReaderWriter.On("Delete", mock.Anything, "test.json", "feature-branch", "Delete test.json").Return(nil)
 
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
@@ -1469,6 +1490,10 @@ func TestDeleteWorker_RefURLsNotSetForNonURLRepository(t *testing.T) {
 	// SetRefURLs should NOT be called since repo doesn't support URLs
 
 	mockReaderWriter := repository.NewMockReaderWriter(t)
+	mockReaderWriter.On("Config").Return(repositoryOnMain()).Maybe()
+	dashboardFile := &repository.FileInfo{Path: "test.json", Data: []byte(`{"apiVersion":"dashboard.grafana.app/v1","kind":"Dashboard","metadata":{"name":"test"},"spec":{}}`)}
+	mockReaderWriter.On("Read", mock.Anything, "test.json", "").Return(dashboardFile, nil)
+	mockReaderWriter.On("Read", mock.Anything, "test.json", "feature-branch").Return(dashboardFile, nil)
 	mockReaderWriter.On("Delete", mock.Anything, "test.json", "feature-branch", "Delete test.json").Return(nil)
 
 	mockWrapFn := repository.NewMockWrapWithStageFn(t)
