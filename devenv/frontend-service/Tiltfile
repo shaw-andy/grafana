@@ -118,10 +118,11 @@ compose_overrides = {'services': {
       'GF_LOG_FRONTEND_CUSTOM_ENDPOINT': 'http://localhost:%d/collect' % port_faro,
     },
   },
+  # Alloy's HTTP server has no authentication, so keep it off non-loopback interfaces.
   'alloy': {
     'ports': [
-      '%d:12345' % port_alloy,
-      '%d:12347' % port_faro,
+      '127.0.0.1:%d:12345' % port_alloy,
+      '127.0.0.1:%d:12347' % port_faro,
     ],
   },
   'goff': {

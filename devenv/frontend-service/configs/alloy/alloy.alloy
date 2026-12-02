@@ -1,8 +1,11 @@
 // 
 // Self-config
 //
+// Live debugging streams every collected log line, including container logs
+// read through the Docker socket, over Alloy's unauthenticated HTTP API.
+// Only enable it locally while actively debugging a pipeline.
 livedebugging {
-	enabled = true
+	enabled = false
 }
 
 // Alloy logs
