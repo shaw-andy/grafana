@@ -50,6 +50,7 @@ func TestWebhookConnector_webhook(t *testing.T) {
 	tests := []struct {
 		name          string
 		noStatus      bool
+		unhealthy     bool
 		syncDisabled  bool
 		event         repository.WebhookEvent
 		verifyErr     error
@@ -61,12 +62,27 @@ func TestWebhookConnector_webhook(t *testing.T) {
 		{
 			name:          "missing webhook status",
 			noStatus:      true,
-			expectedError: fmt.Errorf("unexpected webhook request"),
+			expectedError: apierrors.NewUnauthorized("webhook request could not be verified"),
 		},
 		{
 			name:          "verification failure",
 			verifyErr:     apierrors.NewUnauthorized("invalid signature"),
-			expectedError: apierrors.NewUnauthorized("invalid signature"),
+			expectedError: apierrors.NewUnauthorized("webhook request could not be verified"),
+		},
+		{
+			name:          "verification failure on unhealthy repository",
+			unhealthy:     true,
+			verifyErr:     fmt.Errorf("missing webhook secret"),
+			expectedError: apierrors.NewUnauthorized("webhook request could not be verified"),
+		},
+		{
+			name:      "verified request to unhealthy repository",
+			unhealthy: true,
+			event:     repository.WebhookEvent{Type: repository.WebhookEventPing},
+			expectedError: &apierrors.StatusError{ErrStatus: metav1.Status{
+				Code:    http.StatusFailedDependency,
+				Message: "The repository configuration is not healthy",
+			}},
 		},
 		{
 			name:          "parse failure",
@@ -173,6 +189,7 @@ func TestWebhookConnector_webhook(t *testing.T) {
 					Sync:   provisioning.SyncOptions{Enabled: !tt.syncDisabled},
 				},
 			}
+			cfg.Status.Health.Healthy = !tt.unhealthy
 			if !tt.noStatus {
 				cfg.Status.Webhook = &provisioning.WebhookStatus{}
 			}
@@ -211,7 +228,10 @@ func TestWebhookConnector_webhook_replay(t *testing.T) {
 			GitHub: &provisioning.GitHubRepositoryConfig{Branch: "main"},
 			Sync:   provisioning.SyncOptions{Enabled: true},
 		},
-		Status: provisioning.RepositoryStatus{Webhook: &provisioning.WebhookStatus{}},
+		Status: provisioning.RepositoryStatus{
+			Health:  provisioning.HealthStatus{Healthy: true},
+			Webhook: &provisioning.WebhookStatus{},
+		},
 	}
 	event := repository.WebhookEvent{Type: repository.WebhookEventPush, RepoSlug: "grafana/grafana", Branch: "main", TotalChanges: 1}
 	hooks := stubWebhookRepo{cfg: cfg, slug: "grafana/grafana", replayKey: "sig", event: event}
