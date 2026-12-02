@@ -3,6 +3,7 @@ import { type SceneDataQuery } from '@grafana/scenes';
 import { parsePromQLStyleMatcherLooseSafe, quoteWithEscape } from '../../utils/matchers';
 import { COMBINED_FILTER_LABEL_KEYS, METRIC_NAME } from '../constants';
 
+import { isPrometheusLabelName } from './labelName';
 import { getDataQuery } from './utils';
 
 type MatcherOperator = '=' | '!=' | '=~' | '!~';
@@ -67,7 +68,7 @@ function renameMatchers(matchers: MatcherExpr[], name: string): MatcherExpr[] {
  * See `excludesAValue` for why `!=""` counts as an include.
  */
 function buildMetricSelectors(filter: string, extraMatchers: MatcherExpr[] = []): string[] {
-  const allMatchers = [...parseFilterMatchers(filter), ...extraMatchers];
+  const allMatchers = [...parseFilterMatchers(filter), ...extraMatchers].filter((m) => isPrometheusLabelName(m.name));
   const combinedMatchers = Object.entries(COMBINED_FILTER_LABEL_KEYS)
     .map(([canonicalKey, labelKeys]) => {
       const matchers = allMatchers.filter((m) => m.name === canonicalKey);
@@ -116,10 +117,15 @@ export function summaryChartQuery(filter: string): SceneDataQuery {
   });
 }
 
+/** Label names may come from the page address, so only valid Prometheus label names are kept. */
+function byClause(labelNames: readonly string[]): string {
+  return labelNames.filter(isPrometheusLabelName).join(',');
+}
+
 /** Range table query (A) for tree rows + deduplicated instant query (B) for badge counts */
-export function getWorkbenchQueries(countBy: string, filter: string): [SceneDataQuery, SceneDataQuery] {
+export function getWorkbenchQueries(countBy: readonly string[], filter: string): [SceneDataQuery, SceneDataQuery] {
   return [
-    getDataQuery(`count by (${countBy}) (${orSelectors(buildMetricSelectors(filter))})`, {
+    getDataQuery(`count by (${byClause(countBy)}) (${orSelectors(buildMetricSelectors(filter))})`, {
       refId: 'A',
       format: 'table',
     }),
@@ -134,7 +140,7 @@ export function getWorkbenchQueries(countBy: string, filter: string): [SceneData
 
 /** Deduplicated instant count by alertstate for summary instance counts */
 export function summaryInstanceCountQuery(filter: string): SceneDataQuery {
-  return getDataQuery(getAlertsSummariesQuery('alertstate', filter), { instant: true, format: 'table' });
+  return getDataQuery(getAlertsSummariesQuery(['alertstate'], filter), { instant: true, format: 'table' });
 }
 
 /** Instance timeseries for a specific alert rule, optionally scoped to parent group labels. */
@@ -180,8 +186,8 @@ function uniqueAlertInstancesExpr(filter: string): string {
   );
 }
 
-function getAlertsSummariesQuery(countBy: string, filter: string): string {
-  return `count by (${countBy}) (${uniqueAlertInstancesExpr(filter)})`;
+function getAlertsSummariesQuery(countBy: readonly string[], filter: string): string {
+  return `count by (${byClause(countBy)}) (${uniqueAlertInstancesExpr(filter)})`;
 }
 
 /** Instant table query returning one row per unique alert instance (for label breakdown). */

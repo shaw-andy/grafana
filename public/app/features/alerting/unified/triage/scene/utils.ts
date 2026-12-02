@@ -1,6 +1,7 @@
 import { DataSourceApi, type TimeRange } from '@grafana/data';
 import { type PrometheusDatasource } from '@grafana/prometheus';
 import {
+  type AdHocFilterWithLabels,
   AdHocFiltersVariable,
   type SceneDataQuery,
   type SceneObject,
@@ -12,6 +13,8 @@ import { type DataSourceRef } from '@grafana/schema';
 
 import { DATASOURCE_UID, VARIABLES } from '../constants';
 import { type Domain } from '../types';
+
+import { isPrometheusLabelName } from './labelName';
 
 export function getDataQuery(expression: string, options?: Partial<SceneDataQuery>): SceneDataQuery {
   const datasourceRef: DataSourceRef = {
@@ -158,7 +161,17 @@ export function useGroupByKeys(): string[] {
   if (!(filtersVar instanceof AdHocFiltersVariable)) {
     return [];
   }
-  return filtersVar.state.filters.filter((f) => isGroupByFilter(f) && !f.dismissedGroupBy).map((f) => f.key);
+  return getActiveGroupByKeys(filtersVar.state.filters);
+}
+
+/**
+ * Returns the keys of the active groupBy entries. Group-by keys can come from the page address and are
+ * interpolated into PromQL, so anything that is not a Prometheus label name is dropped.
+ */
+export function getActiveGroupByKeys(filters: AdHocFilterWithLabels[]): string[] {
+  return filters
+    .filter((f) => isGroupByFilter(f) && !f.dismissedGroupBy && isPrometheusLabelName(f.key))
+    .map((f) => f.key);
 }
 
 /**

@@ -12,7 +12,7 @@ describe('triage queries service combined filter', () => {
 
   it('expands service key in workbench queries', () => {
     const [rangeQuery, instantQuery] = getWorkbenchQueries(
-      'alertname, grafana_folder, grafana_rule_uid, alertstate',
+      ['alertname', 'grafana_folder', 'grafana_rule_uid', 'alertstate'],
       'service="payments"'
     );
 
