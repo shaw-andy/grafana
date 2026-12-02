@@ -83,7 +83,7 @@ func TestStreamManager_SubmitStream_Send(t *testing.T) {
 		return testPluginContext, true, nil
 	}).Times(0)
 
-	mockPacketSender.EXPECT().PublishLocal("1/test", gomock.Any()).Times(1)
+	mockPacketSender.EXPECT().PublishLocalToSubscriber("1/test", gomock.Any(), gomock.Any()).Times(1)
 
 	mockStreamRunner := NewMockStreamRunner(mockCtrl)
 	mockStreamRunner.EXPECT().RunStream(
@@ -184,8 +184,8 @@ func TestStreamManager_SubmitStream_DifferentOrgID(t *testing.T) {
 	doneCh1 := make(chan struct{})
 	doneCh2 := make(chan struct{})
 
-	mockPacketSender.EXPECT().PublishLocal("1/test", gomock.Any()).Times(1)
-	mockPacketSender.EXPECT().PublishLocal("2/test", gomock.Any()).Times(1)
+	mockPacketSender.EXPECT().PublishLocalToSubscriber("1/test", gomock.Any(), gomock.Any()).Times(1)
+	mockPacketSender.EXPECT().PublishLocalToSubscriber("2/test", gomock.Any(), gomock.Any()).Times(1)
 
 	mockContextGetter.EXPECT().GetPluginContext(context.Background(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, user identity.Requester, pluginID string, datasourceUID string, skipCache bool) (backend.PluginContext, bool, error) {
 		return backend.PluginContext{}, true, nil
@@ -263,7 +263,7 @@ func TestStreamManager_SubmitStream_CloseNoSubscribers(t *testing.T) {
 		return backend.PluginContext{}, true, nil
 	}).Times(0)
 
-	mockNumSubscribersGetter.EXPECT().GetNumLocalSubscribers("1/test").Return(0, nil).Times(3)
+	mockNumSubscribersGetter.EXPECT().GetNumLocalSubscribers("1/test", gomock.Any()).Return(0, nil).Times(3)
 
 	mockStreamRunner := NewMockStreamRunner(mockCtrl)
 	mockStreamRunner.EXPECT().RunStream(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, req *backend.RunStreamRequest, sender *backend.StreamSender) error {
