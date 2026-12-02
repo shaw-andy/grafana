@@ -26,6 +26,7 @@ import { getGrafanaDatasource } from 'app/plugins/datasource/grafana/datasource'
 import { type GeomapPanel } from '../GeomapPanel';
 import { type Options } from '../panelcfg.gen';
 import { defaultStyleConfig, type StyleConfig, type StyleConfigState, type StyleDimensions } from '../style/types';
+import { clampScaleConfig } from '../style/utils';
 import { type MapLayerState } from '../types';
 
 export function getStyleDimension(
@@ -37,7 +38,7 @@ export function getStyleDimension(
   const dims: StyleDimensions = {};
   if (customStyleConfig && Object.keys(customStyleConfig).length) {
     dims.color = getColorDimension(frame, customStyleConfig.color ?? defaultStyleConfig.color, theme);
-    dims.size = getScaledDimension(frame, customStyleConfig.size ?? defaultStyleConfig.size);
+    dims.size = getScaledDimension(frame, clampScaleConfig(customStyleConfig.size ?? defaultStyleConfig.size));
     dims.rotation = getScalarDimension(frame, customStyleConfig.rotation ?? defaultStyleConfig.rotation);
     if (customStyleConfig.text && (customStyleConfig.text.field || customStyleConfig.text.fixed)) {
       dims.text = getTextDimension(frame, customStyleConfig.text!);
@@ -48,7 +49,7 @@ export function getStyleDimension(
         dims.color = getColorDimension(frame, style.config.color ?? defaultStyleConfig.color, theme);
       }
       if (style.fields.size) {
-        dims.size = getScaledDimension(frame, style.config.size ?? defaultStyleConfig.size);
+        dims.size = getScaledDimension(frame, clampScaleConfig(style.config.size ?? defaultStyleConfig.size));
       }
       if (style.fields.text) {
         dims.text = getTextDimension(frame, style.config.text!);

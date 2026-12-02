@@ -7,7 +7,7 @@ import { config } from '@grafana/runtime';
 import { getPublicOrAbsoluteUrl } from 'app/features/dimensions/resource';
 
 import { defaultStyleConfig, DEFAULT_SIZE, type StyleConfigValues, type StyleMaker } from './types';
-import { getDisplacement } from './utils';
+import { clampLineWidth, clampMarkerSize, getDisplacement } from './utils';
 
 interface SymbolMaker extends RegistryItem {
   aliasIds: string[];
@@ -47,11 +47,11 @@ export function getFillColor(cfg: StyleConfigValues) {
 export function getStrokeStyle(cfg: StyleConfigValues) {
   const opacity = cfg.opacity == null ? 0.8 : cfg.opacity;
   if (opacity === 1) {
-    return new Stroke({ color: cfg.color, width: cfg.lineWidth ?? 1 });
+    return new Stroke({ color: cfg.color, width: clampLineWidth(cfg.lineWidth) });
   }
   if (opacity > 0) {
     const color = tinycolor(cfg.color).setAlpha(opacity).toRgbString();
-    return new Stroke({ color, width: cfg.lineWidth ?? 1 });
+    return new Stroke({ color, width: clampLineWidth(cfg.lineWidth) });
   }
   return undefined;
 }
@@ -81,8 +81,8 @@ export const textMarker = (cfg: StyleConfigValues) => {
 };
 
 export const circleMarker = (cfg: StyleConfigValues) => {
-  const stroke = new Stroke({ color: cfg.color, width: cfg.lineWidth ?? 1 });
-  const radius = cfg.size ?? DEFAULT_SIZE;
+  const stroke = new Stroke({ color: cfg.color, width: clampLineWidth(cfg.lineWidth) });
+  const radius = clampMarkerSize(cfg.size);
   return new Style({
     image: new Circle({
       stroke,
@@ -99,7 +99,7 @@ export const circleMarker = (cfg: StyleConfigValues) => {
 export const polyStyle = (cfg: StyleConfigValues) => {
   return new Style({
     fill: getFillColor(cfg),
-    stroke: new Stroke({ color: cfg.color, width: cfg.lineWidth ?? 1 }),
+    stroke: new Stroke({ color: cfg.color, width: clampLineWidth(cfg.lineWidth) }),
     text: textLabel(cfg),
   });
 };
@@ -114,7 +114,7 @@ export const routeStyle = (cfg: StyleConfigValues) => {
 
 // Square and cross
 const errorMarker = (cfg: StyleConfigValues) => {
-  const radius = cfg.size ?? DEFAULT_SIZE;
+  const radius = clampMarkerSize(cfg.size);
   const stroke = new Stroke({ color: '#F00', width: 1 });
   return [
     new Style({
@@ -149,11 +149,11 @@ const makers: SymbolMaker[] = [
     name: 'Square',
     aliasIds: [MarkerShapePath.square],
     make: (cfg: StyleConfigValues) => {
-      const radius = cfg.size ?? DEFAULT_SIZE;
+      const radius = clampMarkerSize(cfg.size);
       const rotation = cfg.rotation ?? 0;
       return new Style({
         image: new RegularShape({
-          stroke: new Stroke({ color: cfg.color, width: cfg.lineWidth ?? 1 }),
+          stroke: new Stroke({ color: cfg.color, width: clampLineWidth(cfg.lineWidth) }),
           fill: getFillColor(cfg),
           points: 4,
           radius,
@@ -170,11 +170,11 @@ const makers: SymbolMaker[] = [
     name: 'Triangle',
     aliasIds: [MarkerShapePath.triangle],
     make: (cfg: StyleConfigValues) => {
-      const radius = cfg.size ?? DEFAULT_SIZE;
+      const radius = clampMarkerSize(cfg.size);
       const rotation = cfg.rotation ?? 0;
       return new Style({
         image: new RegularShape({
-          stroke: new Stroke({ color: cfg.color, width: cfg.lineWidth ?? 1 }),
+          stroke: new Stroke({ color: cfg.color, width: clampLineWidth(cfg.lineWidth) }),
           fill: getFillColor(cfg),
           points: 3,
           radius,
@@ -191,11 +191,11 @@ const makers: SymbolMaker[] = [
     name: 'Star',
     aliasIds: [MarkerShapePath.star],
     make: (cfg: StyleConfigValues) => {
-      const radius = cfg.size ?? DEFAULT_SIZE;
+      const radius = clampMarkerSize(cfg.size);
       const rotation = cfg.rotation ?? 0;
       return new Style({
         image: new RegularShape({
-          stroke: new Stroke({ color: cfg.color, width: cfg.lineWidth ?? 1 }),
+          stroke: new Stroke({ color: cfg.color, width: clampLineWidth(cfg.lineWidth) }),
           fill: getFillColor(cfg),
           points: 5,
           radius,
@@ -213,11 +213,11 @@ const makers: SymbolMaker[] = [
     name: 'Cross',
     aliasIds: [MarkerShapePath.cross],
     make: (cfg: StyleConfigValues) => {
-      const radius = cfg.size ?? DEFAULT_SIZE;
+      const radius = clampMarkerSize(cfg.size);
       const rotation = cfg.rotation ?? 0;
       return new Style({
         image: new RegularShape({
-          stroke: new Stroke({ color: cfg.color, width: cfg.lineWidth ?? 1 }),
+          stroke: new Stroke({ color: cfg.color, width: clampLineWidth(cfg.lineWidth) }),
           points: 4,
           radius,
           radius2: 0,
@@ -234,11 +234,11 @@ const makers: SymbolMaker[] = [
     name: 'X',
     aliasIds: [MarkerShapePath.x],
     make: (cfg: StyleConfigValues) => {
-      const radius = cfg.size ?? DEFAULT_SIZE;
+      const radius = clampMarkerSize(cfg.size);
       const rotation = cfg.rotation ?? 0;
       return new Style({
         image: new RegularShape({
-          stroke: new Stroke({ color: cfg.color, width: cfg.lineWidth ?? 1 }),
+          stroke: new Stroke({ color: cfg.color, width: clampLineWidth(cfg.lineWidth) }),
           points: 4,
           radius,
           radius2: 0,
@@ -404,7 +404,7 @@ export async function getMarkerMaker(symbol?: string, hasTextLabel?: boolean): P
       aliasIds: [],
       make: src
         ? (cfg: StyleConfigValues) => {
-            const radius = cfg.size ?? DEFAULT_SIZE;
+            const radius = clampMarkerSize(cfg.size);
             const rotation = cfg.rotation ?? 0;
             return [
               new Style({

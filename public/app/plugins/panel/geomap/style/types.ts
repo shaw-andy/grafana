@@ -41,6 +41,11 @@ export interface StyleConfig {
 
 export const DEFAULT_SIZE = 5;
 
+// OpenLayers renders each marker image into its own canvas sized from these values,
+// so they must stay within the style editor range even when loaded from saved JSON.
+export const MAX_MARKER_SIZE = 100;
+export const MAX_LINE_WIDTH = 100;
+
 export enum TextAlignment {
   Left = 'left',
   Center = 'center',
