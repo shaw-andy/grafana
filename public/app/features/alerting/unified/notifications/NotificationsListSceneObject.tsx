@@ -43,7 +43,7 @@ import { CollapseToggle } from '../components/CollapseToggle';
 import { StateTag } from '../components/StateTag';
 import { useNotificationAlerts } from '../hooks/useNotificationAlerts';
 import { usePagination } from '../hooks/usePagination';
-import { prometheusExpressionBuilder } from '../triage/scene/expressionBuilder';
+import { matcherExpressionBuilder } from '../triage/scene/expressionBuilder';
 import { INTEGRATION_ICONS } from '../types/contact-points';
 import { parsePromQLStyleMatcherLooseSafe } from '../utils/matchers';
 import { stringifyErrorLike } from '../utils/misc';
@@ -640,7 +640,7 @@ function NotificationsListObjectRenderer({ model }: SceneComponentProps<Notifica
 
     // Use the expression builder to convert filters to PromQL-style matcher string
     // This handles multi-value operators (=|, !=|) and regex escaping correctly
-    const labelFilter = prometheusExpressionBuilder(labelsFilterVariable.state.filters);
+    const labelFilter = matcherExpressionBuilder(labelsFilterVariable.state.filters);
 
     return (
       <NotificationsList

@@ -9,7 +9,7 @@ import { Icon, Stack, Tooltip, useStyles2 } from '@grafana/ui';
 import { useQueryParams } from 'app/core/hooks/useQueryParams';
 import { type Silence } from 'app/plugins/datasource/alertmanager/types';
 
-import { prometheusExpressionBuilder } from '../../triage/scene/expressionBuilder';
+import { matcherExpressionBuilder } from '../../triage/scene/expressionBuilder';
 import { matcherToOperator } from '../../utils/alertmanager';
 import { parsePromQLStyleMatcherLooseSafe } from '../../utils/matchers';
 import { getSilenceFiltersFromUrlParams } from '../../utils/misc';
@@ -50,7 +50,7 @@ export function SilencesFilter({ silences }: SilencesFilterProps) {
 
   const updateQueryString = useCallback(
     (newFilters: AdHocFilterWithLabels[]) => {
-      const expr = prometheusExpressionBuilder(newFilters);
+      const expr = matcherExpressionBuilder(newFilters);
       setQueryParams({ queryString: expr || null });
     },
     [setQueryParams]

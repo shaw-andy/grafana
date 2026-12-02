@@ -5,6 +5,7 @@ import { useQueryRunner } from '@grafana/scenes-react';
 import { GrafanaAlertState } from 'app/types/unified-alerting-dto';
 
 import { DATASOURCE_UID, METRIC_NAME } from '../constants';
+import { isPrometheusLabelName } from '../scene/expressionBuilder';
 
 /** Escape a label value for use in a Prometheus selector (double-quoted). */
 function escapePrometheusLabelValue(value: string): string {
@@ -18,7 +19,7 @@ function escapePrometheusLabelValue(value: string): string {
 export function buildInstanceStateQueryExpr(ruleUID: string, instanceLabels: Labels): string {
   const parts: string[] = [`grafana_rule_uid="${escapePrometheusLabelValue(ruleUID)}"`];
   for (const [k, v] of Object.entries(instanceLabels)) {
-    if (k && v != null && v !== '' && !k.startsWith('__')) {
+    if (isPrometheusLabelName(k) && v != null && v !== '' && !k.startsWith('__')) {
       parts.push(`${k}="${escapePrometheusLabelValue(String(v))}"`);
     }
   }

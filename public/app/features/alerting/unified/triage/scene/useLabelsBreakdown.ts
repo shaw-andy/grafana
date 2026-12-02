@@ -7,6 +7,7 @@ import { useTimeRange } from '@grafana/scenes-react';
 import { useAsync } from '../../hooks/useAsync';
 import { DATASOURCE_UID, INTERNAL_LABELS, METRIC_NAME } from '../constants';
 
+import { sanitizeFilter } from './queries';
 import { isPrometheusDatasource, useQueryFilter } from './utils';
 
 /**
@@ -44,7 +45,7 @@ export function useLabelsBreakdown(): {
   labels: LabelStats[];
   isLoading: boolean;
 } {
-  const filter = useQueryFilter();
+  const filter = sanitizeFilter(useQueryFilter());
   const [timeRange] = useTimeRange();
 
   const [{ execute }, state] = useAsync(async (matchSelector: string, start: string, end: string) => {

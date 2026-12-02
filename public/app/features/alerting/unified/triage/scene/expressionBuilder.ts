@@ -7,10 +7,27 @@ import { type AdHocFilterWithLabels } from '@grafana/scenes';
  *
  * Note: __name__ is excluded from filters as it represents the metric name itself,
  * not a label, and should be handled separately in query construction.
+ *
+ * The result is spliced into PromQL selectors, where the key sits outside the quoted value,
+ * so filters whose key is not a Prometheus label name are dropped.
  */
 export function prometheusExpressionBuilder(filters: AdHocFilterWithLabels[]): string {
+  return matcherExpressionBuilder(filters.filter((f) => isPrometheusLabelName(f.key)));
+}
+
+/**
+ * Same output as `prometheusExpressionBuilder`, but keeps every key. Only for matcher strings
+ * that are parsed back into structured matchers and never reach a PromQL query.
+ */
+export function matcherExpressionBuilder(filters: AdHocFilterWithLabels[]): string {
   const applicableFilters = filters.filter((f) => !f.nonApplicable && !f.hidden && f.key !== '__name__');
   return applicableFilters.map(renderFilter).join(',');
+}
+
+const PROMETHEUS_LABEL_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+export function isPrometheusLabelName(name: string): boolean {
+  return PROMETHEUS_LABEL_NAME.test(name);
 }
 
 // Map multi-value operators to their regex equivalents

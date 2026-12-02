@@ -3,6 +3,7 @@ import { type SceneDataQuery } from '@grafana/scenes';
 import { parsePromQLStyleMatcherLooseSafe, quoteWithEscape } from '../../utils/matchers';
 import { COMBINED_FILTER_LABEL_KEYS, METRIC_NAME } from '../constants';
 
+import { isPrometheusLabelName } from './expressionBuilder';
 import { getDataQuery } from './utils';
 
 type MatcherOperator = '=' | '!=' | '=~' | '!~';
@@ -32,8 +33,25 @@ function parseFilterMatchers(filter: string): MatcherExpr[] {
   }));
 }
 
+// Names are written unquoted in front of the operator, so anything that is not a label name is dropped.
 function serializeMatchers(matchers: MatcherExpr[]): string {
-  return matchers.map((m) => `${m.name}${m.operator}${quoteWithEscape(m.value)}`).join(',');
+  return matchers
+    .filter((m) => isPrometheusLabelName(m.name))
+    .map((m) => `${m.name}${m.operator}${quoteWithEscape(m.value)}`)
+    .join(',');
+}
+
+/** Re-serializes an ad-hoc filter string so only label-name matchers with quoted values remain. */
+export function sanitizeFilter(filter: string): string {
+  return serializeMatchers(parseFilterMatchers(filter));
+}
+
+function sanitizeCountBy(countBy: string): string {
+  return countBy
+    .split(',')
+    .map((label) => label.trim())
+    .filter(isPrometheusLabelName)
+    .join(',');
 }
 
 function isNegativeOperator(operator: MatcherOperator): boolean {
@@ -119,7 +137,7 @@ export function summaryChartQuery(filter: string): SceneDataQuery {
 /** Range table query (A) for tree rows + deduplicated instant query (B) for badge counts */
 export function getWorkbenchQueries(countBy: string, filter: string): [SceneDataQuery, SceneDataQuery] {
   return [
-    getDataQuery(`count by (${countBy}) (${orSelectors(buildMetricSelectors(filter))})`, {
+    getDataQuery(`count by (${sanitizeCountBy(countBy)}) (${orSelectors(buildMetricSelectors(filter))})`, {
       refId: 'A',
       format: 'table',
     }),
@@ -181,7 +199,7 @@ function uniqueAlertInstancesExpr(filter: string): string {
 }
 
 function getAlertsSummariesQuery(countBy: string, filter: string): string {
-  return `count by (${countBy}) (${uniqueAlertInstancesExpr(filter)})`;
+  return `count by (${sanitizeCountBy(countBy)}) (${uniqueAlertInstancesExpr(filter)})`;
 }
 
 /** Instant table query returning one row per unique alert instance (for label breakdown). */
