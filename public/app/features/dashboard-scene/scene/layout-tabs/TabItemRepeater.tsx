@@ -11,12 +11,14 @@ import {
   type VariableValueSingle,
 } from '@grafana/scenes';
 import { Spinner, Tooltip, useStyles2 } from '@grafana/ui';
+import { getRepeatLimitMessage } from 'app/features/dashboard/utils/repeatLimit';
 
 import { DashboardStateChangedEvent } from '../../sidebar/events';
 import { getCloneKey, getLocalVariableValueSet, getRepeatVariableValueSet } from '../../utils/clone';
 import { getRepeatLocalVariableValue } from '../../utils/getRepeatLocalVariableValue';
-import { dashboardLog, getMultiVariableValues } from '../../utils/utils';
+import { dashboardLog, getMultiVariableValues, refreshRepeats } from '../../utils/utils';
 import { filterSectionRepeatLocalVariables, getSectionBaseVariables } from '../../variables/utils';
+import { RepeatLimitNotice } from '../layouts-shared/RepeatLimitNotice';
 
 import { type TabItem } from './TabItem';
 import { type TabsLayoutManager } from './TabsLayoutManager';
@@ -28,7 +30,7 @@ interface Props {
 }
 
 export function TabItemRepeater({ tab, variable }: Props) {
-  const { repeatedTabs } = tab.useState();
+  const { repeatedTabs, repeatLimitMessage } = tab.useState();
   const styles = useStyles2(getStyles);
 
   // Subscribe to variable state changes and perform repeats when the variable changes
@@ -67,6 +69,7 @@ export function TabItemRepeater({ tab, variable }: Props) {
       {repeatedTabs?.map((tabClone) => (
         <tabClone.Component model={tabClone} key={tabClone.state.key!} />
       ))}
+      <RepeatLimitNotice message={repeatLimitMessage} className={styles.spinnerWrapper} />
     </>
   );
 }
@@ -82,10 +85,10 @@ export function performTabRepeats(variable: MultiValueVariable, tab: TabItem, co
     return;
   }
 
-  const { values, texts } = getMultiVariableValues(variable);
+  const { values, texts, omittedCount } = getMultiVariableValues(variable, tab);
   const prevValues = getPrevRepeatValues(tab, variable.state.name);
 
-  if (!contentChanged && isEqual(prevValues, values)) {
+  if (!contentChanged && isEqual(prevValues, values) && (tab.state.omittedRepeatValues ?? 0) === omittedCount) {
     dashboardLog.logger('TabItemRepeater', false, 'Skipped, values the same');
     return;
   }
@@ -98,7 +101,11 @@ export function performTabRepeats(variable: MultiValueVariable, tab: TabItem, co
 
   const clonedTabs = createTabRepeats({ values, texts, variable, tab });
 
-  tab.setState({ repeatedTabs: clonedTabs });
+  tab.setState({
+    repeatedTabs: clonedTabs,
+    omittedRepeatValues: omittedCount || undefined,
+    repeatLimitMessage: getRepeatLimitMessage(variable.state.name, omittedCount),
+  });
   // Rehydrate from a stable parent subtree to keep duplicate var-* key mapping consistent.
   tab.publishEvent(new NewSceneObjectAddedEvent(tab.parent ?? tab), true);
   tab.parent?.forceRender();
@@ -146,6 +153,8 @@ function createTabRepeats({
   const repeats: TabItem[] = [];
   const baseSectionVariables = getSectionBaseVariables(tab);
 
+  refreshRepeats(tab.getLayout());
+
   // Loop through variable values and create repeats
   for (let tabIndex = 0; tabIndex < variableValues.length; tabIndex++) {
     const isSourceTab = tabIndex === 0;
@@ -157,6 +166,8 @@ function createTabRepeats({
           repeatSourceKey: tab.state.key,
           repeatByVariable: undefined,
           repeatedTabs: undefined,
+          omittedRepeatValues: undefined,
+          repeatLimitMessage: undefined,
           layout: undefined,
         });
 

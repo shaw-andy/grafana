@@ -13,6 +13,7 @@ import { useSoloPanelContext, renderMatchingSoloPanels } from '../../solo/SoloPa
 import { useDashboardState } from '../../utils/utils';
 import { SoloPanelContextValueWithSearchStringFilter } from '../PanelSearchLayout';
 import { PanelEditActionsWrapper } from '../edit-actions-popover/PanelEditActions';
+import { RepeatLimitNotice } from '../layouts-shared/RepeatLimitNotice';
 import { getIsLazy } from '../layouts-shared/utils';
 import { AUTO_GRID_ITEM_DROP_TARGET_ATTR } from '../types/DashboardDropTarget';
 
@@ -27,7 +28,7 @@ import { AutoGridResizeIntercept } from './AutoGridResizeIntercept';
 import { DRAGGED_ITEM_HEIGHT, DRAGGED_ITEM_LEFT, DRAGGED_ITEM_TOP, DRAGGED_ITEM_WIDTH } from './const';
 
 export function AutoGridItemRenderer({ model }: SceneComponentProps<AutoGridItem>) {
-  const { body, repeatedPanels = [], key, fitContent: itemFitContent } = model.useState();
+  const { body, repeatedPanels = [], key, fitContent: itemFitContent, repeatLimitMessage } = model.useState();
   const { draggingKey } = model.getParentGrid().useState();
   const { isEditing, preload } = useDashboardState(model);
   const styles = useStyles2(getStyles);
@@ -94,6 +95,7 @@ export function AutoGridItemRenderer({ model }: SceneComponentProps<AutoGridItem
           isLastPanel = false,
           isSelected = false,
           extraStyle,
+          repeatLimitMessage,
         }: {
           item: VizPanel;
           conditionalRendering?: ConditionalRenderingGroup;
@@ -104,6 +106,7 @@ export function AutoGridItemRenderer({ model }: SceneComponentProps<AutoGridItem
           isLastPanel?: boolean;
           isSelected?: boolean;
           extraStyle?: React.CSSProperties;
+          repeatLimitMessage?: string;
         }) => {
           const [isConditionallyHidden, conditionalRenderingClass, conditionalRenderingOverlay, renderHidden] =
             useIsConditionallyHidden(conditionalRendering);
@@ -129,6 +132,7 @@ export function AutoGridItemRenderer({ model }: SceneComponentProps<AutoGridItem
                 <item.Component model={item} />
               )}
               {conditionalRenderingOverlay}
+              {isLastPanel && <RepeatLimitNotice message={repeatLimitMessage} overlay />}
               {showResizeIntercept && <AutoGridResizeIntercept item={model} />}
             </>
           );
@@ -200,6 +204,7 @@ export function AutoGridItemRenderer({ model }: SceneComponentProps<AutoGridItem
           isLastPanel={idx === repeatedPanels.length - 1}
           isSelected={isSourceSelected}
           extraStyle={itemStyle}
+          repeatLimitMessage={repeatLimitMessage}
         />
       ))}
     </>

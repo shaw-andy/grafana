@@ -16,10 +16,11 @@ import {
 } from '@grafana/scenes';
 import { GRID_COLUMN_COUNT } from 'app/core/constants';
 import { type OptionsPaneCategoryDescriptor } from 'app/features/dashboard/components/PanelEditor/OptionsPaneCategoryDescriptor';
+import { getRepeatLimitMessage } from 'app/features/dashboard/utils/repeatLimit';
 
 import { RepeatsUpdatedEvent, DashboardStateChangedEvent } from '../../sidebar/events';
 import { getCloneKey, getLocalVariableValueSet } from '../../utils/clone';
-import { getMultiVariableValues } from '../../utils/utils';
+import { getMultiVariableValues, type RepeatingObject } from '../../utils/utils';
 import { scrollCanvasElementIntoView, scrollIntoView } from '../layouts-shared/scrollCanvasElementIntoView';
 import { type DashboardLayoutItem } from '../types/DashboardLayoutItem';
 
@@ -35,13 +36,16 @@ export interface DashboardGridItemState extends SceneGridItemStateLike {
   itemHeight?: number;
   repeatDirection?: RepeatDirection;
   maxPerRow?: number;
+  /** Variable values beyond MAX_REPEAT_VALUES that did not get a panel */
+  omittedRepeatValues?: number;
+  repeatLimitMessage?: string;
 }
 
 export type RepeatDirection = 'v' | 'h';
 
 export class DashboardGridItem
   extends SceneObjectBase<DashboardGridItemState>
-  implements SceneGridItemLike, DashboardLayoutItem
+  implements SceneGridItemLike, DashboardLayoutItem, RepeatingObject
 {
   public static Component = DashboardGridItemRenderer;
 
@@ -154,9 +158,9 @@ export class DashboardGridItem
       return;
     }
 
-    const { values, texts } = getMultiVariableValues(variable);
+    const { values, texts, omittedCount } = getMultiVariableValues(variable, this);
 
-    if (isEqual(this._prevRepeatValues, values)) {
+    if (isEqual(this._prevRepeatValues, values) && (this.state.omittedRepeatValues ?? 0) === omittedCount) {
       return;
     }
 
@@ -191,7 +195,11 @@ export class DashboardGridItem
     }
 
     const direction = this.getRepeatDirection();
-    const stateChange: Partial<DashboardGridItemState> = { repeatedPanels: repeatedPanels };
+    const stateChange: Partial<DashboardGridItemState> = {
+      repeatedPanels: repeatedPanels,
+      omittedRepeatValues: omittedCount || undefined,
+      repeatLimitMessage: getRepeatLimitMessage(variable.state.name, omittedCount),
+    };
     const itemHeight = this.state.itemHeight ?? 10;
     const prevHeight = this.state.height;
     const maxPerRow = this.getMaxPerRow();
@@ -222,6 +230,12 @@ export class DashboardGridItem
     this.publishEvent(new RepeatsUpdatedEvent(this), true);
   }
 
+  public refreshRepeat() {
+    if (this._prevRepeatValues) {
+      this.performRepeat();
+    }
+  }
+
   public handleVariableName() {
     if (this.state.variableName) {
       this._handleGridSizeSubscribe();
@@ -237,6 +251,8 @@ export class DashboardGridItem
 
     if (!variableName) {
       stateUpdate.repeatedPanels = undefined;
+      stateUpdate.omittedRepeatValues = undefined;
+      stateUpdate.repeatLimitMessage = undefined;
     }
 
     if (variableName && !this.state.repeatDirection) {

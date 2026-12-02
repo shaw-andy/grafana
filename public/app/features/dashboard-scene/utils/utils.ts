@@ -7,20 +7,24 @@ import {
   type CancelActivationHandler,
   type CustomVariable,
   LocalValueVariable,
-  type MultiValueVariable,
+  MultiValueVariable,
   SceneDataTransformer,
   sceneGraph,
+  SceneGridLayout,
+  SceneGridRow,
   type SceneObject,
   SceneObjectBase,
   type SceneObjectState,
   SceneQueryRunner,
   SceneVariableSet,
   VizPanel,
+  type VariableValueSingle,
   VizPanelMenu,
 } from '@grafana/scenes';
 import { type Dashboard, type Panel, type RowPanel } from '@grafana/schema';
 import { createLogger } from '@grafana/ui';
 import kbn from 'app/core/utils/kbn';
+import { getNestedRepeatLimit, limitRepeatValues } from 'app/features/dashboard/utils/repeatLimit';
 import { type RowItem } from 'app/features/dashboard-scene/scene/layout-rows/RowItem';
 import { type TabItem } from 'app/features/dashboard-scene/scene/layout-tabs/TabItem';
 import { initialIntervalVariableModelState } from 'app/features/variables/interval/reducer';
@@ -37,6 +41,7 @@ import { VizPanelSubHeader } from '../scene/VizPanelSubHeader';
 import { AutoGridLayoutManager } from '../scene/layout-auto-grid/AutoGridLayoutManager';
 import { type DashboardGridItem } from '../scene/layout-default/DashboardGridItem';
 import { DefaultGridLayoutManager } from '../scene/layout-default/DefaultGridLayoutManager';
+import { RowRepeaterBehavior } from '../scene/layout-default/RowRepeaterBehavior';
 import { setDashboardPanelContext } from '../scene/setDashboardPanelContext';
 import { type DashboardDropTarget } from '../scene/types/DashboardDropTarget';
 import { type DashboardSceneState } from '../scene/types/dashboard';
@@ -103,20 +108,114 @@ export function forceRenderChildren(model: SceneObject, recursive?: boolean) {
   });
 }
 
-export function getMultiVariableValues(variable: MultiValueVariable | CustomVariable) {
+/**
+ * Returns the values `repeatedObject` should be cloned for. The count is capped so that, together with the
+ * copies made by the repeated rows and tabs it sits in, it is not copied more than MAX_REPEAT_VALUES times.
+ * `omittedCount` is how many further values were left out.
+ */
+export function getMultiVariableValues(
+  variable: MultiValueVariable | CustomVariable,
+  repeatedObject: SceneObject
+): {
+  values: VariableValueSingle[];
+  texts: VariableValueSingle[];
+  omittedCount: number;
+} {
   const { value, text, options } = variable.state;
 
-  if (variable.hasAllValue()) {
-    return {
-      values: options.map((o) => o.value),
-      texts: options.map((o) => o.label),
-    };
-  }
+  const allValues = variable.hasAllValue() ? options.map((o) => o.value) : Array.isArray(value) ? value : [value];
+  const allTexts = variable.hasAllValue() ? options.map((o) => o.label) : Array.isArray(text) ? text : [text];
+
+  const { values, omittedCount } = limitRepeatValues(allValues, getRepeatValueLimit(repeatedObject));
 
   return {
-    values: Array.isArray(value) ? value : [value],
-    texts: Array.isArray(text) ? text : [text],
+    values,
+    texts: allTexts.slice(0, values.length),
+    omittedCount,
   };
+}
+
+interface SectionRepeat {
+  variableName: string;
+  /** The source section of the repeat */
+  section: SceneObject;
+}
+
+/**
+ * How many values a repeat of `repeatedObject` may use, given the copies made by the repeated sections
+ * above it. The copies are derived from the variables rather than from the clones that exist, so the
+ * result does not depend on the order the repeats run in.
+ */
+function getRepeatValueLimit(repeatedObject: SceneObject): number {
+  let enclosingCopies = 1;
+
+  for (let parent = repeatedObject.parent; parent; parent = parent.parent) {
+    const repeat = getSectionRepeat(parent);
+    if (!repeat) {
+      continue;
+    }
+
+    const variable = sceneGraph.lookupVariable(repeat.variableName, repeat.section.parent ?? repeat.section);
+    if (variable instanceof MultiValueVariable) {
+      enclosingCopies *= Math.max(Math.min(getRepeatValueCount(variable), getRepeatValueLimit(repeat.section)), 1);
+    }
+  }
+
+  return getNestedRepeatLimit(enclosingCopies);
+}
+
+function getRepeatValueCount(variable: MultiValueVariable): number {
+  if (variable.hasAllValue()) {
+    return variable.state.options.length;
+  }
+
+  return Array.isArray(variable.state.value) ? variable.state.value.length : 1;
+}
+
+function getSectionRepeat(obj: SceneObject): SectionRepeat | undefined {
+  // Repeated rows and tabs keep their clones in their own state, so a clone's parent is the source section
+  if ('repeatByVariable' in obj.state && typeof obj.state.repeatByVariable === 'string' && obj.state.repeatByVariable) {
+    return { variableName: obj.state.repeatByVariable, section: obj };
+  }
+
+  if (obj instanceof SceneGridRow) {
+    let source: SceneGridRow | undefined = obj;
+    if (obj.state.repeatSourceKey) {
+      const siblings = obj.parent instanceof SceneGridLayout ? obj.parent.state.children : [];
+      source = siblings.find(
+        (child): child is SceneGridRow => child instanceof SceneGridRow && child.state.key === obj.state.repeatSourceKey
+      );
+    }
+
+    const repeater = source?.state.$behaviors?.find((b) => b instanceof RowRepeaterBehavior);
+    if (source && repeater instanceof RowRepeaterBehavior) {
+      return { variableName: repeater.state.variableName, section: source };
+    }
+  }
+
+  return undefined;
+}
+
+/** Implemented by objects that clone content once per value of a repeat variable */
+export interface RepeatingObject {
+  refreshRepeat(): void;
+}
+
+function isRepeatingObject(obj: object): obj is RepeatingObject {
+  return 'refreshRepeat' in obj && typeof obj.refreshRepeat === 'function';
+}
+
+/**
+ * Re-runs the repeats in `root` and below it so they apply the limit set by the repeats around them.
+ * A repeated section calls this on its source before cloning it, because cloning copies the repeats
+ * built inside it, and those may have been built while the enclosing repeats made fewer copies.
+ */
+export function refreshRepeats(root: SceneObject) {
+  root.forEachChild((child) => refreshRepeats(child));
+
+  if (isRepeatingObject(root)) {
+    root.refreshRepeat();
+  }
 }
 
 // used to transform old interval model to new interval model from scenes

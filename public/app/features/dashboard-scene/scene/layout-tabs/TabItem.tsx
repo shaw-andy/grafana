@@ -4,6 +4,7 @@ import { store } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { config, logWarning } from '@grafana/runtime';
 import {
+  MultiValueVariable,
   NewSceneObjectAddedEvent,
   type SceneObjectState,
   SceneObjectBase,
@@ -26,7 +27,12 @@ import { SectionFiltersSet } from '../../settings/variables/SectionFiltersSet';
 import { cloneSectionVariableSet, removeRepeatLocalVariableFromSet } from '../../utils/clone';
 import { type PanelIdGenerator } from '../../utils/dashboardSceneGraph';
 import { trackDropItemCrossLayout } from '../../utils/tracking';
-import { getDashboardSceneFor, getSlugForRowOrTab, interpolateSectionTitle } from '../../utils/utils';
+import {
+  getDashboardSceneFor,
+  getSlugForRowOrTab,
+  interpolateSectionTitle,
+  type RepeatingObject,
+} from '../../utils/utils';
 import { AutoGridItem } from '../layout-auto-grid/AutoGridItem';
 import { AutoGridLayout } from '../layout-auto-grid/AutoGridLayout';
 import { AutoGridLayoutManager } from '../layout-auto-grid/AutoGridLayoutManager';
@@ -44,6 +50,7 @@ import { type LayoutParent } from '../types/LayoutParent';
 
 import { useSidebarOptions } from './TabItemEditor';
 import { TabItemRenderer } from './TabItemRenderer';
+import { performTabRepeats } from './TabItemRepeater';
 import { TabItems } from './TabItems';
 import { TabsLayoutManager } from './TabsLayoutManager';
 
@@ -54,13 +61,16 @@ export interface TabItemState extends SceneObjectState {
   conditionalRendering?: ConditionalRenderingGroup;
   repeatByVariable?: string;
   repeatedTabs?: TabItem[];
+  /** Variable values beyond MAX_REPEAT_VALUES that did not get a tab */
+  omittedRepeatValues?: number;
+  repeatLimitMessage?: string;
   /** Marks object as a repeated object and a key pointer to source object */
   repeatSourceKey?: string;
 }
 
 export class TabItem
   extends SceneObjectBase<TabItemState>
-  implements LayoutParent, BulkActionElement, EditableDashboardElement, DashboardDropTarget
+  implements LayoutParent, BulkActionElement, EditableDashboardElement, DashboardDropTarget, RepeatingObject
 {
   public static Component = TabItemRenderer;
 
@@ -232,12 +242,28 @@ export class TabItem
     this.onChangeTitle(name);
   }
 
+  public refreshRepeat() {
+    if (!this.state.repeatedTabs) {
+      return;
+    }
+
+    const variable = this.state.repeatByVariable
+      ? sceneGraph.lookupVariable(this.state.repeatByVariable, this.parent ?? this)
+      : undefined;
+
+    if (variable instanceof MultiValueVariable) {
+      performTabRepeats(variable, this, false);
+    }
+  }
+
   public onChangeRepeat(repeat: string | undefined) {
     if (repeat) {
       this.setState({ repeatByVariable: repeat });
     } else {
       this.setState({
         repeatedTabs: undefined,
+        omittedRepeatValues: undefined,
+        repeatLimitMessage: undefined,
         $variables: removeRepeatLocalVariableFromSet(this.state.$variables, this.state.repeatByVariable),
         repeatByVariable: undefined,
       });
