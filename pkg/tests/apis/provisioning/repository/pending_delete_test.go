@@ -38,21 +38,15 @@ func TestIntegrationProvisioning_PendingDeleteLabel_SkipsReconciliation(t *testi
 	require.Equal(t, initialRepo.Generation, initialRepo.Status.ObservedGeneration,
 		"generation and observedGeneration should match after initial sync")
 
-	// Mutate the spec (changing the sync interval increments metadata.Generation)
-	// and simultaneously set the pending-delete label.  Both mutations go in one
-	// Update so the controller sees the label from the very first reconcile attempt.
+	// Mutate the spec, bump metadata.generation and set the pending-delete label
+	// in one storage write so the controller sees the label from the very first
+	// reconcile attempt. The API refuses spec changes on a labeled repository, so
+	// this write goes to storage directly, like the tenant watcher's.
 	newInterval := initialRepo.Spec.Sync.IntervalSeconds + 10
-	repoObj.Object["spec"].(map[string]interface{})["sync"].(map[string]interface{})["intervalSeconds"] = newInterval
-
-	labels := repoObj.GetLabels()
-	if labels == nil {
-		labels = make(map[string]string)
-	}
-	labels[common.LabelPendingDelete] = "true"
-	repoObj.SetLabels(labels)
-
-	updatedObj, err := helper.Repositories.Resource.Update(t.Context(), repoObj, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	updatedObj := helper.EditPendingDeleteLabel(t, "repositories", repoName, true, func(obj *unstructured.Unstructured) {
+		obj.Object["spec"].(map[string]interface{})["sync"].(map[string]interface{})["intervalSeconds"] = newInterval
+		obj.SetGeneration(obj.GetGeneration() + 1)
+	})
 
 	newGeneration := updatedObj.GetGeneration()
 	require.Greater(t, newGeneration, initialRepo.Generation,
@@ -74,17 +68,9 @@ func TestIntegrationProvisioning_PendingDeleteLabel_SkipsReconciliation(t *testi
 	}, 10*time.Second, 200*time.Millisecond,
 		"ObservedGeneration must not advance while the pending-delete label is set (reconciliation should be skipped)")
 
-	// Sanity-check: removing the label causes the controller to process the spec
-	// change normally and advance ObservedGeneration.
-	repoObj, err = helper.Repositories.Resource.Get(t.Context(), repoName, metav1.GetOptions{})
-	require.NoError(t, err)
-
-	labels = repoObj.GetLabels()
-	delete(labels, common.LabelPendingDelete)
-	repoObj.SetLabels(labels)
-
-	_, err = helper.Repositories.Resource.Update(t.Context(), repoObj, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	// Sanity-check: once the platform removes the label the controller processes
+	// the spec change normally and advances ObservedGeneration.
+	helper.ClearPendingDeleteLabel(t, "repositories", repoName)
 
 	helper.TriggerRepositoryReconciliation(t, repoName)
 
@@ -163,7 +149,7 @@ func TestIntegrationProvisioning_RepositoryPendingDeleteAdmission(t *testing.T) 
 	t.Run("update blocked when both old and new have pending-delete label", func(t *testing.T) {
 		const repoName = "pd-repo-admission-update-blocked"
 		createRepo(t, repoName)
-		common.SetPendingDeleteLabel(t, helper.Repositories.Resource, repoName)
+		helper.SetPendingDeleteLabel(t, "repositories", repoName)
 
 		// Always re-Get to avoid stale resourceVersion conflicts from concurrent status updates.
 		err := common.RetryOnConflict(t, func() error {
@@ -183,7 +169,7 @@ func TestIntegrationProvisioning_RepositoryPendingDeleteAdmission(t *testing.T) 
 	t.Run("status subresource update allowed with pending-delete label", func(t *testing.T) {
 		const repoName = "pd-repo-admission-status-update"
 		createRepo(t, repoName)
-		common.SetPendingDeleteLabel(t, helper.Repositories.Resource, repoName)
+		helper.SetPendingDeleteLabel(t, "repositories", repoName)
 
 		// Echo back the current object via UpdateStatus. The admission webhook must
 		// pass status-subresource requests through without a Forbidden rejection,
@@ -199,10 +185,10 @@ func TestIntegrationProvisioning_RepositoryPendingDeleteAdmission(t *testing.T) 
 		require.NoError(t, err, "status subresource update must be allowed even when the pending-delete label is set")
 	})
 
-	t.Run("removing pending-delete label via update is allowed", func(t *testing.T) {
+	t.Run("removing pending-delete label via update is forbidden", func(t *testing.T) {
 		const repoName = "pd-repo-admission-remove-label"
 		createRepo(t, repoName)
-		common.SetPendingDeleteLabel(t, helper.Repositories.Resource, repoName)
+		helper.SetPendingDeleteLabel(t, "repositories", repoName)
 
 		// Always re-Get to avoid stale resourceVersion conflicts from concurrent status updates.
 		err := common.RetryOnConflict(t, func() error {
@@ -213,9 +199,40 @@ func TestIntegrationProvisioning_RepositoryPendingDeleteAdmission(t *testing.T) 
 			labels := obj.GetLabels()
 			delete(labels, common.LabelPendingDelete)
 			obj.SetLabels(labels)
+			obj.Object["spec"].(map[string]interface{})["title"] = "Unlocked Title"
 			_, err = helper.Repositories.Resource.Update(t.Context(), obj, metav1.UpdateOptions{})
 			return err
 		})
-		require.NoError(t, err, "removing the pending-delete label should be allowed")
+		require.Error(t, err)
+		require.True(t, k8serrors.IsForbidden(err),
+			"expected Forbidden when removing the pending-delete label, got: %v", err)
+
+		obj, err := helper.Repositories.Resource.Get(t.Context(), repoName, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, "true", obj.GetLabels()[common.LabelPendingDelete])
+		require.Equal(t, "Pending Delete Admission Test", common.MustNestedString(obj.Object, "spec", "title"))
+	})
+
+	t.Run("adding pending-delete label via update is forbidden", func(t *testing.T) {
+		const repoName = "pd-repo-admission-add-label"
+		createRepo(t, repoName)
+
+		err := common.RetryOnConflict(t, func() error {
+			obj, err := helper.Repositories.Resource.Get(t.Context(), repoName, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			labels := obj.GetLabels()
+			if labels == nil {
+				labels = make(map[string]string)
+			}
+			labels[common.LabelPendingDelete] = "true"
+			obj.SetLabels(labels)
+			_, err = helper.Repositories.Resource.Update(t.Context(), obj, metav1.UpdateOptions{})
+			return err
+		})
+		require.Error(t, err)
+		require.True(t, k8serrors.IsForbidden(err),
+			"expected Forbidden when adding the pending-delete label, got: %v", err)
 	})
 }

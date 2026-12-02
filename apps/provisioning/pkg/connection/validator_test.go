@@ -213,7 +213,7 @@ func TestAdmissionValidator_Validate(t *testing.T) {
 			wantErrContains: "namespace is pending deletion",
 		},
 		{
-			name: "allows UPDATE that removes the pending-delete label (explicit unlock)",
+			name: "blocks UPDATE that removes the pending-delete label",
 			obj: &provisioning.Connection{
 				ObjectMeta: metav1.ObjectMeta{Name: "test"},
 				Spec: provisioning.ConnectionSpec{
@@ -231,12 +231,39 @@ func TestAdmissionValidator_Validate(t *testing.T) {
 					Type:  provisioning.GithubConnectionType,
 				},
 			},
-			operation:     admission.Update,
-			factoryErrors: field.ErrorList{},
-			wantErr:       false,
+			operation:       admission.Update,
+			wantErr:         true,
+			wantErrContains: "namespace is pending deletion",
 		},
 		{
-			name: "allows the UPDATE that sets the pending-delete label (old without label → new with label)",
+			name: "blocks UPDATE that removes the pending-delete label from a connection being deleted",
+			obj: &provisioning.Connection{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test",
+					DeletionTimestamp: &metav1.Time{Time: time.Now()},
+				},
+				Spec: provisioning.ConnectionSpec{
+					Title: "Test Connection",
+					Type:  provisioning.GithubConnectionType,
+				},
+			},
+			old: &provisioning.Connection{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test",
+					DeletionTimestamp: &metav1.Time{Time: time.Now()},
+					Labels:            map[string]string{appcontroller.LabelPendingDelete: "true"},
+				},
+				Spec: provisioning.ConnectionSpec{
+					Title: "Test Connection",
+					Type:  provisioning.GithubConnectionType,
+				},
+			},
+			operation:       admission.Update,
+			wantErr:         true,
+			wantErrContains: "namespace is pending deletion",
+		},
+		{
+			name: "blocks the UPDATE that sets the pending-delete label (old without label → new with label)",
 			obj: &provisioning.Connection{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:   "test",
@@ -250,9 +277,9 @@ func TestAdmissionValidator_Validate(t *testing.T) {
 			old: &provisioning.Connection{
 				ObjectMeta: metav1.ObjectMeta{Name: "test"},
 			},
-			operation:     admission.Update,
-			factoryErrors: field.ErrorList{},
-			wantErr:       false,
+			operation:       admission.Update,
+			wantErr:         true,
+			wantErrContains: "namespace is pending deletion",
 		},
 		{
 			name: "blocks CREATE when incoming object carries the pending-delete label",

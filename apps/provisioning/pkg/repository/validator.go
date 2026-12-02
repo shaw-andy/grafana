@@ -364,16 +364,20 @@ func (v *AdmissionValidator) Validate(ctx context.Context, a admission.Attribute
 		return nil
 	}
 
-	// Do not validate objects we are trying to delete
-	meta, _ := utils.MetaAccessor(obj)
-	if meta.GetDeletionTimestamp() != nil {
-		return nil
+	meta, err := utils.MetaAccessor(obj)
+	if err != nil {
+		return fmt.Errorf("access repository metadata: %w", err)
 	}
 
-	// Block creations of pending-deleted resources and mutations on resources whose namespace is pending deletion.
-	// Allows for updates that remove the pending-delete label (explicit unlock).
+	// Block creations of pending-deleted resources, changes to the platform-owned
+	// pending-delete label, and mutations on resources whose namespace is pending deletion.
 	if err := provisioningadmission.ValidatePendingDeletion(a, meta); err != nil {
 		return err
+	}
+
+	// Do not validate objects we are trying to delete
+	if meta.GetDeletionTimestamp() != nil {
+		return nil
 	}
 
 	r, ok := obj.(*provisioning.Repository)
