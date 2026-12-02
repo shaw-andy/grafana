@@ -1,4 +1,5 @@
 import { type TransportItem } from '@grafana/faro-core';
+import { redactUrlToken } from 'app/core/utils/urlToken';
 
 // as listed in https://grafana.com/docs/grafana-cloud/monitor-applications/frontend-observability/instrument/filter-bots/#filter-out-bots-from-collecting-data-for-frontend-observability
 const bots =
@@ -28,7 +29,59 @@ const bots =
 
 const botsRegex = new RegExp(bots);
 
-export function beforeSendHandler(botFilterEnabled: boolean, item: TransportItem): TransportItem | null {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+// Returns the same reference when nothing changed so untouched branches are not copied.
+function redactValue(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return redactUrlToken(value);
+  }
+
+  if (Array.isArray(value)) {
+    let changed = false;
+    const result = value.map((entry) => {
+      const redacted = redactValue(entry);
+      changed ||= redacted !== entry;
+      return redacted;
+    });
+    return changed ? result : value;
+  }
+
+  if (isPlainObject(value)) {
+    let changed = false;
+    const result: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      const redacted = redactValue(entry);
+      changed ||= redacted !== entry;
+      result[key] = redacted;
+    }
+    return changed ? result : value;
+  }
+
+  return value;
+}
+
+function redactItem(item: TransportItem): TransportItem {
+  const meta = redactValue(item.meta);
+  const payload = redactValue(item.payload);
+  if (meta === item.meta && payload === item.payload) {
+    return item;
+  }
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
+  return { ...item, meta, payload } as TransportItem;
+}
+
+export function beforeSendHandler(botFilterEnabled: boolean, inputItem: TransportItem): TransportItem | null {
+  // The page address can carry the JWT URL login token (auth_token), so every signal is redacted
+  // whether or not the bot filter is enabled.
+  const item = redactItem(inputItem);
+
   if (!botFilterEnabled) {
     return item;
   }

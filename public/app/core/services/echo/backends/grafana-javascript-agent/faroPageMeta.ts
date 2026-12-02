@@ -2,6 +2,7 @@ import { type Faro } from '@grafana/faro-core';
 import { PersistentSessionsManager, VolatileSessionsManager } from '@grafana/faro-web-sdk';
 import { locationService } from '@grafana/runtime';
 import { isUrlRewrite } from 'app/core/navigation/urlRewrite';
+import { redactUrlTokenFromUrl } from 'app/core/utils/urlToken';
 
 /**
  * Enriches the `meta` of every Faro signal (web-vitals, dashboard_render, errors, traces, ...)
@@ -30,7 +31,7 @@ import { isUrlRewrite } from 'app/core/navigation/urlRewrite';
  */
 export function setupFaroPageMeta(faro: Faro): () => void {
   // Captured once: the external source for this load stays constant across internal navigation.
-  const referrer = document.referrer;
+  const referrer = redactUrlTokenFromUrl(document.referrer);
 
   // previousPath/currentPath are tracked separately so a session-driven refresh can re-emit the
   // attributes without shifting the navigation chain.
@@ -70,7 +71,7 @@ export function setupFaroPageMeta(faro: Faro): () => void {
     }
     lastEmittedSessionStart = sessionStart;
 
-    faro.api.setPage({ url: window.location.href, attributes });
+    faro.api.setPage({ url: redactUrlTokenFromUrl(window.location.href), attributes });
   };
 
   // Landing page - emitted before any internal navigation.

@@ -6,6 +6,7 @@ import { config } from '@grafana/runtime';
 import { getLogger } from '@grafana/runtime/unstable';
 import { CorsSharedWorker as SharedWorker, sharedWorkersSupported } from 'app/core/utils/CorsSharedWorker';
 import { CorsWorker as Worker } from 'app/core/utils/CorsWorker';
+import { redactUrlTokenFromUrl } from 'app/core/utils/urlToken';
 
 import { contextSrv } from '../services/context_srv';
 
@@ -79,7 +80,7 @@ export function initializeCrashDetection() {
     updateInfo: (info) => {
       info.app = {
         version: config.buildInfo.version,
-        url: window.location.href,
+        url: redactUrlTokenFromUrl(window.location.href),
       };
 
       info.user = {
