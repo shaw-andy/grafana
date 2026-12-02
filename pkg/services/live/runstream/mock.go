@@ -36,18 +36,18 @@ func (m *MockChannelLocalPublisher) EXPECT() *MockChannelLocalPublisherMockRecor
 	return m.recorder
 }
 
-// PublishLocal mocks base method.
-func (m *MockChannelLocalPublisher) PublishLocal(arg0 string, arg1 []byte) error {
+// PublishLocalToSubscriber mocks base method.
+func (m *MockChannelLocalPublisher) PublishLocalToSubscriber(arg0 string, arg1 identity.Requester, arg2 []byte) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PublishLocal", arg0, arg1)
+	ret := m.ctrl.Call(m, "PublishLocalToSubscriber", arg0, arg1, arg2)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
-// PublishLocal indicates an expected call of PublishLocal.
-func (mr *MockChannelLocalPublisherMockRecorder) PublishLocal(arg0, arg1 any) *gomock.Call {
+// PublishLocalToSubscriber indicates an expected call of PublishLocalToSubscriber.
+func (mr *MockChannelLocalPublisherMockRecorder) PublishLocalToSubscriber(arg0, arg1, arg2 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublishLocal", reflect.TypeOf((*MockChannelLocalPublisher)(nil).PublishLocal), arg0, arg1)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublishLocalToSubscriber", reflect.TypeOf((*MockChannelLocalPublisher)(nil).PublishLocalToSubscriber), arg0, arg1, arg2)
 }
 
 // MockNumLocalSubscribersGetter is a mock of NumLocalSubscribersGetter interface.
@@ -74,18 +74,18 @@ func (m *MockNumLocalSubscribersGetter) EXPECT() *MockNumLocalSubscribersGetterM
 }
 
 // GetNumLocalSubscribers mocks base method.
-func (m *MockNumLocalSubscribersGetter) GetNumLocalSubscribers(arg0 string) (int, error) {
+func (m *MockNumLocalSubscribersGetter) GetNumLocalSubscribers(arg0 string, arg1 identity.Requester) (int, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetNumLocalSubscribers", arg0)
+	ret := m.ctrl.Call(m, "GetNumLocalSubscribers", arg0, arg1)
 	ret0, _ := ret[0].(int)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // GetNumLocalSubscribers indicates an expected call of GetNumLocalSubscribers.
-func (mr *MockNumLocalSubscribersGetterMockRecorder) GetNumLocalSubscribers(arg0 any) *gomock.Call {
+func (mr *MockNumLocalSubscribersGetterMockRecorder) GetNumLocalSubscribers(arg0, arg1 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNumLocalSubscribers", reflect.TypeOf((*MockNumLocalSubscribersGetter)(nil).GetNumLocalSubscribers), arg0)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNumLocalSubscribers", reflect.TypeOf((*MockNumLocalSubscribersGetter)(nil).GetNumLocalSubscribers), arg0, arg1)
 }
 
 // MockStreamRunner is a mock of StreamRunner interface.

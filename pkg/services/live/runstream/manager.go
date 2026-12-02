@@ -23,7 +23,9 @@ var (
 //go:generate mockgen -destination=mock.go -package=runstream github.com/grafana/grafana/pkg/services/live/runstream ChannelLocalPublisher,NumLocalSubscribersGetter,StreamRunner,PluginContextGetter
 
 type ChannelLocalPublisher interface {
-	PublishLocal(channel string, data []byte) error
+	// PublishLocalToSubscriber delivers data only to local subscribers of the
+	// channel that have the same identity as subscriber (see SameIdentity).
+	PublishLocalToSubscriber(channel string, subscriber identity.Requester, data []byte) error
 }
 
 type PluginContextGetter interface {
@@ -31,29 +33,53 @@ type PluginContextGetter interface {
 }
 
 type NumLocalSubscribersGetter interface {
-	// GetNumSubscribers returns number of channel subscribers throughout all nodes.
-	GetNumLocalSubscribers(channel string) (int, error)
+	// GetNumLocalSubscribers returns number of local channel subscribers that
+	// have the same identity as subscriber (see SameIdentity).
+	GetNumLocalSubscribers(channel string, subscriber identity.Requester) (int, error)
 }
 
 type StreamRunner interface {
 	RunStream(ctx context.Context, request *backend.RunStreamRequest, sender *backend.StreamSender) error
 }
 
+// IdentityKey returns the key that decides which subscribers may share a stream.
+// A stream runs as one identity (plugin context user, forwarded ID token, OAuth
+// pass-through), so its data must only reach subscribers with the same key.
+func IdentityKey(u identity.Requester) string {
+	return u.GetCacheKey()
+}
+
+// SameIdentity reports whether a and b may receive data produced for each other.
+func SameIdentity(a, b identity.Requester) bool {
+	if a == nil || b == nil || a.IsNil() || b.IsNil() {
+		return false
+	}
+	return IdentityKey(a) == IdentityKey(b)
+}
+
 type packetSender struct {
 	channelLocalPublisher ChannelLocalPublisher
 	channel               string
+	subscriber            identity.Requester
 }
 
 func (p *packetSender) Send(packet *backend.StreamPacket) error {
-	return p.channelLocalPublisher.PublishLocal(p.channel, packet.Data)
+	return p.channelLocalPublisher.PublishLocalToSubscriber(p.channel, p.subscriber, packet.Data)
+}
+
+// streamKey identifies a running stream. Streams are never shared between
+// identities, even on the same channel.
+type streamKey struct {
+	Channel  string
+	Identity string
 }
 
 // Manager manages streams from Grafana to plugins (i.e. RunStream method).
 type Manager struct {
 	mu                      sync.RWMutex
 	baseCtx                 context.Context
-	streams                 map[string]streamContext
-	datasourceStreams       map[string]map[string]struct{}
+	streams                 map[streamKey]streamContext
+	datasourceStreams       map[string]map[streamKey]struct{}
 	presenceGetter          NumLocalSubscribersGetter
 	pluginContextGetter     PluginContextGetter
 	channelSender           ChannelLocalPublisher
@@ -84,8 +110,8 @@ const (
 // NewManager creates new Manager.
 func NewManager(channelSender ChannelLocalPublisher, presenceGetter NumLocalSubscribersGetter, pluginContextGetter PluginContextGetter, opts ...ManagerOption) *Manager {
 	sm := &Manager{
-		streams:                 make(map[string]streamContext),
-		datasourceStreams:       map[string]map[string]struct{}{},
+		streams:                 make(map[streamKey]streamContext),
+		datasourceStreams:       map[string]map[streamKey]struct{}{},
 		channelSender:           channelSender,
 		presenceGetter:          presenceGetter,
 		pluginContextGetter:     pluginContextGetter,
@@ -120,8 +146,8 @@ func (s *Manager) handleDatasourceEvent(orgID int64, dsUID string, resubmit bool
 
 	resubmitRequests := make([]streamRequest, 0, len(dsStreams))
 	waitChannels := make([]chan struct{}, 0, len(dsStreams))
-	for channel := range dsStreams {
-		streamCtx, ok := s.streams[channel]
+	for key := range dsStreams {
+		streamCtx, ok := s.streams[key]
 		if !ok {
 			continue
 		}
@@ -160,16 +186,17 @@ func datasourceKey(orgID int64, dsUID string) string {
 func (s *Manager) stopStream(sr streamRequest, cancelFn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	streamCtx, ok := s.streams[sr.Channel]
+	key := sr.key()
+	streamCtx, ok := s.streams[key]
 	if !ok {
 		return
 	}
 	closeCh := streamCtx.CloseCh
-	delete(s.streams, sr.Channel)
+	delete(s.streams, key)
 	if sr.PluginContext.DataSourceInstanceSettings != nil {
 		dsUID := sr.PluginContext.DataSourceInstanceSettings.UID
 		dsKey := datasourceKey(sr.PluginContext.OrgID, dsUID) // nolint:staticcheck
-		delete(s.datasourceStreams[dsKey], sr.Channel)
+		delete(s.datasourceStreams[dsKey], key)
 	}
 	cancelFn()
 	close(closeCh)
@@ -208,7 +235,7 @@ func (s *Manager) watchStream(ctx context.Context, cancelFn func(), sr streamReq
 				}
 			}
 		case <-presenceTicker.C:
-			numSubscribers, err := s.presenceGetter.GetNumLocalSubscribers(sr.Channel)
+			numSubscribers, err := s.presenceGetter.GetNumLocalSubscribers(sr.Channel, sr.user)
 			if err != nil {
 				logger.Error("Error checking num subscribers", "channel", sr.Channel, "path", sr.Path, "error", err)
 				continue
@@ -311,7 +338,7 @@ func (s *Manager) runStream(ctx context.Context, cancelFn func(), sr streamReque
 				Path:          sr.Path,
 				Data:          sr.Data,
 			},
-			backend.NewStreamSender(&packetSender{channelLocalPublisher: s.channelSender, channel: sr.Channel}),
+			backend.NewStreamSender(&packetSender{channelLocalPublisher: s.channelSender, channel: sr.Channel, subscriber: sr.user}),
 		)
 		if err != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
@@ -336,8 +363,9 @@ type streamContext struct {
 }
 
 func (s *Manager) registerStream(ctx context.Context, sr submitRequest) {
+	key := sr.streamRequest.key()
 	s.mu.Lock()
-	if streamCtx, ok := s.streams[sr.streamRequest.Channel]; ok {
+	if streamCtx, ok := s.streams[key]; ok {
 		s.mu.Unlock()
 		sr.responseCh <- submitResponse{Result: submitResult{StreamExists: true, CloseNotify: streamCtx.CloseCh}}
 		return
@@ -345,7 +373,7 @@ func (s *Manager) registerStream(ctx context.Context, sr submitRequest) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	closeCh := make(chan struct{})
-	s.streams[sr.streamRequest.Channel] = streamContext{
+	s.streams[key] = streamContext{
 		CloseCh:       closeCh,
 		cancelFn:      cancel,
 		streamRequest: sr.streamRequest,
@@ -354,9 +382,9 @@ func (s *Manager) registerStream(ctx context.Context, sr submitRequest) {
 		dsUID := sr.streamRequest.PluginContext.DataSourceInstanceSettings.UID
 		dsKey := datasourceKey(sr.streamRequest.PluginContext.OrgID, dsUID) // nolint:staticcheck
 		if _, ok := s.datasourceStreams[dsKey]; !ok {
-			s.datasourceStreams[dsKey] = map[string]struct{}{}
+			s.datasourceStreams[dsKey] = map[streamKey]struct{}{}
 		}
-		s.datasourceStreams[dsKey][sr.streamRequest.Channel] = struct{}{}
+		s.datasourceStreams[dsKey][key] = struct{}{}
 	}
 	s.mu.Unlock()
 	sr.responseCh <- submitResponse{Result: submitResult{StreamExists: false, CloseNotify: closeCh}}
@@ -393,6 +421,10 @@ type streamRequest struct {
 	Data          []byte
 }
 
+func (sr streamRequest) key() streamKey {
+	return streamKey{Channel: sr.Channel, Identity: IdentityKey(sr.user)}
+}
+
 type submitRequest struct {
 	responseCh    chan submitResponse
 	streamRequest streamRequest
@@ -411,10 +443,15 @@ type submitResponse struct {
 }
 
 var errDatasourceNotFound = errors.New("datasource not found")
+var errNoSubscriber = errors.New("stream subscriber identity required")
 
 // SubmitStream submits stream handler in Manager to manage.
-// The stream will be opened and kept till channel has active subscribers.
+// The stream runs as user, its data is delivered only to subscribers with the
+// same identity, and it is kept till such subscribers are present on the channel.
 func (s *Manager) SubmitStream(ctx context.Context, user identity.Requester, channel string, path string, data []byte, pCtx backend.PluginContext, streamRunner StreamRunner, isResubmit bool) (*submitResult, error) {
+	if user == nil || user.IsNil() {
+		return nil, errNoSubscriber
+	}
 	if isResubmit {
 		// Resolve new plugin context as it could be modified since last call.
 		var datasourceUID string
