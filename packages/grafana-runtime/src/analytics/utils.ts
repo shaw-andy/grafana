@@ -25,6 +25,21 @@ export const reportMetaAnalytics = (payload: MetaAnalyticsEventPayload) => {
 export const MAX_PAGE_URL_LENGTH = 2048;
 export const TRUNCATION_MARKER = '[url too long]';
 
+// Query parameters the server accepts as credentials (JWT URL login); they must never reach analytics backends.
+const CREDENTIAL_QUERY_PARAMS = ['auth_token'];
+
+function removeCredentialParams(search: string): string {
+  const params = new URLSearchParams(search);
+  if (!CREDENTIAL_QUERY_PARAMS.some((name) => params.has(name))) {
+    return search;
+  }
+  for (const name of CREDENTIAL_QUERY_PARAMS) {
+    params.delete(name);
+  }
+  const remaining = params.toString();
+  return remaining ? `?${remaining}` : '';
+}
+
 /**
  * Helper function to report pageview events to the {@link EchoSrv}.
  *
@@ -32,7 +47,8 @@ export const TRUNCATION_MARKER = '[url too long]';
  */
 export const reportPageview = () => {
   const location = locationService.getLocation();
-  const fullPage = `${config.appSubUrl ?? ''}${location.pathname}${location.search}${location.hash}`;
+  const search = removeCredentialParams(location.search);
+  const fullPage = `${config.appSubUrl ?? ''}${location.pathname}${search}${location.hash}`;
   const page =
     fullPage.length > MAX_PAGE_URL_LENGTH
       ? `${fullPage.substring(0, MAX_PAGE_URL_LENGTH - TRUNCATION_MARKER.length)}${TRUNCATION_MARKER}`
