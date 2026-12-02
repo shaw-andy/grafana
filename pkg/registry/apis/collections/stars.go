@@ -20,7 +20,10 @@ type starStorage struct {
 	grafanarest.Storage
 }
 
-// When using list, we really just want to get the value for the single user
+// When using list, we really just want to get the value for the single caller.
+// The authorizer allows any signed-in caller to list without a name and unified
+// storage does not filter stars per owner, so only access policies, which are
+// authorized on their own token permissions, may see the underlying list.
 func (s *starStorage) List(ctx context.Context, options *internalversion.ListOptions) (runtime.Object, error) {
 	user, err := identity.GetRequester(ctx)
 	if err != nil {
@@ -28,12 +31,14 @@ func (s *starStorage) List(ctx context.Context, options *internalversion.ListOpt
 	}
 
 	switch user.GetIdentityType() {
-	case authlib.TypeAnonymous:
-		return s.NewList(), nil
+	case authlib.TypeAccessPolicy:
+		return s.Storage.List(ctx, options)
 
-	// Get the single user stars
-	case authlib.TypeUser:
+	case authlib.TypeUser, authlib.TypeServiceAccount, authlib.TypeAPIKey:
 		stars := &collections.StarsList{}
+		if user.GetIdentifier() == "" {
+			return stars, nil
+		}
 		obj, _ := s.Get(ctx, "user-"+user.GetIdentifier(), &v1.GetOptions{})
 		if obj != nil {
 			s, ok := obj.(*collections.Stars)
@@ -45,6 +50,6 @@ func (s *starStorage) List(ctx context.Context, options *internalversion.ListOpt
 		return stars, nil
 
 	default:
-		return s.Storage.List(ctx, options)
+		return s.NewList(), nil
 	}
 }
