@@ -20,4 +20,7 @@ func mustTemplate(filename string) *template.Template {
 	panic(fmt.Sprintf("template file not found: %s", filename))
 }
 
-var countAPIKeysTemplate = mustTemplate("count_api_keys.sql")
+var (
+	countAPIKeysTemplate   = mustTemplate("count_api_keys.sql")
+	lockOrgAPIKeysTemplate = mustTemplate("lock_org_api_keys.sql")
+)

@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/registry/apis/iam/common"
 	"github.com/grafana/grafana/pkg/registry/apis/iam/legacy"
+	"github.com/grafana/grafana/pkg/services/apikey"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
 	settingsvc "github.com/grafana/grafana/pkg/services/setting"
 )
@@ -302,6 +303,14 @@ func (s *TokensREST) handleCreate(ctx context.Context, ns claims.NamespaceInfo, 
 	if err := s.legacyStore.CreateServiceAccountTokenWithHash(ctx, ns, cmd); err != nil {
 		if errors.Is(err, legacy.ErrTokenAlreadyExists) {
 			responder.Error(apierrors.NewConflict(
+				saTokenGroupResource,
+				req.TokenName,
+				err,
+			))
+			return
+		}
+		if errors.Is(err, apikey.ErrQuotaReached) {
+			responder.Error(apierrors.NewForbidden(
 				saTokenGroupResource,
 				req.TokenName,
 				err,
