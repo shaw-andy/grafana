@@ -51,6 +51,11 @@ const (
 
 var pluginStorageTracer = otel.Tracer("github.com/grafana/grafana/apps/plugins/pkg/app/plugin-storage")
 
+// errNotRelatedToParent is returned from update transforms and delete
+// validations when the live object is not a child or dependency of the parent
+// being reconciled, so the write is refused instead of applied.
+var errNotRelatedToParent = errors.New("plugin is not related to the parent")
+
 type pluginStorage interface {
 	rest.Getter
 	rest.Lister
@@ -223,10 +228,8 @@ func registerPluginStorageHooks(store *genericregistry.Store, logger logging.Log
 }
 
 func (h *pluginStorageHookProvider) BeginCreate(ctx context.Context, plugin *pluginsv0alpha1.Plugin, _ *metav1.CreateOptions) (genericregistry.FinishFunc, error) {
-	if !IsChildPlugin(plugin) {
-		normalizePluginID(plugin)
-		h.stampDesiredRelations(ctx, plugin, nil)
-	}
+	normalizePluginID(plugin)
+	h.stampDesiredRelations(ctx, plugin, nil)
 
 	return finishNoOp, nil
 }
@@ -235,10 +238,10 @@ func (h *pluginStorageHookProvider) AfterCreate(ctx context.Context, plugin *plu
 	if isCreateDryRun(options) {
 		return nil
 	}
-	if IsChildPlugin(plugin) {
+	normalizePluginID(plugin)
+	if !ownsRelations(plugin) {
 		return nil
 	}
-	normalizePluginID(plugin)
 	if isAppPlugin(plugin) {
 		if err := h.applyChildren(ctx, plugin); err != nil {
 			return err
@@ -248,10 +251,8 @@ func (h *pluginStorageHookProvider) AfterCreate(ctx context.Context, plugin *plu
 }
 
 func (h *pluginStorageHookProvider) BeginUpdate(ctx context.Context, plugin, oldPlugin *pluginsv0alpha1.Plugin, _ *metav1.UpdateOptions) (genericregistry.FinishFunc, error) {
-	if !IsChildPlugin(plugin) {
-		normalizePluginID(plugin)
-		h.stampDesiredRelations(ctx, plugin, oldPlugin)
-	}
+	normalizePluginID(plugin)
+	h.stampDesiredRelations(ctx, plugin, oldPlugin)
 
 	return finishNoOp, nil
 }
@@ -260,10 +261,10 @@ func (h *pluginStorageHookProvider) AfterUpdate(ctx context.Context, plugin *plu
 	if isUpdateDryRun(options) {
 		return nil
 	}
-	if IsChildPlugin(plugin) {
+	normalizePluginID(plugin)
+	if !ownsRelations(plugin) {
 		return nil
 	}
-	normalizePluginID(plugin)
 	if isAppPlugin(plugin) {
 		if err := h.applyChildren(ctx, plugin); err != nil {
 			return err
@@ -276,11 +277,12 @@ func (h *pluginStorageHookProvider) AfterDelete(ctx context.Context, plugin *plu
 	if isDeleteDryRun(options) {
 		return nil
 	}
-	if IsChildPlugin(plugin) {
+	normalizePluginID(plugin)
+	if !ownsRelations(plugin) {
 		return nil
 	}
 	if isAppPlugin(plugin) {
-		if err := h.deleteChildren(ctx, plugin.Annotations); err != nil {
+		if err := h.deleteChildren(ctx, plugin); err != nil {
 			return fmt.Errorf("delete child plugins for %q: %w", plugin.Spec.Id, err)
 		}
 	}
@@ -308,13 +310,65 @@ func (h *pluginStorageHookProvider) applyChildren(ctx context.Context, plugin *p
 	return nil
 }
 
-func (h *pluginStorageHookProvider) deleteChildren(ctx context.Context, annotations map[string]string) error {
-	for _, childID := range parseAppliedChildren(annotations) {
-		if _, _, err := h.storage.Delete(ctx, childID, nil, &metav1.DeleteOptions{}); err != nil && !errorsK8s.IsNotFound(err) {
+func (h *pluginStorageHookProvider) deleteChildren(ctx context.Context, parent *pluginsv0alpha1.Plugin) error {
+	for _, childID := range parseAppliedChildren(parent.Annotations) {
+		if err := h.deleteChildPlugin(ctx, parent.Spec.Id, childID); err != nil {
 			return fmt.Errorf("delete child plugin %q: %w", childID, err)
 		}
 	}
 	return nil
+}
+
+// deleteChildPlugin deletes childID only if the object the storage is about to
+// remove is a child of parentID. The authoritative check runs as the storage's
+// delete validation so it is made on the object being deleted, not on the
+// earlier read, which only avoids issuing deletes for unrelated records.
+func (h *pluginStorageHookProvider) deleteChildPlugin(ctx context.Context, parentID, childID string) error {
+	existing, err := h.getPlugin(ctx, childID)
+	if errorsK8s.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !isChildOf(existing, parentID) {
+		h.logger.WithContext(ctx).Warn("Refusing to delete plugin that is not a child of the parent", "pluginId", childID, "parentId", parentID)
+		return nil
+	}
+
+	_, _, err = h.storage.Delete(ctx, childID, requireChildOf(parentID), &metav1.DeleteOptions{})
+	if err == nil || errorsK8s.IsNotFound(err) {
+		return nil
+	}
+	if errors.Is(err, errNotRelatedToParent) {
+		h.logger.WithContext(ctx).Warn("Refusing to delete plugin that is not a child of the parent", "pluginId", childID, "parentId", parentID)
+		return nil
+	}
+	return err
+}
+
+func requireChildOf(parentID string) rest.ValidateObjectFunc {
+	return func(_ context.Context, obj runtime.Object) error {
+		plugin, ok := obj.(*pluginsv0alpha1.Plugin)
+		if !ok {
+			return fmt.Errorf("expected *pluginsv0alpha1.Plugin, got %T", obj)
+		}
+		if !isChildOf(plugin, parentID) {
+			return errNotRelatedToParent
+		}
+		return nil
+	}
+}
+
+func isChildOf(plugin *pluginsv0alpha1.Plugin, parentID string) bool {
+	return parentID != "" && plugin.Spec.ParentId != nil && *plugin.Spec.ParentId == parentID
+}
+
+// ownsRelations reports whether the plugin may own child and dependency
+// plugins. Relations are keyed by Spec.Id, so a record whose name differs from
+// its id would otherwise act on another plugin's children and dependencies.
+func ownsRelations(plugin *pluginsv0alpha1.Plugin) bool {
+	return !IsChildPlugin(plugin) && plugin.Spec.Id != "" && plugin.Name == plugin.Spec.Id
 }
 
 // pluginFromRuntimeObject returns the typed plugin behind a storage hook
@@ -332,10 +386,25 @@ func pluginFromRuntimeObject(obj runtime.Object) (*pluginsv0alpha1.Plugin, bool)
 // Create/Update reaches the underlying storage so the annotations land in the
 // same write — the caller's returned object already carries them.
 //
+// The annotations are only ever taken from plugin metadata or from the stored
+// previous object, never from the request: the after hooks act on every name
+// they list with the plugin service identity.
+//
 // On meta lookup failure, the previous object's annotation is preserved so a
 // transient meta outage during Update doesn't cause stale cleanup to wipe
 // every child or dependency marker.
 func (h *pluginStorageHookProvider) stampDesiredRelations(ctx context.Context, plugin, previous *pluginsv0alpha1.Plugin) {
+	if plugin.Annotations != nil {
+		delete(plugin.Annotations, appliedChildrenAnnotation)
+		delete(plugin.Annotations, appliedDependenciesAnnotation)
+	}
+	if !ownsRelations(plugin) {
+		return
+	}
+	if previous != nil && effectivePluginID(previous) != plugin.Spec.Id {
+		previous = nil
+	}
+
 	result, err := h.metaManager.GetMeta(ctx, meta.PluginRef{
 		ID:      plugin.Spec.Id,
 		Version: plugin.Spec.Version,
@@ -424,7 +493,7 @@ func (h *pluginStorageHookProvider) reconcileChildren(ctx context.Context, paren
 		if _, ok := desiredSet[childID]; ok {
 			continue
 		}
-		if _, _, err := h.storage.Delete(ctx, childID, nil, &metav1.DeleteOptions{}); err != nil && !errorsK8s.IsNotFound(err) {
+		if err := h.deleteChildPlugin(ctx, parent.Spec.Id, childID); err != nil {
 			return fmt.Errorf("delete stale child plugin %q: %w", childID, err)
 		}
 	}
@@ -479,13 +548,32 @@ func (h *pluginStorageHookProvider) upsertChildPlugin(ctx context.Context, paren
 		return err
 	}
 
-	updated := existing.DeepCopy()
-	updated.Labels = mergeStringMap(existing.Labels, expected.Labels)
-	updated.Annotations = mergeStringMap(existing.Annotations, expected.Annotations)
-	updated.Spec.Version = expected.Spec.Version
-	updated.Spec.ParentId = expected.Spec.ParentId
+	if !isChildOf(existing, parent.Spec.Id) {
+		h.logger.WithContext(ctx).Warn("Refusing to update plugin that is not a child of the parent", "pluginId", childID, "parentId", parent.Spec.Id)
+		return nil
+	}
 
-	_, _, err = h.storage.Update(ctx, childID, rest.DefaultUpdatedObjectInfo(updated), nil, nil, false, &metav1.UpdateOptions{})
+	// The child check is repeated on the live object the storage hands to the
+	// transform, because the record may have changed since the read above.
+	_, _, err = h.storage.Update(ctx, childID, rest.DefaultUpdatedObjectInfo(nil, func(_ context.Context, _, oldObj runtime.Object) (runtime.Object, error) {
+		live, ok := oldObj.(*pluginsv0alpha1.Plugin)
+		if !ok {
+			return nil, fmt.Errorf("expected *pluginsv0alpha1.Plugin, got %T", oldObj)
+		}
+		if !isChildOf(live, parent.Spec.Id) {
+			return nil, errNotRelatedToParent
+		}
+		updated := live.DeepCopy()
+		updated.Labels = mergeStringMap(live.Labels, expected.Labels)
+		updated.Annotations = mergeStringMap(live.Annotations, expected.Annotations)
+		updated.Spec.Version = expected.Spec.Version
+		updated.Spec.ParentId = expected.Spec.ParentId
+		return updated, nil
+	}), nil, nil, false, &metav1.UpdateOptions{})
+	if errors.Is(err, errNotRelatedToParent) {
+		h.logger.WithContext(ctx).Warn("Refusing to update plugin that is not a child of the parent", "pluginId", childID, "parentId", parent.Spec.Id)
+		return nil
+	}
 	return err
 }
 
@@ -650,19 +738,53 @@ func (h *pluginStorageHookProvider) removeDependencyParent(ctx context.Context, 
 		return nil
 	}
 
-	updated := existing.DeepCopy()
-	dropDependencyParent(updated, parentID)
-
-	if len(parseDependencyParents(updated.Annotations)) == 0 && existing.Annotations[install.PluginInstallSourceAnnotation] == install.SourceDependencyPlugin {
-		_, _, err = h.storage.Delete(ctx, dependencyID, nil, &metav1.DeleteOptions{})
-		if errorsK8s.IsNotFound(err) {
+	if isOnlyDependencyOf(existing, parentID) {
+		_, _, err = h.storage.Delete(ctx, dependencyID, func(_ context.Context, obj runtime.Object) error {
+			live, ok := obj.(*pluginsv0alpha1.Plugin)
+			if !ok {
+				return fmt.Errorf("expected *pluginsv0alpha1.Plugin, got %T", obj)
+			}
+			if !isOnlyDependencyOf(live, parentID) {
+				return errNotRelatedToParent
+			}
+			return nil
+		}, &metav1.DeleteOptions{})
+		if err == nil || errorsK8s.IsNotFound(err) {
 			return nil
 		}
-		return err
+		if !errors.Is(err, errNotRelatedToParent) {
+			return err
+		}
 	}
 
-	_, _, err = h.storage.Update(ctx, dependencyID, rest.DefaultUpdatedObjectInfo(updated), nil, nil, false, &metav1.UpdateOptions{})
+	_, _, err = h.storage.Update(ctx, dependencyID, rest.DefaultUpdatedObjectInfo(nil, func(_ context.Context, _, oldObj runtime.Object) (runtime.Object, error) {
+		live, ok := oldObj.(*pluginsv0alpha1.Plugin)
+		if !ok {
+			return nil, fmt.Errorf("expected *pluginsv0alpha1.Plugin, got %T", oldObj)
+		}
+		if !hasDependencyParent(live, parentID) {
+			return nil, errNotRelatedToParent
+		}
+		updated := live.DeepCopy()
+		dropDependencyParent(updated, parentID)
+		return updated, nil
+	}), nil, nil, false, &metav1.UpdateOptions{})
+	if errorsK8s.IsNotFound(err) || errors.Is(err, errNotRelatedToParent) {
+		return nil
+	}
 	return err
+}
+
+// isOnlyDependencyOf reports whether the plugin was installed only as a
+// dependency and parentID is the last plugin that depends on it.
+func isOnlyDependencyOf(plugin *pluginsv0alpha1.Plugin, parentID string) bool {
+	if plugin.Annotations[install.PluginInstallSourceAnnotation] != install.SourceDependencyPlugin {
+		return false
+	}
+	parents := parseDependencyParents(plugin.Annotations)
+	return len(parents) > 0 && !slices.ContainsFunc(parents, func(existing string) bool {
+		return existing != parentID
+	})
 }
 
 func pluginDependencyIDs(metaSpec pluginsv0alpha1.MetaSpec) []string {
@@ -774,11 +896,14 @@ func IsDependencyPlugin(plugin *pluginsv0alpha1.Plugin) bool {
 }
 
 func isAppPlugin(plugin *pluginsv0alpha1.Plugin) bool {
-	id := plugin.Spec.Id
-	if id == "" {
-		id = plugin.Name
+	return strings.HasSuffix(effectivePluginID(plugin), appPluginIDSuffix)
+}
+
+func effectivePluginID(plugin *pluginsv0alpha1.Plugin) string {
+	if plugin.Spec.Id == "" {
+		return plugin.Name
 	}
-	return strings.HasSuffix(id, appPluginIDSuffix)
+	return plugin.Spec.Id
 }
 
 func normalizePluginID(plugin *pluginsv0alpha1.Plugin) {
