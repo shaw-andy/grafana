@@ -1,4 +1,4 @@
-import { cloneDeep, defaults as _defaults, filter, indexOf, isEqual, map, maxBy, pull } from 'lodash';
+import { cloneDeep, defaults as _defaults, filter, findLast, indexOf, isEqual, map, maxBy, pull, uniq } from 'lodash';
 import { Subscription } from 'rxjs';
 
 import {
@@ -43,6 +43,7 @@ import {
 } from '../../variables/types';
 import { isAllVariable } from '../../variables/utils';
 import { getTimeSrv } from '../services/TimeSrv';
+import { getNestedRepeatLimit, getRepeatLimitMessage, limitRepeatValues } from '../utils/repeatLimit';
 
 import { DashboardMigrator } from './DashboardMigrator';
 import { PanelModel } from './PanelModel';
@@ -96,6 +97,8 @@ export class DashboardModel implements TimeModel {
   private lastRefresh: number;
   private timeRangeUpdatedDuringEditOrView = false;
   private originalDashboard: Dashboard | null = null;
+  // Values left out by the repeat of each source panel or row, keyed by its panel id
+  private repeatOmittedValues = new Map<number, { variableName: string; count: number }>();
 
   // ------------------
   // not persisted
@@ -122,6 +125,7 @@ export class DashboardModel implements TimeModel {
     lastRefresh: true,
     timeRangeUpdatedDuringEditOrView: true,
     originalDashboard: true,
+    repeatOmittedValues: true,
   };
 
   constructor(
@@ -630,6 +634,7 @@ export class DashboardModel implements TimeModel {
     }
 
     this.cleanUpRepeats();
+    this.repeatOmittedValues.clear();
 
     for (let i = 0; i < this.panels.length; i++) {
       const panel = this.panels[i];
@@ -735,7 +740,7 @@ export class DashboardModel implements TimeModel {
       return;
     }
 
-    const selectedOptions = this.getSelectedVariableOptions(variable);
+    const selectedOptions = this.getRepeatOptions(panel, variable);
 
     const maxPerRow = panel.maxPerRow || 4;
     let xPos = 0;
@@ -786,7 +791,7 @@ export class DashboardModel implements TimeModel {
   }
 
   repeatRow(panel: PanelModel, panelIndex: number, variable: TypedVariableModel) {
-    const selectedOptions = this.getSelectedVariableOptions(variable);
+    const selectedOptions = this.getRepeatOptions(panel, variable);
 
     for (let optionIndex = 0; optionIndex < selectedOptions.length; optionIndex++) {
       const curOption = selectedOptions[optionIndex];
@@ -861,6 +866,50 @@ export class DashboardModel implements TimeModel {
       selectedOptions = filter(variable.options, { selected: true });
     }
     return selectedOptions;
+  }
+
+  private getRepeatOptions(panel: PanelModel, variable: TypedVariableModel) {
+    const enclosingCopies = panel.type === 'row' ? 1 : this.getEnclosingRowRepeatCopies(panel);
+    const { values, omittedCount } = limitRepeatValues(
+      this.getSelectedVariableOptions(variable),
+      getNestedRepeatLimit(enclosingCopies)
+    );
+
+    if (omittedCount > 0) {
+      this.repeatOmittedValues.set(panel.id, { variableName: variable.name, count: omittedCount });
+    } else {
+      this.repeatOmittedValues.delete(panel.id);
+    }
+
+    return values;
+  }
+
+  /** Number of copies of the repeated row that `panel` sits in, or 1 when that row is not repeated */
+  private getEnclosingRowRepeatCopies(panel: PanelModel): number {
+    const panelIndex = this.panels.indexOf(panel);
+    const row = findLast(this.panels.slice(0, Math.max(panelIndex, 0)), (p) => p.type === 'row');
+    const sourceRowId = row?.repeat ? row.id : row?.repeatPanelId;
+
+    if (sourceRowId === undefined) {
+      return 1;
+    }
+
+    return this.panels.filter((p) => p.type === 'row' && (p.id === sourceRowId || p.repeatPanelId === sourceRowId))
+      .length;
+  }
+
+  /** Variable values beyond MAX_REPEAT_VALUES that did not get a repeated panel or row */
+  get omittedRepeatValues(): number | undefined {
+    let total = 0;
+    for (const { count } of this.repeatOmittedValues.values()) {
+      total += count;
+    }
+    return total || undefined;
+  }
+
+  get repeatLimitMessage(): string | undefined {
+    const variableNames = uniq(Array.from(this.repeatOmittedValues.values(), ({ variableName }) => variableName));
+    return getRepeatLimitMessage(variableNames.join(', '), this.omittedRepeatValues ?? 0);
   }
 
   getRowHeight(rowPanel: PanelModel): number {
