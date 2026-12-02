@@ -111,28 +111,32 @@ export function getNonOverlappingDuration(ranges: Array<[number, number]>): numb
 export function makeSpanMap<T>(getSpan: (index: number) => { span: T; id: string; parentIds: string[] } | undefined): {
   [id: string]: { span: T; children: string[] };
 } {
-  const spanMap: { [id: string]: { span?: T; children: string[] } } = {};
+  // Span ids come from trace data, so the map must not inherit from Object.prototype. Otherwise ids such as
+  // `__proto__` or `constructor` resolve to built-ins and writes through them land on shared objects.
+  const spanMap: { [id: string]: { span?: T; children: string[] } } = Object.create(null);
 
   let span;
   for (let index = 0; (span = getSpan(index)), !!span; index++) {
-    if (!spanMap[span.id]) {
+    const entry = spanMap[span.id];
+    if (!entry) {
       spanMap[span.id] = {
         span: span.span,
         children: [],
       };
     } else {
-      spanMap[span.id].span = span.span;
+      entry.span = span.span;
     }
 
     for (const parentId of span.parentIds) {
       if (parentId) {
-        if (!spanMap[parentId]) {
+        const parent = spanMap[parentId];
+        if (!parent) {
           spanMap[parentId] = {
             span: undefined,
             children: [span.id],
           };
         } else {
-          spanMap[parentId].children.push(span.id);
+          parent.children.push(span.id);
         }
       }
     }
