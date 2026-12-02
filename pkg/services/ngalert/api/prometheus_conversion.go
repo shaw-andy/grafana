@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"mime"
+	"net/http"
 
 	"go.yaml.in/yaml/v3"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
 	apimodels "github.com/grafana/grafana/pkg/services/ngalert/api/tooling/definitions"
+	"github.com/grafana/grafana/pkg/web"
 )
 
 var errorUnsupportedMediaType = errutil.UnsupportedMediaType("alerting.unsupportedMediaType")
@@ -18,11 +20,8 @@ var errorUnsupportedMediaType = errutil.UnsupportedMediaType("alerting.unsupport
 // parseJSONOrYAML unmarshals body into target based on content-type, defaulting to YAML
 func parseJSONOrYAML(ctx *contextmodel.ReqContext, target interface{}) error {
 	var m string
+	var err error
 
-	body, err := io.ReadAll(ctx.Req.Body)
-	if err != nil {
-		return err
-	}
 	defer func() { _ = ctx.Req.Body.Close() }()
 
 	contentType := ctx.Req.Header.Get("content-type")
@@ -36,15 +35,23 @@ func parseJSONOrYAML(ctx *contextmodel.ReqContext, target interface{}) error {
 		}
 	}
 
+	var unmarshal func([]byte, interface{}) error
 	switch m {
 	case "application/yaml", "":
 		// mimirtool does not send content-type, so if it's empty, we assume it's yaml
-		return yaml.Unmarshal(body, target)
+		unmarshal = yaml.Unmarshal
 	case "application/json":
-		return json.Unmarshal(body, target)
+		unmarshal = json.Unmarshal
 	default:
 		return errorUnsupportedMediaType.Errorf("unsupported media type: %s, only application/yaml and application/json are supported", m)
 	}
+
+	body, err := io.ReadAll(http.MaxBytesReader(ctx.Resp, ctx.Req.Body, web.MaxBindBodyBytes))
+	if err != nil {
+		return err
+	}
+
+	return unmarshal(body, target)
 }
 
 type ConvertPrometheusApiHandler struct {

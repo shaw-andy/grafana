@@ -37,6 +37,10 @@ func errorToResponse(err error) response.Response {
 	if errors.Is(err, datasources.ErrDataSourceNotFound) {
 		return ErrResp(http.StatusNotFound, err, "")
 	}
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		return ErrResp(http.StatusRequestEntityTooLarge, err, "")
+	}
 	if errors.Is(err, errUnexpectedDatasourceType) {
 		return ErrResp(400, err, "")
 	}
