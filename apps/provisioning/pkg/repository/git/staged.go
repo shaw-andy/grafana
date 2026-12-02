@@ -9,6 +9,7 @@ import (
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	"github.com/grafana/grafana/apps/provisioning/pkg/safepath"
 	"github.com/grafana/nanogit"
+	"github.com/grafana/nanogit/protocol/hash"
 )
 
 // stagedGitRepository implements repository.ClonedRepository by wrapping a gitRepository
@@ -18,7 +19,14 @@ type stagedGitRepository struct {
 	*gitRepository
 	opts   repository.StageOptions
 	writer nanogit.StagedWriter
+	// base is the commit the writer pushes onto: the branch head when the
+	// stage was created, then the last commit pushed from this stage.
+	base hash.Hash
+	// pending is the last commit created and not yet pushed.
+	pending hash.Hash
 }
+
+var _ repository.BaseReader = (*stagedGitRepository)(nil)
 
 func NewStagedGitRepository(ctx context.Context, repo *gitRepository, opts repository.StageOptions) (repository.StagedRepository, error) {
 	if opts.Timeout > 0 {
@@ -46,6 +54,7 @@ func NewStagedGitRepository(ctx context.Context, repo *gitRepository, opts repos
 		gitRepository: repo,
 		opts:          opts,
 		writer:        writer,
+		base:          ref.Hash,
 	}, nil
 }
 
@@ -59,11 +68,7 @@ func (r *stagedGitRepository) isRefSupported(ref string) bool {
 		return true
 	}
 	// Allow ref if it matches the staged options ref (the branch we're staging to)
-	stagingBranch := r.opts.Ref
-	if stagingBranch == "" {
-		stagingBranch = r.gitConfig.Branch
-	}
-	return ref == stagingBranch
+	return ref == r.stagingBranch()
 }
 
 // Read and ReadTree are deliberately not instrumented here: they delegate to
@@ -76,6 +81,33 @@ func (r *stagedGitRepository) Read(ctx context.Context, path, ref string) (*repo
 	// TODO: the read in the cloned is simplied used to check if a folder exists,
 	// We should fix the usage and the interface so that it's not needed to load the entire blob
 	return r.gitRepository.Read(ctx, path, ref)
+}
+
+// ReadBase implements repository.BaseReader. Staged changes are not visible
+// here: the file is read from the commit the next Push is applied to.
+func (r *stagedGitRepository) ReadBase(ctx context.Context, path string) (*repository.FileInfo, error) {
+	info, err := r.gitRepository.Read(ctx, path, r.base.String())
+	if err != nil {
+		return nil, err
+	}
+	info.Ref = r.stagingBranch()
+	return info, nil
+}
+
+func (r *stagedGitRepository) stagingBranch() string {
+	if r.opts.Ref != "" {
+		return r.opts.Ref
+	}
+	return r.gitConfig.Branch
+}
+
+func (r *stagedGitRepository) commitStaged(ctx context.Context, message string) error {
+	created, err := r.commitWithHash(ctx, r.writer, message)
+	if err != nil {
+		return err
+	}
+	r.pending = created
+	return nil
 }
 
 func (r *stagedGitRepository) ReadTree(ctx context.Context, ref string) ([]repository.FileTreeEntry, error) {
@@ -94,7 +126,7 @@ func (r *stagedGitRepository) ReadTree(ctx context.Context, ref string) ([]repos
 func (r *stagedGitRepository) handleCommitAndPush(ctx context.Context, message string) error {
 	switch r.opts.Mode {
 	case repository.StageModeCommitOnEach:
-		if err := r.commit(ctx, r.writer, message); err != nil {
+		if err := r.commitStaged(ctx, message); err != nil {
 			return err
 		}
 		// Only push if PushOnWrites is enabled
@@ -103,7 +135,7 @@ func (r *stagedGitRepository) handleCommitAndPush(ctx context.Context, message s
 		}
 		return nil
 	case repository.StageModeCommitAndPushOnEach:
-		if err := r.commit(ctx, r.writer, message); err != nil {
+		if err := r.commitStaged(ctx, message); err != nil {
 			return err
 		}
 		// Always push for this mode (explicit push-on-each mode)
@@ -113,7 +145,7 @@ func (r *stagedGitRepository) handleCommitAndPush(ctx context.Context, message s
 		return nil
 	default:
 		// Default to StageModeCommitOnEach for backward compatibility
-		if err := r.commit(ctx, r.writer, message); err != nil {
+		if err := r.commitStaged(ctx, message); err != nil {
 			return err
 		}
 		// Only push if PushOnWrites is enabled
@@ -253,7 +285,7 @@ func (r *stagedGitRepository) Push(ctx context.Context) (err error) {
 			message = "Staged changes"
 		}
 
-		if err := r.commit(ctx, r.writer, message); err != nil {
+		if err := r.commitStaged(ctx, message); err != nil {
 			return err
 		}
 	}
@@ -268,6 +300,10 @@ func (r *stagedGitRepository) Push(ctx context.Context) (err error) {
 			return repository.ErrNothingToCommit
 		}
 		return err
+	}
+	if r.pending != hash.Zero {
+		r.base = r.pending
+		r.pending = hash.Zero
 	}
 	return nil
 }
