@@ -39,7 +39,7 @@ func ReadClassicResource(ctx context.Context, info *repository.FileInfo) (*unstr
 	cleanData := util.StripBOMFromBytes(info.Data)
 
 	// Try parsing as JSON
-	if cleanData[0] == '{' {
+	if len(cleanData) > 0 && cleanData[0] == '{' {
 		err := json.Unmarshal(cleanData, &value)
 		if err != nil {
 			return nil, nil, "", err

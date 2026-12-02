@@ -1055,15 +1055,24 @@ func (r *gitRepository) createSignature(ctx context.Context) (nanogit.Author, na
 }
 
 func (r *gitRepository) commit(ctx context.Context, writer nanogit.StagedWriter, comment string) error {
+	_, err := r.commitWithHash(ctx, writer, comment)
+	return err
+}
+
+func (r *gitRepository) commitWithHash(ctx context.Context, writer nanogit.StagedWriter, comment string) (hash.Hash, error) {
 	author, committer := r.createSignature(ctx)
-	if _, err := writer.Commit(ctx, comment, author, committer); err != nil {
+	created, err := writer.Commit(ctx, comment, author, committer)
+	if err != nil {
 		if errors.Is(err, nanogit.ErrNothingToCommit) {
-			return repository.ErrNothingToCommit
+			return hash.Zero, repository.ErrNothingToCommit
 		}
 
-		return fmt.Errorf("commit changes: %w", err)
+		return hash.Zero, fmt.Errorf("commit changes: %w", err)
 	}
-	return nil
+	if created == nil {
+		return hash.Zero, nil
+	}
+	return created.Hash, nil
 }
 
 func (r *gitRepository) commitAndPush(ctx context.Context, writer nanogit.StagedWriter, comment string) error {

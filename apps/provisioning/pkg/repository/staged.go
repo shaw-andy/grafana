@@ -55,6 +55,14 @@ type StagedRepository interface {
 	Remove(ctx context.Context) error
 }
 
+// BaseReader is implemented by staged repositories that can read a file from
+// the commit the next Push is applied to. Push only moves the branch while it
+// still points at that commit, so a file read here is the file that the staged
+// changes replace, as long as they have not already changed it.
+type BaseReader interface {
+	ReadBase(ctx context.Context, path string) (*FileInfo, error)
+}
+
 // WrapWithStageAndPushIfPossible attempts to stage the given repository. If staging is supported,
 // it runs the provided function on the staged repository, then pushes any changes and cleans up the staged repository.
 // If staging is not supported, it runs the function on the original repository without pushing.

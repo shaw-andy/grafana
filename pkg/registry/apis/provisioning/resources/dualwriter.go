@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -98,11 +99,13 @@ func (r *DualReadWriter) Delete(ctx context.Context, opts DualWriteOptions) (*Pa
 		return r.deleteFolder(ctx, opts)
 	}
 
-	// Read the file from the default branch as it won't exist in the possibly new branch
-	file, err := r.repo.Read(ctx, opts.Path, "")
+	// Authorize the file on the branch that is changed: a branch can hold a
+	// different resource at this path than the configured branch.
+	file, err := ReadFileOnRef(ctx, r.repo, opts.Path, opts.Ref)
 	if err != nil {
 		return nil, fmt.Errorf("read file: %w", err)
 	}
+	authorized := bytes.Clone(file.Data)
 
 	// HACK: manual set to the provided branch so that the parser can possible read the file
 	if !r.shouldUpdateGrafanaDB(opts, nil) {
@@ -135,7 +138,16 @@ func (r *DualReadWriter) Delete(ctx context.Context, opts DualWriteOptions) (*Pa
 		return nil, fmt.Errorf("unable to use provisioning identity: %w", err)
 	}
 
-	err = r.repo.Delete(ctx, opts.Path, opts.Ref, opts.Message)
+	err = repository.WrapWithStageAndPushIfPossible(ctx, r.repo, r.singleCommitStage(opts), func(staged repository.Repository, _ bool) error {
+		rw, ok := staged.(repository.ReaderWriter)
+		if !ok {
+			return fmt.Errorf("repository does not support read/write operations")
+		}
+		if err := RequireFileContent(ctx, rw, opts.Path, opts.Ref, authorized); err != nil {
+			return err
+		}
+		return rw.Delete(ctx, opts.Path, opts.Ref, opts.Message)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("delete file from repository: %w", err)
 	}
@@ -392,6 +404,14 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 		return nil, fmt.Errorf("authorize %s resource: %w", verb, err)
 	}
 
+	var replaced []byte
+	if !create {
+		replaced, err = r.authorizeReplacedFile(ctx, opts, parsed)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	data, err := parsed.ToSaveBytes()
 	if err != nil {
 		return nil, err
@@ -408,14 +428,18 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 		// Write the resource file together with any missing ancestor _folder.json
 		// files in a single commit using the staging mechanism. When the repository
 		// does not support staging (e.g. local repos), writes are applied directly.
-		stageOptions := repository.StageOptions{
-			Ref:                   opts.Ref,
-			Mode:                  repository.StageModeCommitOnlyOnce,
-			CommitOnlyOnceMessage: opts.Message,
-		}
-		err = repository.WrapWithStageAndPushIfPossible(ctx, r.repo, stageOptions, r.createResourceAndNewFolderMetadata(ctx, opts, data))
+		err = repository.WrapWithStageAndPushIfPossible(ctx, r.repo, r.singleCommitStage(opts), r.createResourceAndNewFolderMetadata(ctx, opts, data))
 	} else {
-		err = r.repo.Update(ctx, opts.Path, opts.Ref, data, opts.Message)
+		err = repository.WrapWithStageAndPushIfPossible(ctx, r.repo, r.singleCommitStage(opts), func(staged repository.Repository, _ bool) error {
+			rw, ok := staged.(repository.ReaderWriter)
+			if !ok {
+				return fmt.Errorf("repository does not support read/write operations")
+			}
+			if err := RequireFileContent(ctx, rw, opts.Path, opts.Ref, replaced); err != nil {
+				return err
+			}
+			return rw.Update(ctx, opts.Path, opts.Ref, data, opts.Message)
+		})
 	}
 	if err != nil {
 		return nil, err // raw error is useful
@@ -457,6 +481,44 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 	}
 
 	return parsed, nil
+}
+
+// authorizeReplacedFile reads the file an update overwrites on the target
+// branch. When that file holds a different resource than the one written, the
+// update removes it, so the caller must be allowed to delete it. The returned
+// content is what the write has to replace.
+func (r *DualReadWriter) authorizeReplacedFile(ctx context.Context, opts DualWriteOptions, written *ParsedResource) ([]byte, error) {
+	existing, err := ReadFileOnRef(ctx, r.repo, opts.Path, opts.Ref)
+	if err != nil {
+		return nil, err // raw error is useful
+	}
+	content := bytes.Clone(existing.Data)
+
+	// A file that does not decode as a resource defines nothing for sync to remove.
+	if _, _, _, err := ParseFileResource(ctx, existing); err != nil {
+		return content, nil
+	}
+
+	existing.Ref = opts.Ref
+	replaced, err := r.parser.Parse(ctx, existing)
+	if err != nil {
+		return nil, fmt.Errorf("parse file to replace: %w", err)
+	}
+	if replaced.SameIdentity(written) {
+		return content, nil
+	}
+	if err := r.authorizer.AuthorizeResource(ctx, replaced, utils.VerbDelete); err != nil {
+		return nil, fmt.Errorf("authorize delete replaced resource: %w", err)
+	}
+	return content, nil
+}
+
+func (r *DualReadWriter) singleCommitStage(opts DualWriteOptions) repository.StageOptions {
+	return repository.StageOptions{
+		Ref:                   opts.Ref,
+		Mode:                  repository.StageModeCommitOnlyOnce,
+		CommitOnlyOnceMessage: opts.Message,
+	}
 }
 
 func (r *DualReadWriter) createResourceAndNewFolderMetadata(ctx context.Context, opts DualWriteOptions, data []byte) func(stagedRepo repository.Repository, _ bool) error {
@@ -626,14 +688,22 @@ func (r *DualReadWriter) moveDirectory(ctx context.Context, opts DualWriteOption
 }
 
 func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*ParsedResource, error) {
-	// Read the original file to get its content for parsing and authorization
-	originalFile, err := r.repo.Read(ctx, opts.OriginalPath, "")
+	// Authorize the file on the branch that is changed: a branch can hold a
+	// different resource at this path than the configured branch.
+	originalFile, err := ReadFileOnRef(ctx, r.repo, opts.OriginalPath, opts.Ref)
 	if err != nil {
 		return nil, fmt.Errorf("read original file: %w", err)
 	}
+	authorizedOriginal := bytes.Clone(originalFile.Data)
 
-	// Parse the original file to check permissions
-	parsed, err := r.parser.Parse(ctx, originalFile)
+	// Parse the original file to check permissions. Its folder is resolved from
+	// the configured branch: the Authorizer forbids resolving the folder behind
+	// the delete check from a caller-supplied ref.
+	parsed, err := r.parser.Parse(ctx, &repository.FileInfo{
+		Path: originalFile.Path,
+		Data: originalFile.Data,
+		Hash: originalFile.Hash,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("parse original file: %w", err)
 	}
@@ -700,12 +770,17 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 	// Perform the move together with any missing ancestor _folder.json files in a
 	// single commit using the staging mechanism. When the repository does not
 	// support staging (e.g. local repos), writes are applied directly.
-	stageOptions := repository.StageOptions{
-		Ref:                   opts.Ref,
-		Mode:                  repository.StageModeCommitOnlyOnce,
-		CommitOnlyOnceMessage: opts.Message,
-	}
-	if err = repository.WrapWithStageAndPushIfPossible(ctx, r.repo, stageOptions, r.moveResourceAndCreateNewFolderMetadata(ctx, opts, data)); err != nil {
+	move := r.moveResourceAndCreateNewFolderMetadata(ctx, opts, data)
+	if err = repository.WrapWithStageAndPushIfPossible(ctx, r.repo, r.singleCommitStage(opts), func(staged repository.Repository, isStaged bool) error {
+		reader, ok := staged.(repository.Reader)
+		if !ok {
+			return fmt.Errorf("repository does not support read operations")
+		}
+		if err := RequireFileContent(ctx, reader, opts.OriginalPath, opts.Ref, authorizedOriginal); err != nil {
+			return err
+		}
+		return move(staged, isStaged)
+	}); err != nil {
 		return nil, err
 	}
 
