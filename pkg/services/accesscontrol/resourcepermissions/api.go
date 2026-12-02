@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/grafana/pkg/api/dtos"
 	"github.com/grafana/grafana/pkg/api/response"
 	"github.com/grafana/grafana/pkg/api/routing"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	grafanarest "github.com/grafana/grafana/pkg/apiserver/rest"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/metrics"
@@ -265,7 +266,7 @@ func (a *api) getPermissions(c *contextmodel.ReqContext) response.Response {
 			}
 		} else {
 			metrics.MAccessResourcePermissionsBackend.WithLabelValues("k8s", "get", a.service.options.Resource, "success").Inc()
-			return response.JSON(http.StatusOK, teamPermissions)
+			return response.JSON(http.StatusOK, a.omitHiddenUsers(c.SignedInUser, teamPermissions))
 		}
 	}
 
@@ -284,7 +285,7 @@ func (a *api) getPermissions(c *contextmodel.ReqContext) response.Response {
 			}
 		} else {
 			metrics.MAccessResourcePermissionsBackend.WithLabelValues("k8s", "get", a.service.options.Resource, "success").Inc()
-			return response.JSON(http.StatusOK, k8sPermissions)
+			return response.JSON(http.StatusOK, a.omitHiddenUsers(c.SignedInUser, k8sPermissions))
 		}
 	}
 
@@ -331,7 +332,18 @@ func (a *api) getPermissions(c *contextmodel.ReqContext) response.Response {
 		}
 	}
 
-	return response.JSON(http.StatusOK, dto)
+	return response.JSON(http.StatusOK, a.omitHiddenUsers(c.SignedInUser, dto))
+}
+
+// omitHiddenUsers drops assignments held by accounts listed in hidden_users, as
+// the dashboard and folder permission lists do. Every list path must return
+// through it so the legacy and Kubernetes responses apply the same rule.
+// Writes are per subject, so a hidden entry missing from the list is not
+// removed when the caller saves.
+func (a *api) omitHiddenUsers(requester identity.Requester, permissions getResourcePermissionsResponse) getResourcePermissionsResponse {
+	return slices.DeleteFunc(permissions, func(p resourcePermissionDTO) bool {
+		return dtos.IsHiddenUser(p.UserLogin, requester, a.cfg)
+	})
 }
 
 type setPermissionCommand struct {
