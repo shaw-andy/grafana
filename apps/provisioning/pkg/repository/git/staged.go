@@ -143,10 +143,11 @@ func (r *stagedGitRepository) Create(ctx context.Context, path, ref string, data
 }
 
 func (r *stagedGitRepository) blobExists(ctx context.Context, path string) (bool, error) {
-	if r.gitConfig.Path != "" {
-		path = safepath.Join(r.gitConfig.Path, path)
+	finalPath, err := r.resolvePath(path)
+	if err != nil {
+		return false, err
 	}
-	return r.writer.BlobExists(ctx, path)
+	return r.writer.BlobExists(ctx, finalPath)
 }
 
 func (r *stagedGitRepository) Write(ctx context.Context, path, ref string, data []byte, message string) (err error) {

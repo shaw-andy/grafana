@@ -372,6 +372,27 @@ func (r *gitRepository) Test(ctx context.Context) (*provisioning.TestResults, er
 	}, nil
 }
 
+// resolvePath joins p onto the configured path and rejects any result that
+// lands outside it: everything outside the configured path is ignored by this
+// repository and must not be read or changed through it.
+func (r *gitRepository) resolvePath(p string) (string, error) {
+	finalPath := safepath.Join(r.gitConfig.Path, p)
+	root := safepath.Clean(r.gitConfig.Path)
+	resolved := safepath.Clean(finalPath)
+
+	var inside bool
+	if root == "" {
+		inside = resolved != ".." && !strings.HasPrefix(resolved, "../")
+	} else {
+		inside = resolved == root || strings.HasPrefix(resolved, root+"/")
+	}
+	if !inside {
+		return "", apierrors.NewBadRequest(fmt.Sprintf("path %q is outside the configured repository path", p))
+	}
+
+	return finalPath, nil
+}
+
 // Read implements provisioning.Repository.
 func (r *gitRepository) Read(ctx context.Context, filePath, ref string) (out *repository.FileInfo, err error) {
 	start := time.Now()
@@ -379,7 +400,10 @@ func (r *gitRepository) Read(ctx context.Context, filePath, ref string) (out *re
 
 	ctx, logger := r.withGitContext(ctx, ref)
 	logger.Info("read repository path", "path", filePath)
-	finalPath := safepath.Join(r.gitConfig.Path, filePath)
+	finalPath, err := r.resolvePath(filePath)
+	if err != nil {
+		return nil, err
+	}
 
 	// Resolve ref to commit hash
 	refHash, err := r.resolveRefToHash(ctx, ref)
@@ -499,6 +523,9 @@ func (r *gitRepository) Create(ctx context.Context, path, ref string, data []byt
 	}
 	ctx, logger := r.withGitContext(ctx, ref)
 	logger.Info("create repository path", "path", path)
+	if _, err := r.resolvePath(path); err != nil {
+		return err
+	}
 	branchRef, err := r.ensureBranchExists(ctx, ref)
 	if err != nil {
 		return err
@@ -517,7 +544,10 @@ func (r *gitRepository) Create(ctx context.Context, path, ref string, data []byt
 }
 
 func (r *gitRepository) create(ctx context.Context, path string, data []byte, writer nanogit.StagedWriter) error {
-	finalPath := safepath.Join(r.gitConfig.Path, path)
+	finalPath, err := r.resolvePath(path)
+	if err != nil {
+		return err
+	}
 	// Create .keep file if it is a directory
 	if safepath.IsDir(finalPath) {
 		if data != nil {
@@ -553,6 +583,9 @@ func (r *gitRepository) Update(ctx context.Context, path, ref string, data []byt
 	if safepath.IsDir(path) {
 		return apierrors.NewBadRequest("cannot update a directory")
 	}
+	if _, err := r.resolvePath(path); err != nil {
+		return err
+	}
 
 	branchRef, err := r.ensureBranchExists(ctx, ref)
 	if err != nil {
@@ -577,7 +610,10 @@ func (r *gitRepository) update(ctx context.Context, path string, data []byte, wr
 		return apierrors.NewBadRequest("cannot update a directory")
 	}
 
-	finalPath := safepath.Join(r.gitConfig.Path, path)
+	finalPath, err := r.resolvePath(path)
+	if err != nil {
+		return err
+	}
 	if _, err := writer.UpdateBlob(ctx, finalPath, data); err != nil {
 		if errors.Is(err, nanogit.ErrObjectNotFound) {
 			return repository.ErrFileNotFound
@@ -623,6 +659,9 @@ func (r *gitRepository) Delete(ctx context.Context, path, ref, comment string) (
 	}
 	ctx, logger := r.withGitContext(ctx, ref)
 	logger.Info("delete repository path", "path", path)
+	if _, err := r.resolvePath(path); err != nil {
+		return err
+	}
 
 	branchRef, err := r.ensureBranchExists(ctx, ref)
 	if err != nil {
@@ -650,6 +689,12 @@ func (r *gitRepository) Move(ctx context.Context, oldPath, newPath, ref, comment
 	}
 	ctx, logger := r.withGitContext(ctx, ref)
 	logger.Info("move repository path", "old_path", oldPath, "new_path", newPath)
+	if _, err := r.resolvePath(oldPath); err != nil {
+		return err
+	}
+	if _, err := r.resolvePath(newPath); err != nil {
+		return err
+	}
 
 	branchRef, err := r.ensureBranchExists(ctx, ref)
 	if err != nil {
@@ -670,7 +715,10 @@ func (r *gitRepository) Move(ctx context.Context, oldPath, newPath, ref, comment
 }
 
 func (r *gitRepository) delete(ctx context.Context, path string, writer nanogit.StagedWriter) error {
-	finalPath := safepath.Join(r.gitConfig.Path, path)
+	finalPath, err := r.resolvePath(path)
+	if err != nil {
+		return err
+	}
 	// Check if it's a directory - use DeleteTree for directories, DeleteBlob for files
 	if safepath.IsDir(path) {
 		trimmed := strings.TrimSuffix(finalPath, "/")
@@ -693,8 +741,14 @@ func (r *gitRepository) delete(ctx context.Context, path string, writer nanogit.
 }
 
 func (r *gitRepository) move(ctx context.Context, oldPath, newPath string, writer nanogit.StagedWriter) error {
-	oldFinalPath := safepath.Join(r.gitConfig.Path, oldPath)
-	newFinalPath := safepath.Join(r.gitConfig.Path, newPath)
+	oldFinalPath, err := r.resolvePath(oldPath)
+	if err != nil {
+		return err
+	}
+	newFinalPath, err := r.resolvePath(newPath)
+	if err != nil {
+		return err
+	}
 
 	// Check if moving directories
 	if safepath.IsDir(oldPath) && safepath.IsDir(newPath) {
