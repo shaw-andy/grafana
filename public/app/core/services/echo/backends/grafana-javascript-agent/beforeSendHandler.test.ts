@@ -8,9 +8,83 @@ const getTransportationItem = (userAgent: string | undefined): TransportItem => 
   type: TransportItemType.LOG,
 });
 
+const CREDENTIAL = 'placeholder-token';
+const PAGE_WITH_CREDENTIAL = `http://localhost:3000/d/abc?orgId=1&auth_token=${CREDENTIAL}&from=now-1h`;
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
 describe('beforeSendHandler', () => {
   beforeEach(() => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  describe('auth_token redaction', () => {
+    it('strips the query parameter from the page URL when the bot filter is off', () => {
+      const item = getTransportationItem(BROWSER_USER_AGENT);
+      item.meta.page = { url: PAGE_WITH_CREDENTIAL, id: 'page-1' };
+
+      const result = beforeSendHandler(false, item);
+
+      expect(result).not.toBeNull();
+      expect(result?.type).toBe(TransportItemType.LOG);
+      expect(JSON.stringify(result)).not.toContain(CREDENTIAL);
+      expect(JSON.stringify(result)).not.toContain('auth_token');
+      expect(result?.meta.page?.url).toContain('/d/abc');
+      expect(result?.meta.page?.id).toBe('page-1');
+    });
+
+    it('strips the query parameter from the page URL for a normal browser when the bot filter is on', () => {
+      const item = getTransportationItem(BROWSER_USER_AGENT);
+      item.meta.page = { url: PAGE_WITH_CREDENTIAL };
+
+      const result = beforeSendHandler(true, item);
+
+      expect(result).not.toBeNull();
+      expect(JSON.stringify(result)).not.toContain(CREDENTIAL);
+      expect(result?.meta.page?.url).toContain('/d/abc');
+    });
+
+    it('strips the query parameter from a log context that carries the page address', () => {
+      const item = getTransportationItem(BROWSER_USER_AGENT);
+      item.meta.page = { url: PAGE_WITH_CREDENTIAL };
+      item.payload = {
+        message: 'browser crash detected',
+        context: { crash_app_url: PAGE_WITH_CREDENTIAL },
+      };
+
+      const result = beforeSendHandler(false, item);
+
+      expect(result).not.toBeNull();
+      expect(result?.payload).toEqual(
+        expect.objectContaining({
+          message: 'browser crash detected',
+        })
+      );
+      expect(JSON.stringify(result)).not.toContain(CREDENTIAL);
+      expect(JSON.stringify(result)).not.toContain('auth_token');
+    });
+
+    it('strips the query parameter from an exception frame whose filename is the page address', () => {
+      const item = getTransportationItem(BROWSER_USER_AGENT);
+      item.type = TransportItemType.EXCEPTION;
+      item.meta.page = { url: PAGE_WITH_CREDENTIAL };
+      item.payload = {
+        type: 'Error',
+        value: 'panel failed',
+        stacktrace: { frames: [{ filename: PAGE_WITH_CREDENTIAL, function: '?' }] },
+      };
+
+      const result = beforeSendHandler(false, item);
+
+      expect(result).not.toBeNull();
+      expect(result?.payload).toEqual(
+        expect.objectContaining({
+          value: 'panel failed',
+        })
+      );
+      expect(JSON.stringify(result)).not.toContain(CREDENTIAL);
+      expect(JSON.stringify(result)).not.toContain('auth_token');
+    });
   });
 
   describe('when botFilterEnabled is false', () => {

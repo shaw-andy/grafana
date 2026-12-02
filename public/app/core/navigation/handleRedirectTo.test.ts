@@ -49,6 +49,35 @@ describe('handleRedirectTo', () => {
     jest.restoreAllMocks();
   });
 
+  it('removes auth_token from the browser address when handling URL login', () => {
+    const credential = 'placeholder-token';
+    const mockLocationService = locationService as jest.Mocked<typeof locationService>;
+    const replaceStateSpy = jest.spyOn(window.history, 'replaceState');
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...window.location,
+        origin: 'http://grafana.local',
+        pathname: '/d/abc',
+        search: `?orgId=1&auth_token=${credential}&from=now-1h`,
+        href: `http://grafana.local/d/abc?orgId=1&auth_token=${credential}&from=now-1h`,
+        replace: jest.fn(),
+      },
+    });
+    mockLocationService.getSearch.mockReturnValue(new URLSearchParams(window.location.search));
+
+    handleRedirectTo();
+
+    const written = [
+      ...replaceStateSpy.mock.calls.map((call) => String(call[2])),
+      ...mockLocationService.replace.mock.calls.map((call) => String(call[0])),
+    ].join('\n');
+    expect(written).toContain('/d/abc');
+    expect(written).toContain('orgId=1');
+    expect(written).not.toContain(credential);
+    expect(written).not.toContain('auth_token');
+  });
+
   it('clears the stored redirect when handling URL login', () => {
     const mockLocationService = locationService as jest.Mocked<typeof locationService>;
     mockLocationService.getSearch.mockReturnValue(new URLSearchParams('auth_token=test-token'));
