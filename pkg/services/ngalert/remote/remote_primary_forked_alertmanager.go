@@ -35,6 +35,10 @@ func NewRemotePrimaryFactory(
 ) func(notifier.OrgAlertmanagerFactory) notifier.OrgAlertmanagerFactory {
 	return func(factoryFn notifier.OrgAlertmanagerFactory) notifier.OrgAlertmanagerFactory {
 		return func(ctx context.Context, orgID int64) (notifier.Alertmanager, error) {
+			if orgID != tenantOrgID {
+				return nil, fmt.Errorf("remote primary mode is only supported for organization %d, the remote Alertmanager tenant can't be shared with organization %d", tenantOrgID, orgID)
+			}
+
 			// Create the internal Alertmanager.
 			internalAM, err := factoryFn(ctx, orgID)
 			if err != nil {

@@ -42,6 +42,11 @@ import (
 
 const silenceOperationName = "/alertmanager/api/v2/silence/{uid}"
 
+// tenantOrgID is the only organization allowed to use the configured remote Alertmanager tenant.
+// A tenant holds a single configuration, set of silences and notification state, so sharing it
+// between organizations would let one organization route and silence another organization's alerts.
+const tenantOrgID int64 = 1
+
 type stateStore interface {
 	GetSilences(ctx context.Context) (string, error)
 	GetNotificationLog(ctx context.Context) (string, error)
