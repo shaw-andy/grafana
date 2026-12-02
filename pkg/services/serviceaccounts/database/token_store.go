@@ -11,6 +11,9 @@ import (
 	"github.com/grafana/grafana/pkg/services/serviceaccounts"
 )
 
+// maxRetrievedTokens is the page size of each query issued by ListTokens.
+// ListTokens keeps paging until every matching token has been read, because
+// callers such as secret scanning must see every token.
 const maxRetrievedTokens = 1000
 
 func (s *ServiceAccountsStoreImpl) ListTokens(
@@ -19,24 +22,40 @@ func (s *ServiceAccountsStoreImpl) ListTokens(
 	result := make([]apikey.APIKey, 0)
 	err := s.sqlStore.WithDbSession(ctx, func(dbSession *db.Session) error {
 		quotedUser := s.sqlStore.GetDialect().Quote("user")
-		sess := dbSession.Limit(maxRetrievedTokens, 0).Where("api_key.service_account_id IS NOT NULL")
 
-		if query.OrgID != nil {
-			sess = sess.Where(quotedUser+".org_id=?", *query.OrgID)
-			sess = sess.Where("api_key.org_id=?", *query.OrgID)
+		// Keyset pagination on (name, id) so rows deleted between pages cannot
+		// shift later rows out of the result, as they would with an offset.
+		var last *apikey.APIKey
+		for {
+			page := make([]apikey.APIKey, 0, maxRetrievedTokens)
+			sess := dbSession.Limit(maxRetrievedTokens, 0).Where("api_key.service_account_id IS NOT NULL")
+
+			if query.OrgID != nil {
+				sess = sess.Where(quotedUser+".org_id=?", *query.OrgID)
+				sess = sess.Where("api_key.org_id=?", *query.OrgID)
+			}
+
+			if query.ServiceAccountID != nil {
+				sess = sess.Where("api_key.service_account_id=?", *query.ServiceAccountID)
+			}
+
+			if last != nil {
+				sess = sess.Where("(api_key.name > ? OR (api_key.name = ? AND api_key.id > ?))", last.Name, last.Name, last.ID)
+			}
+
+			sess = sess.Join("inner", quotedUser, quotedUser+".id = api_key.service_account_id").
+				Asc("api_key.name", "api_key.id")
+
+			if err := sess.Find(&page); err != nil {
+				return fmt.Errorf("%s: %w", "list token error", err)
+			}
+
+			result = append(result, page...)
+			if len(page) < maxRetrievedTokens {
+				return nil
+			}
+			last = &page[len(page)-1]
 		}
-
-		if query.ServiceAccountID != nil {
-			sess = sess.Where("api_key.service_account_id=?", *query.ServiceAccountID)
-		}
-
-		sess = sess.Join("inner", quotedUser, quotedUser+".id = api_key.service_account_id").
-			Asc("api_key.name")
-
-		if err := sess.Find(&result); err != nil {
-			return fmt.Errorf("%s: %w", "list token error", err)
-		}
-		return nil
 	})
 	return result, err
 }
