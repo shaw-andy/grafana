@@ -351,67 +351,128 @@ func (s QueryHistoryService) deleteStaleQueries(ctx context.Context, olderThan i
 	return int(rowsCount), nil
 }
 
-// enforceQueryHistoryRowLimit is run in scheduled cleanup and it removes queries and stars that exceeded limit
+const enforceRowLimitBatchSize = 10000
+
+type queryHistoryOwnerRowCount struct {
+	OrgID     int64 `xorm:"org_id"`
+	CreatedBy int64 `xorm:"created_by"`
+	RowCount  int64 `xorm:"row_count"`
+}
+
+type queryHistoryStarOwnerRowCount struct {
+	UserID   int64 `xorm:"user_id"`
+	RowCount int64 `xorm:"row_count"`
+}
+
+// enforceQueryHistoryRowLimit is run in scheduled cleanup. The limit applies to each owner separately:
+// queries per creator within an org, and stars per user. Only rows of an owner above the limit are removed,
+// so one user adding rows can never cause another user's queries or stars to be deleted.
 func (s QueryHistoryService) enforceQueryHistoryRowLimit(ctx context.Context, limit int, starredQueries bool) (int, error) {
 	var deletedRowsCount int64
 
 	err := s.store.WithDbSession(ctx, func(session *db.Session) error {
-		var rowsCount int64
 		var err error
 		if starredQueries {
-			rowsCount, err = session.Table("query_history_star").Count(QueryHistoryStar{})
+			deletedRowsCount, err = enforceQueryHistoryStarRowLimitPerUser(session, int64(limit))
 		} else {
-			rowsCount, err = session.Table("query_history").Count(QueryHistory{})
+			deletedRowsCount, err = enforceQueryHistoryRowLimitPerCreator(session, int64(limit))
 		}
-
-		if err != nil {
-			return err
-		}
-
-		countRowsToDelete := rowsCount - int64(limit)
-		if countRowsToDelete > 0 {
-			var sql string
-			if starredQueries {
-				sql = `DELETE FROM query_history_star
-					WHERE id IN (
-						SELECT id FROM (
-							SELECT id FROM query_history_star
-							ORDER BY id ASC
-							LIMIT ?
-						) AS q
-					)`
-			} else {
-				sql = `DELETE
-					FROM query_history
-					WHERE uid IN (
-						SELECT uid FROM (
-							SELECT uid FROM query_history
-							LEFT JOIN query_history_star
-							ON query_history_star.query_uid = query_history.uid
-							WHERE query_history_star.query_uid IS NULL
-							ORDER BY query_history.id ASC
-							LIMIT ?
-						) AS q
-					)`
-			}
-
-			sqlLimit := min(countRowsToDelete, 10000)
-
-			res, err := session.Exec(sql, sqlLimit)
-			if err != nil {
-				return err
-			}
-
-			deletedRowsCount, err = res.RowsAffected()
-			if err != nil {
-				return err
-			}
-		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 
 	return int(deletedRowsCount), nil
+}
+
+func enforceQueryHistoryRowLimitPerCreator(session *db.Session, limit int64) (int64, error) {
+	var owners []queryHistoryOwnerRowCount
+	err := session.SQL(`SELECT org_id, created_by, COUNT(*) AS row_count
+		FROM query_history
+		GROUP BY org_id, created_by
+		HAVING COUNT(*) > ?
+		ORDER BY org_id ASC, created_by ASC`, limit).Find(&owners)
+	if err != nil {
+		return 0, err
+	}
+
+	// The owner filter on the outer DELETE must stay: it is what limits the statement to this owner's rows.
+	sql := `DELETE
+		FROM query_history
+		WHERE org_id = ? AND created_by = ? AND id IN (
+			SELECT id FROM (
+				SELECT query_history.id FROM query_history
+				LEFT JOIN query_history_star
+				ON query_history_star.query_uid = query_history.uid
+				WHERE query_history_star.query_uid IS NULL
+				AND query_history.org_id = ? AND query_history.created_by = ?
+				ORDER BY query_history.id ASC
+				LIMIT ?
+			) AS q
+		)`
+
+	var deleted int64
+	for _, owner := range owners {
+		budget := int64(enforceRowLimitBatchSize) - deleted
+		if budget <= 0 {
+			break
+		}
+		sqlLimit := min(owner.RowCount-limit, budget)
+
+		res, err := session.Exec(sql, owner.OrgID, owner.CreatedBy, owner.OrgID, owner.CreatedBy, sqlLimit)
+		if err != nil {
+			return deleted, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return deleted, err
+		}
+		deleted += affected
+	}
+
+	return deleted, nil
+}
+
+func enforceQueryHistoryStarRowLimitPerUser(session *db.Session, limit int64) (int64, error) {
+	var owners []queryHistoryStarOwnerRowCount
+	err := session.SQL(`SELECT user_id, COUNT(*) AS row_count
+		FROM query_history_star
+		GROUP BY user_id
+		HAVING COUNT(*) > ?
+		ORDER BY user_id ASC`, limit).Find(&owners)
+	if err != nil {
+		return 0, err
+	}
+
+	sql := `DELETE FROM query_history_star
+		WHERE user_id = ? AND id IN (
+			SELECT id FROM (
+				SELECT id FROM query_history_star
+				WHERE user_id = ?
+				ORDER BY id ASC
+				LIMIT ?
+			) AS q
+		)`
+
+	var deleted int64
+	for _, owner := range owners {
+		budget := int64(enforceRowLimitBatchSize) - deleted
+		if budget <= 0 {
+			break
+		}
+		sqlLimit := min(owner.RowCount-limit, budget)
+
+		res, err := session.Exec(sql, owner.UserID, owner.UserID, sqlLimit)
+		if err != nil {
+			return deleted, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return deleted, err
+		}
+		deleted += affected
+	}
+
+	return deleted, nil
 }
