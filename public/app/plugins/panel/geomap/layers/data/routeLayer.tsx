@@ -24,7 +24,7 @@ import { getGeometryField, getLocationMatchers } from 'app/features/geo/utils/lo
 import { StyleEditor } from '../../editor/StyleEditor';
 import { routeStyle } from '../../style/markers';
 import { defaultStyleConfig, type StyleConfig } from '../../style/types';
-import { getStyleConfigState } from '../../style/utils';
+import { clampMarkerSize, getStyleConfigState } from '../../style/utils';
 import { getStyleDimension, isSegmentVisible } from '../../utils/utils';
 
 // Configuration options for Circle overlays
@@ -150,7 +150,7 @@ export const routeLayer: MapLayerRegistryItem<RouteConfig> = {
             // If no segments created, render a single point
             if (styles.length === 0) {
               const P = new Point(coordinates[0]);
-              const radius = ((dims.size && dims.size.get(0)) ?? style.base.size ?? 10) / 2;
+              const radius = clampMarkerSize((dims.size && dims.size.get(0)) ?? style.base.size, 10) / 2;
               const color = tinycolor(
                 theme.visualization.getColorByName((dims.color && dims.color.get(0)) ?? style.base.color)
               )
@@ -196,7 +196,7 @@ export const routeLayer: MapLayerRegistryItem<RouteConfig> = {
       });
     };
 
-    const crosshairRadius = (style.base.lineWidth || 6) + 3;
+    const crosshairRadius = clampMarkerSize((style.base.lineWidth || 6) + 3);
     const crosshairStyle = new Style({
       image: new Circle({
         radius: crosshairRadius,

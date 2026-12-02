@@ -1,9 +1,12 @@
 import { config } from '@grafana/runtime';
-import { TextDimensionMode } from '@grafana/schema';
+import { type ScaleDimensionConfig, TextDimensionMode } from '@grafana/schema';
 
 import { getMarkerMaker } from './markers';
 import {
+  DEFAULT_SIZE,
   HorizontalAlign,
+  MAX_LINE_WIDTH,
+  MAX_MARKER_SIZE,
   VerticalAlign,
   defaultStyleConfig,
   type StyleConfig,
@@ -43,8 +46,8 @@ export async function getStyleConfigState(cfg?: StyleConfig): Promise<StyleConfi
     base: {
       color: config.theme2.visualization.getColorByName(cfg.color?.fixed ?? defaultStyleConfig.color.fixed),
       opacity: cfg.opacity ?? defaultStyleConfig.opacity,
-      lineWidth: cfg.lineWidth ?? 1,
-      size: cfg.size?.fixed ?? defaultStyleConfig.size.fixed,
+      lineWidth: clampLineWidth(cfg.lineWidth),
+      size: clampMarkerSize(cfg.size?.fixed, defaultStyleConfig.size.fixed),
       rotation: cfg.rotation?.fixed ?? defaultStyleConfig.rotation.fixed, // add ability follow path later
       symbolAlign: cfg.symbolAlign ?? defaultStyleConfig.symbolAlign,
     },
@@ -75,6 +78,31 @@ export async function getStyleConfigState(cfg?: StyleConfig): Promise<StyleConfi
     state.fields = undefined;
   }
   return state;
+}
+
+export function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (value == null || value === '' || !Number.isFinite(num)) {
+    return fallback;
+  }
+  return Math.min(Math.max(num, min), max);
+}
+
+export function clampMarkerSize(size: unknown, fallback = DEFAULT_SIZE): number {
+  return clampNumber(size, 0, MAX_MARKER_SIZE, fallback);
+}
+
+export function clampLineWidth(width: unknown, fallback = 1): number {
+  return clampNumber(width, 0, MAX_LINE_WIDTH, fallback);
+}
+
+export function clampScaleConfig(config: ScaleDimensionConfig): ScaleDimensionConfig {
+  return {
+    ...config,
+    fixed: clampMarkerSize(config.fixed, 0),
+    min: clampMarkerSize(config.min, 0),
+    max: clampMarkerSize(config.max, 0),
+  };
 }
 
 /** Return a displacment array depending on alignment and icon radius */

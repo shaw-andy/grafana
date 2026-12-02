@@ -9,6 +9,8 @@ import { findField } from 'app/features/dimensions/utils';
 import { FrameVectorSource } from 'app/features/geo/utils/frameVectorSource';
 import { getLocationMatchers } from 'app/features/geo/utils/location';
 
+import { clampNumber } from '../../style/utils';
+
 // Configuration options for Circle overlays
 export interface PhotoConfig {
   kind: 'square' | 'circle' | 'anchored' | 'folio';
@@ -62,6 +64,9 @@ export const photosLayer: MapLayerRegistryItem<PhotoConfig> = {
       ...defaultOptions,
       ...options?.config,
     };
+    // Photo draws each image into a canvas sized from these, so keep them within the editor range.
+    config.radius = clampNumber(config.radius, 1, 100, defaultOptions.radius);
+    config.border = clampNumber(config.border, 0, 10, 0);
 
     const location = await getLocationMatchers(options.location);
     const source = new FrameVectorSource(location);
