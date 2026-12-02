@@ -23,10 +23,15 @@ var (
 		)
 	}
 
-	// Asserts pre-conditions for write access to inhibition rules. If this evaluates to false, the user cannot write any inhibition rules.
-	writeInhibitionRulesPreConditionsEval = ac.EvalAny(
-		ac.EvalPermission(ac.ActionAlertingNotificationsWrite),                // Global action for all AM config. Org scope.
-		ac.EvalPermission(ac.ActionAlertingNotificationsInhibitionRulesWrite), // Action for inhibition rules. UID scope.
+	// Asserts write access to every inhibition rule, which is required to add new ones: a new rule is not covered by
+	// a grant on individual UIDs. The target is the UID wildcard so that both "inhibition-rules:*" and
+	// "inhibition-rules:uid:*" grants satisfy it.
+	writeAllInhibitionRulesEval = ac.EvalPermission(ac.ActionAlertingNotificationsInhibitionRulesWrite, models.ScopeInhibitionRulesProvider.GetResourceScopeUID("*"))
+
+	// Asserts access to create inhibition rules.
+	createInhibitionRulesEval = ac.EvalAny(
+		ac.EvalPermission(ac.ActionAlertingNotificationsWrite),
+		writeAllInhibitionRulesEval,
 	)
 
 	// Asserts write access to a specific inhibition rule.
@@ -73,7 +78,7 @@ func (s InhibitionRuleAccess) AuthorizeReadByUID(ctx context.Context, user ident
 
 // AuthorizeCreate checks if user has access to create inhibition rules. Returns an error if user does not have access.
 func (s InhibitionRuleAccess) AuthorizeCreate(ctx context.Context, user identity.Requester) error {
-	return s.HasAccessOrError(ctx, user, writeInhibitionRulesPreConditionsEval, func() string {
+	return s.HasAccessOrError(ctx, user, createInhibitionRulesEval, func() string {
 		return "create inhibition rule"
 	})
 }

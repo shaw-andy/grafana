@@ -162,7 +162,7 @@ func TestAlertmanagerImportsAccess_AuthorizePromote(t *testing.T) {
 		},
 		{
 			name:        "HasInhibitionRules with inhibition-rules:write succeeds",
-			permissions: []ac.Permission{{Action: ac.ActionAlertingNotificationsInhibitionRulesWrite}},
+			permissions: []ac.Permission{{Action: ac.ActionAlertingNotificationsInhibitionRulesWrite, Scope: models.ScopeInhibitionRulesAll}},
 			result:      merge.MergeResult{AddedInhibitionRules: []string{"x"}},
 			expectedErr: false,
 		},
@@ -178,7 +178,7 @@ func TestAlertmanagerImportsAccess_AuthorizePromote(t *testing.T) {
 				{Action: ac.ActionAlertingManagedRoutesCreate},
 				{Action: ac.ActionAlertingNotificationsTemplatesWrite},
 				{Action: ac.ActionAlertingNotificationsTimeIntervalsWrite},
-				{Action: ac.ActionAlertingNotificationsInhibitionRulesWrite},
+				{Action: ac.ActionAlertingNotificationsInhibitionRulesWrite, Scope: models.ScopeInhibitionRulesAll},
 			},
 			result:      merge.MergeResult{AddedReceivers: []string{"x"}, AddedRoute: "x", AddedTemplates: []string{"x"}, AddedTimeIntervals: []string{"x"}, AddedInhibitionRules: []string{"x"}},
 			expectedErr: false,

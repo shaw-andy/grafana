@@ -66,7 +66,7 @@ func (s *AlertmanagerImportsAccess) AuthorizePromote(ctx context.Context, user i
 		evals = append(evals, ac.EvalPermission(ac.ActionAlertingNotificationsTimeIntervalsWrite))
 	}
 	if len(result.AddedInhibitionRules) > 0 {
-		evals = append(evals, ac.EvalPermission(ac.ActionAlertingNotificationsInhibitionRulesWrite))
+		evals = append(evals, writeAllInhibitionRulesEval)
 	}
 	if len(evals) == 0 {
 		return nil
