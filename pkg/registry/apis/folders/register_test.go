@@ -508,9 +508,10 @@ func TestFolderAPIBuilder_Validate_Update(t *testing.T) {
 			}
 
 			b := &FolderAPIBuilder{
-				storage:  us,
-				searcher: sm,
-				parents:  newParentsGetter(us, setting.NewCfg().MaxNestedFolderDepth),
+				storage:              us,
+				searcher:             sm,
+				parents:              newParentsGetter(us, setting.NewCfg().MaxNestedFolderDepth),
+				maxNestedFolderDepth: setting.NewCfg().MaxNestedFolderDepth,
 			}
 
 			err := b.Validate(context.Background(), admission.NewAttributesRecord(
