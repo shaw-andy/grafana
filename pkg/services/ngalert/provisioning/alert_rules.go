@@ -416,13 +416,40 @@ func (service *AlertRuleService) GetAlertRuleWithFolderFullpath(ctx context.Cont
 
 // GetAlertRuleVersions returns the version history of a single alert rule identified by UID.
 // The caller must already have read access to the rule; this is verified via getAlertRuleAuthorized.
+// Versions stored in folders the caller cannot read rules in are omitted, because a rule can be moved between folders.
 // Versions are returned in the order provided by the underlying store (newest first).
 func (service *AlertRuleService) GetAlertRuleVersions(ctx context.Context, user identity.Requester, ruleUID string) ([]*models.AlertRuleVersion, error) {
 	rule, err := service.getAlertRuleAuthorized(ctx, user, ruleUID)
 	if err != nil {
 		return nil, err
 	}
-	return service.ruleStore.GetAlertRuleVersions(ctx, user.GetOrgID(), rule.GUID)
+	versions, err := service.ruleStore.GetAlertRuleVersions(ctx, user.GetOrgID(), rule.GUID)
+	if err != nil {
+		return nil, err
+	}
+	canReadAll, err := service.authz.CanReadAllRules(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	if canReadAll {
+		return versions, nil
+	}
+	allowed := make(map[string]bool)
+	result := make([]*models.AlertRuleVersion, 0, len(versions))
+	for _, version := range versions {
+		ok, checked := allowed[version.NamespaceUID]
+		if !checked {
+			ok, err = service.authz.HasAccessInFolder(ctx, user, &version.AlertRule)
+			if err != nil {
+				return nil, err
+			}
+			allowed[version.NamespaceUID] = ok
+		}
+		if ok {
+			result = append(result, version)
+		}
+	}
+	return result, nil
 }
 
 // GetDeletedAlertRules returns rules that have been soft-deleted in the user's organization.
