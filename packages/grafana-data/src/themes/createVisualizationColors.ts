@@ -67,6 +67,11 @@ export const ThemeVisualizationColorsInputSchema = z.object({
 
 export type ThemeVisualizationColorsInput = z.infer<typeof ThemeVisualizationColorsInputSchema>;
 
+const HEX_COLOR = /^#[0-9a-f]{3,8}$/i;
+// A single color function whose arguments cannot contain nested functions, quotes or escapes.
+const COLOR_FUNCTION = /^(?:rgba?|hsla?)\([\w\s.,%/+-]*\)$/i;
+const COLOR_KEYWORD = /^[a-z][a-z0-9-]*$/i;
+
 /**
  * @internal
  */
@@ -119,21 +124,25 @@ export function createVisualizationColors(
       return realColor;
     }
 
-    if (colorName[0] === '#') {
-      return colorName;
+    const trimmed = colorName.trim();
+
+    if (HEX_COLOR.test(trimmed) || COLOR_FUNCTION.test(trimmed)) {
+      return trimmed;
     }
 
-    if (colorName.indexOf('rgb') > -1) {
-      return colorName;
-    }
-
-    const nativeColor = nativeColorNames[colorName.toLowerCase()];
+    const nativeColor = nativeColorNames[trimmed.toLowerCase()];
     if (nativeColor) {
       byNameIndex[colorName] = nativeColor;
       return nativeColor;
     }
 
-    return colorName;
+    // The result is painted into CSS properties such as `background`, where values like
+    // `url(...)` or `image-set(...)` make the browser fetch a resource.
+    if (COLOR_KEYWORD.test(trimmed)) {
+      return trimmed;
+    }
+
+    return FALLBACK_COLOR;
   };
 
   return {
