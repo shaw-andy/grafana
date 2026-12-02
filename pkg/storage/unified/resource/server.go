@@ -2225,16 +2225,25 @@ func (s *server) Watch(req *resourcepb.WatchRequest, srv resourcepb.ResourceStor
 					},
 				}
 				if event.PreviousRV > 0 {
+					// The previous revision is authorized against its own folder, which the
+					// watcher may not be able to read (e.g. after a move). Any failure only
+					// omits the previous object; it must never end the stream, or a client
+					// resuming from its last version would hit the same event again.
 					prevObj, err := s.Read(ctx, &resourcepb.ReadRequest{Key: event.Key, ResourceVersion: event.PreviousRV})
-					if err != nil {
-						// This scenario should never happen, but if it does, we should log it and continue
-						// sending the event without the previous object. The client will decide what to do.
-						s.log.Error("error reading previous object", "key", event.Key, "resource_version", event.PreviousRV, "error", prevObj.Error)
-					} else {
-						if prevObj.ResourceVersion != event.PreviousRV {
-							s.log.Error("resource version mismatch", "key", event.Key, "resource_version", event.PreviousRV, "actual", prevObj.ResourceVersion)
-							return fmt.Errorf("resource version mismatch")
+					switch {
+					case err != nil:
+						s.log.Warn("error reading previous object", "key", event.Key, "resource_version", event.PreviousRV, "error", err)
+					case prevObj == nil:
+						s.log.Warn("empty response reading previous object", "key", event.Key, "resource_version", event.PreviousRV)
+					case prevObj.Error != nil:
+						if prevObj.Error.Code == http.StatusForbidden || prevObj.Error.Code == http.StatusNotFound {
+							s.log.Debug("previous object not available", "key", event.Key, "resource_version", event.PreviousRV, "code", prevObj.Error.Code)
+						} else {
+							s.log.Warn("error reading previous object", "key", event.Key, "resource_version", event.PreviousRV, "error", prevObj.Error)
 						}
+					case prevObj.ResourceVersion != event.PreviousRV:
+						s.log.Error("resource version mismatch", "key", event.Key, "resource_version", event.PreviousRV, "actual", prevObj.ResourceVersion)
+					default:
 						resp.Previous = &resourcepb.WatchEvent_Resource{
 							Value:   prevObj.Value,
 							Version: prevObj.ResourceVersion,
