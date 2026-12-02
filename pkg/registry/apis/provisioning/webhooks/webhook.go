@@ -8,6 +8,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
@@ -35,7 +36,7 @@ const webhookMaxBodySize = 25 * 1024 * 1024
 // connector depends on, so lower-level code doesn't import the builder package.
 type webhookCore interface {
 	GetGroupVersion() schema.GroupVersion
-	GetHealthyRepository(ctx context.Context, name string) (repository.Repository, error)
+	GetRepository(ctx context.Context, name string) (repository.Repository, error)
 	GetJobQueue() jobs.Queue
 	GetStatusPatcher() *appcontroller.RepositoryStatusPatcher
 	GetIncrementalPolicy() repository.IncrementalSyncPolicy
@@ -139,6 +140,13 @@ func (s *webhookConnector) Connect(ctx context.Context, name string, opts runtim
 		logger := logging.FromContext(ctx).With("logger", "webhook-connector", "repo", name)
 		ctx = logging.Context(ctx, logger)
 
+		// The caller is unauthenticated until the delivery signature has been
+		// verified, so every rejection before that point must be the same error.
+		if !s.webhooksEnabled {
+			responder.Error(rejectUnverified(ctx, "webhooks are not enabled", nil))
+			return
+		}
+
 		// Switch to the worker identity (the request user is likely anonymous), then
 		// fetch the repository under that identity. Both calls run against the
 		// timeout-bounded ctx so they can't hang past the connector's SLA.
@@ -146,32 +154,20 @@ func (s *webhookConnector) Connect(ctx context.Context, name string, opts runtim
 		ctx, _, err = identity.WithProvisioningIdentity(ctx, namespace)
 		if err != nil {
 			span.RecordError(err)
-			responder.Error(err)
+			responder.Error(rejectUnverified(ctx, "failed to switch to the provisioning identity", err))
 			return
 		}
 
-		// Get the repository with the worker identity. Reject the request early if
-		// the repository is not healthy.
-		repo, err := s.core.GetHealthyRepository(ctx, name)
+		repo, err := s.core.GetRepository(ctx, name)
 		if err != nil {
 			span.RecordError(err)
-			responder.Error(err)
-			return
-		}
-
-		if !s.webhooksEnabled {
-			responder.Error(errors.NewBadRequest("webhooks are not enabled"))
+			responder.Error(rejectUnverified(ctx, "failed to load repository", err))
 			return
 		}
 
 		hooks, ok := repo.(repository.WebhookRepository)
 		if !ok {
-			cfg := repo.Config()
-			if cfg.Spec.Webhook != nil && cfg.Spec.Webhook.Disabled {
-				responder.Error(errors.NewBadRequest("webhook integration is disabled for this repository"))
-				return
-			}
-			responder.Error(errors.NewBadRequest("the repository does not support webhooks"))
+			responder.Error(rejectUnverified(ctx, "repository does not accept webhooks", nil))
 			return
 		}
 
@@ -234,6 +230,20 @@ func (s *webhookConnector) Connect(ctx context.Context, name string, opts runtim
 	return h, nil
 }
 
+// rejectUnverified logs why a webhook request was refused before its signature
+// was verified and returns the single error used for all such refusals, so the
+// response does not reveal whether the repository exists, is healthy, or
+// accepts webhooks.
+func rejectUnverified(ctx context.Context, reason string, err error) error {
+	logger := logging.FromContext(ctx)
+	if err != nil && !errors.IsNotFound(err) {
+		logger.Warn("rejecting unverified webhook request", "reason", reason, "error", err)
+	} else {
+		logger.Debug("rejecting unverified webhook request", "reason", reason, "error", err)
+	}
+	return errors.NewUnauthorized("webhook request could not be verified")
+}
+
 type webhookResult struct {
 	response    *provisioning.WebhookResponse
 	attribution jobs.WebhookAttribution
@@ -244,7 +254,7 @@ type webhookResult struct {
 // it against the configured repository and branch.
 func (s *webhookConnector) webhook(ctx context.Context, req *http.Request, repo repository.WebhookRepository) (*webhookResult, error) {
 	if repo.Config().Status.Webhook == nil {
-		return nil, fmt.Errorf("unexpected webhook request")
+		return nil, rejectUnverified(ctx, "repository has no registered webhook", nil)
 	}
 
 	ctx = logging.Context(ctx, logging.FromContext(ctx).With("slug", repo.Slug(), "ref", repo.Config().Branch()))
@@ -252,7 +262,15 @@ func (s *webhookConnector) webhook(ctx context.Context, req *http.Request, repo 
 	// Authenticate the request before parsing anything.
 	verified, err := repo.VerifyRequest(req)
 	if err != nil {
-		return nil, err
+		return nil, rejectUnverified(ctx, "webhook request verification failed", err)
+	}
+
+	// Health is only reported to a sender that holds the repository's webhook secret.
+	if !repo.Config().Status.Health.Healthy {
+		return nil, &errors.StatusError{ErrStatus: metav1.Status{
+			Code:    http.StatusFailedDependency,
+			Message: "The repository configuration is not healthy",
+		}}
 	}
 
 	// Silently drop a delivery whose replay key we have already processed within

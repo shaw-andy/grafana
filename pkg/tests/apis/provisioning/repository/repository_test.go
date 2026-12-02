@@ -1443,7 +1443,8 @@ func TestIntegrationProvisioning_WebhookRejectedForUnhealthyRepository(t *testin
 			!repo.Status.Health.Healthy
 	}, 15*time.Second, 500*time.Millisecond, "repository should be reconciled and marked unhealthy")
 
-	// POST to the webhook subresource — should return 424 because the repository is unhealthy.
+	// An unsigned POST must not learn that the repository is unhealthy; it gets the
+	// same 401 as any other unverified webhook request.
 	var statusCode int
 	result := helper.AdminREST.Post().
 		Namespace("default").
@@ -1454,7 +1455,7 @@ func TestIntegrationProvisioning_WebhookRejectedForUnhealthyRepository(t *testin
 		Do(t.Context()).StatusCode(&statusCode)
 
 	require.Error(t, result.Error(), "webhook request should be rejected for unhealthy repository")
-	require.Equal(t, http.StatusFailedDependency, statusCode, "should return 424 Failed Dependency for unhealthy repository")
+	require.Equal(t, http.StatusUnauthorized, statusCode, "unsigned webhook request should not reveal repository health")
 }
 
 func TestIntegrationProvisioning_RunLocalRepository(t *testing.T) {
