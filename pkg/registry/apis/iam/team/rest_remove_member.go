@@ -109,6 +109,10 @@ func (s *TeamRemoveMemberREST) Connect(ctx context.Context, name string, _ runti
 			responder.Error(apierrors.NewInternalError(fmt.Errorf("team store returned unexpected type %T", obj)))
 			return
 		}
+		if t.Name != name {
+			responder.Error(apierrors.NewConflict(teamResource.GroupResource(), name, fmt.Errorf("team store returned team %q", t.Name)))
+			return
+		}
 		removeIdx := -1
 		for i, m := range t.Spec.Members {
 			if m.Kind == "User" && m.Name == body.Name {

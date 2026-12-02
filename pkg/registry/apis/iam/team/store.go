@@ -122,6 +122,10 @@ func (s *LegacyStore) Update(ctx context.Context, name string, objInfo rest.Upda
 	if err != nil {
 		return oldObj, false, err
 	}
+	oldTeam, ok := oldObj.(*iamv0alpha1.Team)
+	if !ok {
+		return nil, false, fmt.Errorf("expected Team object, got %T", oldObj)
+	}
 
 	obj, err := objInfo.UpdatedObject(ctx, oldObj)
 	if err != nil {
@@ -131,6 +135,12 @@ func (s *LegacyStore) Update(ctx context.Context, name string, objInfo rest.Upda
 	teamObj, ok := obj.(*iamv0alpha1.Team)
 	if !ok {
 		return nil, false, fmt.Errorf("expected Team object, got %T", obj)
+	}
+
+	// The request was authorized for `name`; every read and write below must
+	// target that team and no other.
+	if oldTeam.Name != name || teamObj.Name != name {
+		return oldObj, false, apierrors.NewBadRequest(fmt.Sprintf("team %q does not match the requested team %q", teamObj.Name, name))
 	}
 
 	if updateValidation != nil {
@@ -144,7 +154,7 @@ func (s *LegacyStore) Update(ctx context.Context, name string, objInfo rest.Upda
 	// retries against fresh state. Same-user-add races still rely on the
 	// UNIQUE(org_id, team_id, user_id) constraint → ErrTeamMemberAlreadyAdded
 	// → 409. A delete of an already-gone member is a no-op DELETE.
-	currentMembers, err := s.listAllTeamMembers(ctx, ns, teamObj.Name)
+	currentMembers, err := s.listAllTeamMembers(ctx, ns, name)
 	if err != nil {
 		return oldObj, false, err
 	}
@@ -153,9 +163,23 @@ func (s *LegacyStore) Update(ctx context.Context, name string, objInfo rest.Upda
 		return oldObj, false, apierrors.NewBadRequest(err.Error())
 	}
 
+	membersChanged := len(diff.toAdd) > 0 || len(diff.toUpdate) > 0 || len(diff.toDelete) > 0
+	groupsChanged := !groupsEqual(oldTeam.Spec.ExternalGroups, teamObj.Spec.ExternalGroups)
+	if membersChanged || groupsChanged {
+		if err := checkSetPermissions(ctx, s.ac, ns.Value, name); err != nil {
+			return oldObj, false, err
+		}
+	}
+
 	updateCmd, err := s.buildUpdateCommand(ctx, ns, teamObj, diff)
 	if err != nil {
 		return oldObj, false, err
+	}
+	// Groups were not authorized as part of this write, so leave team_group
+	// rows untouched rather than re-applying the list read above, which could
+	// revert a concurrent change.
+	if !groupsChanged {
+		updateCmd.ExternalGroupReconciler = nil
 	}
 
 	// Plumb caller's RV (ms-precision unix timestamp) so UpdateTeam can
@@ -326,6 +350,10 @@ func (s *LegacyStore) Create(ctx context.Context, obj runtime.Object, createVali
 		if err := createValidation(ctx, obj); err != nil {
 			return nil, err
 		}
+	}
+
+	if err := AuthorizeMembershipChange(ctx, s.ac, ns.Value, teamObj.Name, nil, teamObj); err != nil {
+		return nil, err
 	}
 
 	createCmd, err := s.buildCreateCommand(ctx, ns, teamObj)
