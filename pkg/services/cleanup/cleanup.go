@@ -457,7 +457,7 @@ func (srv *CleanUpService) deleteStaleQueryHistory(ctx context.Context) {
 		logger.Debug("Deleted stale query history", "rows affected", rowsCount)
 	}
 
-	// Enforce 200k limit for query_history table
+	// Enforce 200k limit of queries per creator in each org
 	queryHistoryLimit := 200000
 	rowsCount, err = srv.QueryHistoryService.EnforceRowLimitInQueryHistory(ctx, queryHistoryLimit, false)
 	if err != nil {
@@ -466,7 +466,7 @@ func (srv *CleanUpService) deleteStaleQueryHistory(ctx context.Context) {
 		logger.Debug("Enforced row limit for query_history", "rows affected", rowsCount)
 	}
 
-	// Enforce 150k limit for query_history_star table
+	// Enforce 150k limit of starred queries per user
 	queryHistoryStarLimit := 150000
 	rowsCount, err = srv.QueryHistoryService.EnforceRowLimitInQueryHistory(ctx, queryHistoryStarLimit, true)
 	if err != nil {
