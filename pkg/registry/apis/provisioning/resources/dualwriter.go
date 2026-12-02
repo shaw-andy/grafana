@@ -546,6 +546,15 @@ func (r *DualReadWriter) MoveResource(ctx context.Context, opts DualWriteOptions
 		return nil, fmt.Errorf("originalPath is required for move operations")
 	}
 
+	// Authorization and the repository move both act on these exact strings,
+	// so they must not contain segments that resolve elsewhere.
+	if err := IsPathSupported(opts.OriginalPath); err != nil {
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("invalid originalPath: %v", err))
+	}
+	if err := IsPathSupported(opts.Path); err != nil {
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("invalid path: %v", err))
+	}
+
 	// Validate that both paths are either files or directories (consistent types)
 	// Files should end without '/', directories should end with '/'
 	sourceIsDir := safepath.IsDir(opts.OriginalPath)
