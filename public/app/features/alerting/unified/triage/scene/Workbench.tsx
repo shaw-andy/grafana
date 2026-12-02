@@ -1,13 +1,7 @@
 import { useEffect, useState, useTransition } from 'react';
 
 import { type DataFrame, LoadingState } from '@grafana/data';
-import {
-  AdHocFiltersVariable,
-  SceneObjectBase,
-  type SceneObjectState,
-  isGroupByFilter,
-  sceneGraph,
-} from '@grafana/scenes';
+import { AdHocFiltersVariable, SceneObjectBase, type SceneObjectState, sceneGraph } from '@grafana/scenes';
 import { useQueryRunner, useTimeRange } from '@grafana/scenes-react';
 
 import { Workbench } from '../Workbench';
@@ -15,7 +9,7 @@ import { DEFAULT_FIELDS, VARIABLES } from '../constants';
 
 import { convertToWorkbenchRows } from './dataTransform';
 import { getWorkbenchQueries } from './queries';
-import { convertTimeRangeToDomain, useGroupByKeys, useQueryFilter } from './utils';
+import { convertTimeRangeToDomain, getActiveGroupByKeys, useGroupByKeys, useQueryFilter } from './utils';
 
 export class WorkbenchSceneObject extends SceneObjectBase<SceneObjectState> {
   public static Component = WorkbenchRenderer;
@@ -26,11 +20,10 @@ function WorkbenchRenderer() {
   const domain = convertTimeRangeToDomain(timeRange);
 
   const groupByKeys = useGroupByKeys();
-  const countBy = [...DEFAULT_FIELDS, ...groupByKeys].join(',');
   const queryFilter = useQueryFilter();
 
   const runner = useQueryRunner({
-    queries: getWorkbenchQueries(countBy, queryFilter),
+    queries: getWorkbenchQueries([...DEFAULT_FIELDS, ...groupByKeys], queryFilter),
   });
   const { data } = runner.useState();
 
@@ -54,9 +47,7 @@ function WorkbenchRenderer() {
       let currentGroupByKeys: string[] = [];
       const filtersVar = sceneGraph.lookupVariable(VARIABLES.filters, runner);
       if (filtersVar instanceof AdHocFiltersVariable) {
-        currentGroupByKeys = filtersVar.state.filters
-          .filter((f) => isGroupByFilter(f) && !f.dismissedGroupBy)
-          .map((f) => f.key);
+        currentGroupByKeys = getActiveGroupByKeys(filtersVar.state.filters);
       }
 
       const { series } = newState.data;

@@ -1,5 +1,7 @@
 import { type AdHocFilterWithLabels } from '@grafana/scenes';
 
+import { isPrometheusLabelName } from './labelName';
+
 /**
  * Custom expression builder for Prometheus that properly handles regex operators.
  * Unlike the default builder, this doesn't escape regex metacharacters when using =~ or !~
@@ -9,7 +11,9 @@ import { type AdHocFilterWithLabels } from '@grafana/scenes';
  * not a label, and should be handled separately in query construction.
  */
 export function prometheusExpressionBuilder(filters: AdHocFilterWithLabels[]): string {
-  const applicableFilters = filters.filter((f) => !f.nonApplicable && !f.hidden && f.key !== '__name__');
+  const applicableFilters = filters.filter(
+    (f) => !f.nonApplicable && !f.hidden && f.key !== '__name__' && isRenderable(f)
+  );
   return applicableFilters.map(renderFilter).join(',');
 }
 
@@ -18,6 +22,16 @@ const MULTI_VALUE_OPERATOR_MAP: Record<string, string> = {
   '=|': '=~',
   '!=|': '!~',
 };
+
+const SUPPORTED_OPERATORS = new Set(['=', '!=', '=~', '!~', ...Object.keys(MULTI_VALUE_OPERATOR_MAP)]);
+
+/**
+ * Keys and operators are restored from the page address and written into the selector verbatim,
+ * so anything other than a label name and a known operator is dropped.
+ */
+function isRenderable({ key, operator }: AdHocFilterWithLabels): boolean {
+  return isPrometheusLabelName(key) && SUPPORTED_OPERATORS.has(operator);
+}
 
 function renderFilter(filter: AdHocFilterWithLabels): string {
   const { key, operator: rawOperator, value, values } = filter;
