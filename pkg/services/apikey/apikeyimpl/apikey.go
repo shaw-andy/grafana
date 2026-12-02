@@ -15,8 +15,9 @@ type Service struct {
 
 func ProvideService(sql legacysql.LegacyDatabaseProvider, cfg *setting.Cfg, quotaService quota.Service) (apikey.Service, error) {
 	s := &Service{
-		store: &sqlStore{sql: sql},
+		store: &sqlStore{sql: sql, quota: quotaService},
 	}
+	registerQuotaService(sql, quotaService)
 	defaultLimits, err := readQuotaConfig(cfg)
 	if err != nil {
 		return s, err

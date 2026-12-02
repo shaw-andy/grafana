@@ -14,7 +14,8 @@ import (
 )
 
 type sqlStore struct {
-	sql legacysql.LegacyDatabaseProvider
+	sql   legacysql.LegacyDatabaseProvider
+	quota quota.Service
 }
 
 // timeNow makes it possible to test usage of time
@@ -44,42 +45,51 @@ func (ss *sqlStore) AddAPIKey(ctx context.Context, cmd *apikey.AddCommand) (res 
 		return nil, fmt.Errorf("get legacy DB: %w", err)
 	}
 
-	err = dbHelper.DB.WithTransactionalDbSession(ctx, func(sess *db.Session) error {
-		key := apikey.APIKey{OrgID: cmd.OrgID, Name: cmd.Name}
-		exists, _ := sess.Table(dbHelper.Table("api_key")).Get(&key)
-		if exists {
-			return apikey.ErrDuplicate
+	err = dbHelper.DB.InTransaction(ctx, func(ctx context.Context) error {
+		if err := enforceQuota(ctx, dbHelper, ss.quota, cmd.OrgID); err != nil {
+			return err
 		}
 
-		updated := timeNow()
-		var expires *int64 = nil
-		if cmd.SecondsToLive > 0 {
-			v := updated.Add(time.Second * time.Duration(cmd.SecondsToLive)).Unix()
-			expires = &v
-		} else if cmd.SecondsToLive < 0 {
-			return apikey.ErrInvalidExpiration
-		}
+		return dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
+			key := apikey.APIKey{OrgID: cmd.OrgID, Name: cmd.Name}
+			exists, _ := sess.Table(dbHelper.Table("api_key")).Get(&key)
+			if exists {
+				return apikey.ErrDuplicate
+			}
 
-		isRevoked := false
-		t := apikey.APIKey{
-			OrgID:            cmd.OrgID,
-			Name:             cmd.Name,
-			Role:             cmd.Role,
-			Key:              cmd.Key,
-			Created:          updated,
-			Updated:          updated,
-			Expires:          expires,
-			ServiceAccountId: cmd.ServiceAccountID,
-			IsRevoked:        &isRevoked,
-		}
+			updated := timeNow()
+			var expires *int64 = nil
+			if cmd.SecondsToLive > 0 {
+				v := updated.Add(time.Second * time.Duration(cmd.SecondsToLive)).Unix()
+				expires = &v
+			} else if cmd.SecondsToLive < 0 {
+				return apikey.ErrInvalidExpiration
+			}
 
-		if _, err := sess.Table(dbHelper.Table("api_key")).Insert(&t); err != nil {
-			return fmt.Errorf("%s: %w", "failed to insert token", err)
-		}
-		res = &t
-		return nil
+			isRevoked := false
+			t := apikey.APIKey{
+				OrgID:            cmd.OrgID,
+				Name:             cmd.Name,
+				Role:             cmd.Role,
+				Key:              cmd.Key,
+				Created:          updated,
+				Updated:          updated,
+				Expires:          expires,
+				ServiceAccountId: cmd.ServiceAccountID,
+				IsRevoked:        &isRevoked,
+			}
+
+			if _, err := sess.Table(dbHelper.Table("api_key")).Insert(&t); err != nil {
+				return fmt.Errorf("%s: %w", "failed to insert token", err)
+			}
+			res = &t
+			return nil
+		})
 	})
-	return res, err
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 func (ss *sqlStore) GetApiKeyByName(ctx context.Context, query *apikey.GetByNameQuery) (res *apikey.APIKey, err error) {

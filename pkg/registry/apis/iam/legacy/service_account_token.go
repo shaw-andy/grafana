@@ -9,7 +9,8 @@ import (
 	claims "github.com/grafana/authlib/types"
 
 	"github.com/grafana/grafana/pkg/registry/apis/iam/common"
-	"github.com/grafana/grafana/pkg/services/sqlstore/session"
+	"github.com/grafana/grafana/pkg/services/apikey/apikeyimpl"
+	"github.com/grafana/grafana/pkg/services/sqlstore"
 	"github.com/grafana/grafana/pkg/storage/legacysql"
 	"github.com/grafana/grafana/pkg/storage/unified/sql/sqltemplate"
 )
@@ -323,15 +324,21 @@ func (s *legacySQLStore) CreateServiceAccountTokenWithHash(
 		return fmt.Errorf("execute create template: %w", err)
 	}
 
-	return sql.DB.GetSqlxSession().WithTransaction(ctx, func(st *session.SessionTx) error {
-		if _, txErr := st.ExecWithReturningId(ctx, createQuery, createReq.GetArgs()...); txErr != nil {
-			if dialect := sql.DB.GetDialect(); dialect != nil && dialect.IsUniqueConstraintViolation(txErr) {
-				return ErrTokenAlreadyExists
-			}
-			return fmt.Errorf("failed to create token: %w", txErr)
+	return sql.DB.InTransaction(ctx, func(ctx context.Context) error {
+		if err := apikeyimpl.EnforceQuota(ctx, sql, ns.OrgID); err != nil {
+			return err
 		}
 
-		return nil
+		return sql.DB.WithDbSession(ctx, func(sess *sqlstore.DBSession) error {
+			if _, txErr := sess.Exec(append([]any{createQuery}, createReq.GetArgs()...)...); txErr != nil {
+				if dialect := sql.DB.GetDialect(); dialect != nil && dialect.IsUniqueConstraintViolation(txErr) {
+					return ErrTokenAlreadyExists
+				}
+				return fmt.Errorf("failed to create token: %w", txErr)
+			}
+
+			return nil
+		})
 	})
 }
 

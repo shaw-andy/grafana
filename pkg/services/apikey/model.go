@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/quota"
 )
@@ -13,6 +14,7 @@ var (
 	ErrInvalid           = errors.New("invalid API key")
 	ErrInvalidExpiration = errors.New("negative value for SecondsToLive")
 	ErrDuplicate         = errors.New("API key, organization ID and name must be unique")
+	ErrQuotaReached      = errutil.Forbidden("apikey.quotaReached", errutil.WithPublicMessage("Quota reached"))
 )
 
 type APIKey struct {

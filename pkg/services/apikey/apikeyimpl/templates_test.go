@@ -32,6 +32,13 @@ func TestTemplates(t *testing.T) {
 				{Name: "global", Data: countQuery(0)},
 				{Name: "org", Data: countQuery(7)},
 			},
+			lockOrgAPIKeysTemplate: {
+				{Name: "org", Data: &lockOrgAPIKeysQuery{
+					SQLTemplate: mocks.NewTestingSQLTemplate(),
+					OrgTable:    dbHelper.Table("org"),
+					OrgID:       7,
+				}},
+			},
 		},
 	})
 }
