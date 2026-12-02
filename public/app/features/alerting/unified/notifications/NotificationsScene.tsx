@@ -38,7 +38,7 @@ import {
 } from '@grafana/ui';
 
 import { LogMessages, logInfo } from '../Analytics';
-import { prometheusExpressionBuilder } from '../triage/scene/expressionBuilder';
+import { matcherExpressionBuilder } from '../triage/scene/expressionBuilder';
 
 import { NotificationsListObject } from './NotificationsListSceneObject';
 import {
@@ -146,7 +146,7 @@ export const NotificationsScene = ({
       allowCustomValue: true,
       applyMode: 'manual',
       supportsMultiValueOperators: true,
-      expressionBuilder: prometheusExpressionBuilder,
+      expressionBuilder: matcherExpressionBuilder,
       inputPlaceholder: t(
         'alerting.notifications-scene.labels-filter-variable.placeholder',
         'Filter by group label values'
