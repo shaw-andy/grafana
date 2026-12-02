@@ -9,6 +9,7 @@ import {
   TRUNCATION_MARKER,
 } from '@grafana/runtime';
 
+import { redactUrlTokenFromUrl } from '../../utils/urlToken';
 import { contextSrv } from '../context_srv';
 
 import { echoLog } from './utils';
@@ -117,6 +118,7 @@ export class Echo implements EchoSrv {
   };
 
   getMeta = (): EchoMeta => {
+    const url = redactUrlTokenFromUrl(window.location.href);
     return {
       sessionId: '',
       userId: contextSrv.user.id,
@@ -137,9 +139,9 @@ export class Echo implements EchoSrv {
       timeSinceNavigationStart: performance.now(),
       path: window.location.pathname,
       url:
-        window.location.href.length > MAX_PAGE_URL_LENGTH
-          ? `${window.location.href.substring(0, MAX_PAGE_URL_LENGTH - TRUNCATION_MARKER.length)}${TRUNCATION_MARKER}`
-          : window.location.href,
+        url.length > MAX_PAGE_URL_LENGTH
+          ? `${url.substring(0, MAX_PAGE_URL_LENGTH - TRUNCATION_MARKER.length)}${TRUNCATION_MARKER}`
+          : url,
     };
   };
 }

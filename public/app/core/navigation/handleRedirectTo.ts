@@ -1,16 +1,19 @@
 import { locationUtil } from '@grafana/data';
-import { locationService } from '@grafana/runtime';
+import { config, locationService } from '@grafana/runtime';
 
 import { contextSrv, RedirectToUrlKey } from '../services/context_srv';
+import { AUTH_TOKEN_PARAM, hasUrlToken, loadUrlToken } from '../utils/urlToken';
 
 const redirectToParamKey = 'redirectTo';
 
 export function handleRedirectTo(): void {
   const queryParams = locationService.getSearch();
 
-  if (queryParams.has('auth_token')) {
+  // The token may already be gone from the address: loadUrlToken removes it on first read.
+  if (queryParams.has(AUTH_TOKEN_PARAM) || (config.jwtUrlLogin && hasUrlToken())) {
     // URL Login should not be redirected
     window.sessionStorage.removeItem(RedirectToUrlKey);
+    loadUrlToken();
     return;
   }
 
