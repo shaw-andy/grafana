@@ -696,23 +696,41 @@ func (r *xormRepositoryImpl) CleanAnnotations(ctx context.Context, cfg setting.A
 	}
 
 	if cfg.MaxCount > 0 {
-		// Similar strategy as the above cleanup process, to avoid deadlocks.
-		affected, err := untilDoneOrCancelled(ctx, func() (int64, error) {
-			cond := fmt.Sprintf(`%s ORDER BY id DESC %s`, annotationType, r.db.GetDialect().LimitOffset(r.cfg.AnnotationCleanupJobBatchSize, cfg.MaxCount))
-			ids, err := r.fetchIDs(ctx, "annotation", cond)
-			if err != nil {
-				return 0, err
-			}
-
-			return r.deleteByIDs(ctx, "annotation", ids)
-		})
-		totalAffected += affected
+		// The count limit applies to each organization separately, so that annotations
+		// created in one organization never push another organization's annotations out.
+		orgIDs, err := r.fetchOrgIDsExceedingCount(ctx, annotationType, cfg.MaxCount)
 		if err != nil {
 			return totalAffected, err
+		}
+
+		for _, orgID := range orgIDs {
+			// Similar strategy as the above cleanup process, to avoid deadlocks.
+			affected, err := untilDoneOrCancelled(ctx, func() (int64, error) {
+				cond := fmt.Sprintf(`org_id = %d AND (%s) ORDER BY id DESC %s`, orgID, annotationType, r.db.GetDialect().LimitOffset(r.cfg.AnnotationCleanupJobBatchSize, cfg.MaxCount))
+				ids, err := r.fetchIDs(ctx, "annotation", cond)
+				if err != nil {
+					return 0, err
+				}
+
+				return r.deleteByIDs(ctx, "annotation", ids)
+			})
+			totalAffected += affected
+			if err != nil {
+				return totalAffected, err
+			}
 		}
 	}
 
 	return totalAffected, nil
+}
+
+func (r *xormRepositoryImpl) fetchOrgIDsExceedingCount(ctx context.Context, annotationType string, maxCount int64) ([]int64, error) {
+	sql := fmt.Sprintf(`SELECT org_id FROM annotation WHERE %s GROUP BY org_id HAVING COUNT(*) > ?`, annotationType)
+	orgIDs := make([]int64, 0)
+	err := r.db.WithDbSession(ctx, func(session *db.Session) error {
+		return session.SQL(sql, maxCount).Find(&orgIDs)
+	})
+	return orgIDs, err
 }
 
 func (r *xormRepositoryImpl) CleanOrphanedAnnotationTags(ctx context.Context) (int64, error) {
