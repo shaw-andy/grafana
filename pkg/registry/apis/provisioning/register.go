@@ -869,7 +869,6 @@ func (b *APIBuilder) UpdateAPIGroupInfo(apiGroupInfo *genericapiserver.APIGroupI
 		})
 	}
 	b.admissionHandler.RegisterMutator(provisioning.JobResourceInfo.GetName(), appjobs.NewAdmissionMutator(userAttributionEnabled))
-	b.admissionHandler.RegisterValidator(provisioning.JobResourceInfo.GetName(), appjobs.NewAdmissionValidator(jobSupportedResources, performanceEnabled))
 	b.admissionHandler.RegisterValidator(provisioning.HistoricJobResourceInfo.GetName(), appjobs.NewHistoricJobAdmissionValidator())
 
 	jobStore, err := grafanaregistry.NewCompleteRegistryStore(opts.Scheme, provisioning.JobResourceInfo, opts.OptsGetter)
@@ -944,7 +943,12 @@ func (b *APIBuilder) UpdateAPIGroupInfo(apiGroupInfo *genericapiserver.APIGroupI
 	storage[provisioning.RepositoryResourceInfo.StoragePath("refs")] = WithTimeout(NewRefsConnector(b), 30*time.Second)
 	storage[provisioning.RepositoryResourceInfo.StoragePath("resources")] = WithTimeout(NewListConnector(b, b.resourceLister), 30*time.Second)
 	storage[provisioning.RepositoryResourceInfo.StoragePath("history")] = WithTimeout(NewHistorySubresource(b), 30*time.Second)
-	storage[provisioning.RepositoryResourceInfo.StoragePath("jobs")] = WithTimeout(NewJobsConnector(b, b, b, jobHistory, b.access, b.clients, b.folderMetadataEnabled, performanceEnabled), 30*time.Second)
+	jobsSubresource := NewJobsConnector(b, b, b, jobHistory, b.access, b.clients, b.folderMetadataEnabled, performanceEnabled)
+	storage[provisioning.RepositoryResourceInfo.StoragePath("jobs")] = WithTimeout(jobsSubresource, 30*time.Second)
+	b.admissionHandler.RegisterValidator(provisioning.JobResourceInfo.GetName(), appadmission.NewCombinedValidator(
+		appjobs.NewAdmissionValidator(jobSupportedResources, performanceEnabled),
+		newJobAuthorizationValidator(jobsSubresource),
+	))
 
 	// Add any extra storage
 	for _, extra := range b.extras {
@@ -1549,6 +1553,7 @@ spec:
 										Summary:     "Pull (incremental)",
 										Description: "look for changes since the last sync",
 										Value: provisioning.JobSpec{
+											Action: provisioning.JobActionPull,
 											Pull: &provisioning.SyncJobOptions{
 												Incremental: true,
 											},
@@ -1560,6 +1565,7 @@ spec:
 										Summary:     "Pull from repository",
 										Description: "pull all files",
 										Value: provisioning.JobSpec{
+											Action: provisioning.JobActionPull,
 											Pull: &provisioning.SyncJobOptions{
 												Incremental: false,
 											},

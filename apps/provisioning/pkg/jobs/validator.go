@@ -33,10 +33,8 @@ const (
 func ValidateJob(job *provisioning.Job, supportedResources []provisioning.SupportedResource) error {
 	list := field.ErrorList{}
 
-	// Validate action is specified
-	if job.Spec.Action == "" {
-		list = append(list, field.Required(field.NewPath("spec", "action"), "action must be specified"))
-		return toError(job.Name, list) // Early return since we can't validate further without knowing the action
+	if errs := ValidateJobActionOptions(&job.Spec); len(errs) > 0 {
+		return toError(job.Name, errs) // Early return since we can't validate further without knowing the action
 	}
 
 	// Validate repository is specified
@@ -106,6 +104,40 @@ func ValidateJob(job *provisioning.Job, supportedResources []provisioning.Suppor
 	}
 
 	return toError(job.Name, list)
+}
+
+// ValidateJobActionOptions checks that the spec declares an action and carries
+// no options object belonging to a different action. The declared action is
+// the one that is authorized and executed, so a job whose options name another
+// action must be refused rather than re-labelled.
+func ValidateJobActionOptions(spec *provisioning.JobSpec) field.ErrorList {
+	if spec.Action == "" {
+		return field.ErrorList{field.Required(field.NewPath("spec", "action"), "action must be specified")}
+	}
+
+	options := []struct {
+		action provisioning.JobAction
+		name   string
+		set    bool
+	}{
+		{provisioning.JobActionPull, "pull", spec.Pull != nil},
+		{provisioning.JobActionPush, "push", spec.Push != nil},
+		{provisioning.JobActionPullRequest, "pr", spec.PullRequest != nil},
+		{provisioning.JobActionMigrate, "migrate", spec.Migrate != nil},
+		{provisioning.JobActionDelete, "delete", spec.Delete != nil},
+		{provisioning.JobActionMove, "move", spec.Move != nil},
+		{provisioning.JobActionFixFolderMetadata, "fixFolderMetadata", spec.FixFolderMetadata != nil},
+		{provisioning.JobActionTest, "test", spec.Test != nil},
+	}
+
+	list := field.ErrorList{}
+	for _, opt := range options {
+		if opt.set && opt.action != spec.Action {
+			list = append(list, field.Forbidden(field.NewPath("spec", opt.name),
+				fmt.Sprintf("%s options are not allowed for action %q", opt.name, spec.Action)))
+		}
+	}
+	return list
 }
 
 // toError converts a field.ErrorList to an error, returning nil if the list is empty
