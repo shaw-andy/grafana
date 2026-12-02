@@ -5,6 +5,7 @@ import { type ScopedVars } from '../types/ScopedVars';
 import { type GrafanaConfig } from '../types/config';
 import { type RawTimeRange } from '../types/time';
 
+import { blockSessionChangingUrl, isSessionChangingUrl, setSessionUrlConfig } from './sessionChangingUrl';
 import { type UrlQueryMap, urlUtil } from './url';
 
 interface MinimalGrafanaConfig {
@@ -117,6 +118,7 @@ interface LocationUtilDependencies {
   config: GrafanaConfig;
   getTimeRangeForUrl: () => RawTimeRange;
   getVariablesUrlParams: (scopedVars?: ScopedVars) => UrlQueryMap;
+  getCurrentOrgId?: () => number | undefined;
 }
 
 export const locationUtil = {
@@ -131,6 +133,11 @@ export const locationUtil = {
     grafanaConfig = dependencies.config;
     getTimeRangeUrlParams = dependencies.getTimeRangeForUrl;
     getVariablesUrlParams = dependencies.getVariablesUrlParams;
+    setSessionUrlConfig({
+      appSubUrl: dependencies.config.appSubUrl ?? '',
+      appUrl: dependencies.config.appUrl,
+      getCurrentOrgId: dependencies.getCurrentOrgId,
+    });
   },
   stripBaseFromUrl,
   assureBaseUrl,
@@ -150,8 +157,10 @@ export const locationUtil = {
   },
   getUrlForPartial,
   processUrl: (url: string) => {
-    return grafanaConfig.disableSanitizeHtml ? url : textUtil.sanitizeUrl(url);
+    return blockSessionChangingUrl(grafanaConfig.disableSanitizeHtml ? url : textUtil.sanitizeUrl(url));
   },
+  isSessionChangingUrl,
+  blockSessionChangingUrl,
   /**
    * Process a redirect URI by merging its query parameters with current location's query parameters.
    * Current query params are preserved, but redirect URI params take precedence.

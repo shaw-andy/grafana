@@ -15,6 +15,12 @@ export function interceptLinkClicks(e: MouseEvent) {
     let href = anchor.getAttribute('href');
     const target = anchor.getAttribute('target');
 
+    // URL sanitizers replace blocked links with about:blank, which should stay inert instead of becoming an app route
+    if (href === 'about:blank' && !target) {
+      e.preventDefault();
+      return;
+    }
+
     if (href && !target) {
       const params = urlUtil.parseKeyValue(href.split('?')[1]);
       const orgIdChange = params.orgId && Number(params.orgId) !== contextSrv.user.orgId;

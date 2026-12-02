@@ -2,6 +2,8 @@ import { sanitizeUrl as braintreeSanitizeUrl } from '@braintree/sanitize-url';
 import DOMPurify from 'dompurify';
 import * as xss from 'xss';
 
+import { isSessionChangingUrl } from '../utils/sessionChangingUrl';
+
 const XSSWL = Object.keys(xss.whiteList).reduce<xss.IWhiteList>((acc, element) => {
   acc[element] = xss.whiteList[element]?.concat(['class', 'style']);
   return acc;
@@ -15,6 +17,14 @@ XSSWL.iframe = ['src', 'width', 'height'];
 // Event handlers (onclick etc.) are stripped by the xss library automatically.
 XSSWL.button = ['class', 'style', 'type', 'disabled'];
 
+const LINK_TARGET_ATTRIBUTES = new Set(['href', 'xlink:href', 'action', 'formaction']);
+
+// The xss filter hands over raw attribute source, and browsers decode named entities such as &sol; that xss leaves alone.
+function decodeAttributeValue(value: string): string {
+  const doc = new DOMParser().parseFromString(`<textarea>${value.replace(/</g, '&lt;')}</textarea>`, 'text/html');
+  return doc.querySelector('textarea')?.value ?? value;
+}
+
 const sanitizeTextPanelWhitelist = new xss.FilterXSS({
   // Add sandbox attribute to iframe tags if an attribute is allowed.
   onTagAttr(tag, name, value, isWhiteAttr) {
@@ -22,6 +32,13 @@ const sanitizeTextPanelWhitelist = new xss.FilterXSS({
       return isWhiteAttr
         ? ` ${name}="${xss.escapeAttrValue(sanitizeUrl(value))}" sandbox credentialless referrerpolicy=no-referrer`
         : '';
+    }
+    if (
+      isWhiteAttr &&
+      LINK_TARGET_ATTRIBUTES.has(name.toLowerCase()) &&
+      isSessionChangingUrl(decodeAttributeValue(value))
+    ) {
+      return '';
     }
     return;
   },
@@ -63,6 +80,11 @@ export function sanitize(unsanitizedString: string): string {
     DOMPurify.addHook('afterSanitizeAttributes', (node) => {
       if (node.tagName === 'A' && node.getAttribute('target') === '_blank') {
         node.setAttribute('rel', 'noopener noreferrer');
+      }
+      for (const attr of Array.from(node.attributes ?? [])) {
+        if (LINK_TARGET_ATTRIBUTES.has(attr.name.toLowerCase()) && isSessionChangingUrl(attr.value)) {
+          node.removeAttribute(attr.name);
+        }
       }
     });
 

@@ -1,6 +1,6 @@
 import { css } from '@emotion/css';
 
-import { textUtil } from '@grafana/data';
+import { locationUtil, textUtil } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { config, locationService } from '@grafana/runtime';
 import { ConfirmModal, ToolbarButton } from '@grafana/ui';
@@ -23,6 +23,9 @@ export function GoToSnapshotOriginButton(props: { originalURL: string }) {
 export const onOpenSnapshotOriginalDashboard = (originalUrl: string) => {
   const relativeURL = originalUrl ?? '';
   const sanitizedRelativeURL = textUtil.sanitizeUrl(relativeURL);
+  if (locationUtil.isSessionChangingUrl(sanitizedRelativeURL)) {
+    return;
+  }
   try {
     const sanitizedAppUrl = new URL(sanitizedRelativeURL, config.appUrl);
     const appUrl = new URL(config.appUrl);

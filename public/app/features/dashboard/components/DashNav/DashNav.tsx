@@ -3,7 +3,7 @@ import { memo, type ReactNode } from 'react';
 import { connect, type ConnectedProps } from 'react-redux';
 import { useLocation } from 'react-router-dom-v5-compat';
 
-import { textUtil } from '@grafana/data';
+import { locationUtil, textUtil } from '@grafana/data';
 import { Trans, t } from '@grafana/i18n';
 import { locationService } from '@grafana/runtime';
 import {
@@ -74,7 +74,10 @@ const DashNav = memo<Props>((props) => {
 
   const originalUrl = props.dashboard.snapshot?.originalUrl ?? '';
   const gotoSnapshotOrigin = () => {
-    window.location.href = textUtil.sanitizeUrl(props.dashboard.snapshot.originalUrl);
+    const url = textUtil.sanitizeUrl(props.dashboard.snapshot.originalUrl);
+    if (!locationUtil.isSessionChangingUrl(url)) {
+      window.location.href = url;
+    }
   };
 
   const notifyApp = useAppNotification();
