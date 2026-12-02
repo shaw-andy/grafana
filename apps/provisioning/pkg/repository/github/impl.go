@@ -283,7 +283,7 @@ func (r *githubClient) ListRepositories(ctx context.Context) ([]provisioning.Ext
 	}
 
 	var result []provisioning.ExternalRepository
-	for {
+	for pages := 1; ; pages++ {
 		repos, resp, err := r.gh.Repositories.ListByAuthenticatedUser(ctx, opts)
 		if err != nil {
 			return nil, translateGitHubError(err)
@@ -303,6 +303,10 @@ func (r *githubClient) ListRepositories(ctx context.Context) ([]provisioning.Ext
 
 		if resp.NextPage == 0 {
 			break
+		}
+		// Pages with no repositories never reach maxRepositories, so bound pages too.
+		if pages >= maxRepositories {
+			return nil, fmt.Errorf("too many pages of repositories (more than %d): %w", maxRepositories, repo.ErrTooManyItems)
 		}
 		opts.Page = resp.NextPage
 	}
@@ -422,47 +426,46 @@ func (r *githubClient) CreateWebhook(ctx context.Context, url string, events []s
 // use cfg's secret and events, leaving a fully-owned webhook whose ID the caller
 // can persist to Status.Webhook.
 func (r *githubClient) adoptExistingWebhook(ctx context.Context, cfg webhookConfig) (repo.WebhookConfig, error) {
-	opts := &github.ListOptions{PerPage: 100}
-	for {
-		hooks, resp, err := r.gh.Repositories.ListHooks(ctx, r.owner, r.repo, opts)
-		if err != nil {
-			return nil, fmt.Errorf("list webhooks to adopt existing: %w", translateGitHubError(err))
+	listFn := func(ctx context.Context, opts *github.ListOptions) ([]*github.Hook, *github.Response, error) {
+		return r.gh.Repositories.ListHooks(ctx, r.owner, r.repo, opts)
+	}
+
+	hooks, err := paginatedList(ctx, listFn, defaultListOptions(maxWebhooks))
+	if errors.Is(err, repo.ErrTooManyItems) {
+		return nil, fmt.Errorf("list webhooks to adopt existing: too many webhooks (more than %d): %w", maxWebhooks, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list webhooks to adopt existing: %w", err)
+	}
+
+	for _, h := range hooks {
+		if h.GetConfig().GetURL() != cfg.URL {
+			continue
 		}
 
-		for _, h := range hooks {
-			if h.GetConfig().GetURL() != cfg.URL {
-				continue
-			}
-
-			edit := &github.Hook{
-				URL:    &cfg.URL,
-				Events: cfg.Events,
-				Active: &cfg.Active,
-				Config: &github.HookConfig{
-					ContentType: &cfg.ContentType,
-					Secret:      &cfg.Secret,
-					URL:         &cfg.URL,
-				},
-			}
-			if _, _, err := r.gh.Repositories.EditHook(ctx, r.owner, r.repo, h.GetID(), edit); err != nil {
-				return nil, fmt.Errorf("adopt existing webhook %d: %w", h.GetID(), translateGitHubError(err))
-			}
-
-			logging.FromContext(ctx).Info("adopted existing webhook", "url", cfg.URL, "id", h.GetID())
-			return &webhookConfig{
-				ID:          h.GetID(),
-				Events:      cfg.Events,
-				Active:      true,
-				URL:         cfg.URL,
-				ContentType: cfg.ContentType,
-				Secret:      cfg.Secret,
-			}, nil
+		edit := &github.Hook{
+			URL:    &cfg.URL,
+			Events: cfg.Events,
+			Active: &cfg.Active,
+			Config: &github.HookConfig{
+				ContentType: &cfg.ContentType,
+				Secret:      &cfg.Secret,
+				URL:         &cfg.URL,
+			},
+		}
+		if _, _, err := r.gh.Repositories.EditHook(ctx, r.owner, r.repo, h.GetID(), edit); err != nil {
+			return nil, fmt.Errorf("adopt existing webhook %d: %w", h.GetID(), translateGitHubError(err))
 		}
 
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
+		logging.FromContext(ctx).Info("adopted existing webhook", "url", cfg.URL, "id", h.GetID())
+		return &webhookConfig{
+			ID:          h.GetID(),
+			Events:      cfg.Events,
+			Active:      true,
+			URL:         cfg.URL,
+			ContentType: cfg.ContentType,
+			Secret:      cfg.Secret,
+		}, nil
 	}
 
 	// GitHub said the hook exists but no hook matched our URL; surface it.
@@ -608,7 +611,7 @@ func paginatedList[T any](
 ) ([]T, error) {
 	var allItems []T
 
-	for {
+	for pages := 1; ; pages++ {
 		items, resp, err := listFn(ctx, &opts.ListOptions)
 		if err != nil {
 			return nil, translateGitHubError(err)
@@ -629,6 +632,13 @@ func paginatedList[T any](
 		// If there are no more pages, break
 		if resp.NextPage == 0 {
 			break
+		}
+
+		// Every legitimate page before the last holds at least one item, so a list
+		// within MaxItems never needs more pages than that. Without this, pages that
+		// carry no items but keep linking to a next page never trip the item cap.
+		if pages >= opts.MaxItems {
+			return nil, repo.ErrTooManyItems
 		}
 
 		// Set up next page
