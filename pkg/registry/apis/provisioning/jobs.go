@@ -310,6 +310,26 @@ func (c *jobsConnector) authorizeSpec(ctx context.Context, repo repository.Repos
 	return c.authorizeJob(ctx, repo, cfg, spec)
 }
 
+// authorizeStoredJob applies the same checks as the jobs subresource to a Job
+// written to the jobs resource, which is otherwise only gated by jobs:create.
+func (c *jobsConnector) authorizeStoredJob(ctx context.Context, namespace string, spec provisioning.JobSpec) error {
+	namespaceOnly := &provisioning.Repository{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}}
+	if jobs.IsOrphanCleanupAction(spec.Action) {
+		return c.authorizeAdminJob(ctx, namespaceOnly)
+	}
+
+	repo, err := c.repoGetter.GetRepository(request.WithNamespace(ctx, namespace), spec.Repository)
+	if apierrors.IsNotFound(err) {
+		// Resource-level checks need the repository, so only admins may queue
+		// jobs for a repository that does not exist.
+		return c.authorizeAdminJob(ctx, namespaceOnly)
+	}
+	if err != nil {
+		return err
+	}
+	return c.authorizeSpec(ctx, repo, repo.Config(), spec)
+}
+
 // authorizeJob dispatches pre-flight validation and authorization checks based on the job action.
 func (c *jobsConnector) authorizeJob(ctx context.Context, repo repository.Repository, cfg *provisioning.Repository, spec provisioning.JobSpec) error {
 	if spec.Action == provisioning.JobActionPullRequest {
