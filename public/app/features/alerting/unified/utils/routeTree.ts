@@ -176,12 +176,77 @@ export function countChildRoutes(route: RouteWithID): number {
   return children.reduce((total, child) => total + 1 + countChildRoutes(child), 0);
 }
 
+interface FoldFrame<T, R, C> {
+  route: T;
+  context?: C;
+  nextChild: number;
+  children: R[];
+}
+
+interface FoldContext<C> {
+  root: C;
+  child: (parent: C, index: number) => C;
+}
+
 /**
- * This function converts an object into a unique hash by sorting the keys and applying a simple integer hash
+ * Folds a route tree bottom-up without recursion, so that a deeply nested tree cannot overflow the call stack.
+ * `fold` runs once per route after all of its children were folded, and receives their results in order
+ * (or `undefined` when the route has no `routes` array). An optional context is derived top-down from the parent.
+ */
+export function foldRouteTree<T extends { routes?: T[] }, R>(
+  root: T,
+  fold: (route: T, children: R[] | undefined) => R
+): R;
+export function foldRouteTree<T extends { routes?: T[] }, R, C>(
+  root: T,
+  fold: (route: T, children: R[] | undefined, context: C) => R,
+  context: FoldContext<C>
+): R;
+export function foldRouteTree<T extends { routes?: T[] }, R, C>(
+  root: T,
+  fold: (route: T, children: R[] | undefined, context?: C) => R,
+  context?: FoldContext<C>
+): R {
+  const rootFrame: FoldFrame<T, R, C> = { route: root, context: context?.root, nextChild: 0, children: [] };
+  const stack = [rootFrame];
+  const rootResult: R[] = [];
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    const subRoutes = frame.route.routes;
+
+    if (subRoutes && frame.nextChild < subRoutes.length) {
+      const index = frame.nextChild++;
+      const childContext = context && frame.context !== undefined ? context.child(frame.context, index) : frame.context;
+      stack.push({ route: subRoutes[index], context: childContext, nextChild: 0, children: [] });
+      continue;
+    }
+
+    stack.pop();
+    const result = fold(frame.route, subRoutes ? frame.children : undefined, frame.context);
+    const parent = stack.length > 0 ? stack[stack.length - 1] : undefined;
+    (parent ? parent.children : rootResult).push(result);
+  }
+
+  return rootResult[0];
+}
+
+/**
+ * Hashes a single route given the hashes of its child routes, so a tree can be hashed in one pass.
+ */
+export function hashRouteNode(route: Route, childHashes: string[] = []): string {
+  return hashString(JSON.stringify({ ...stabilizeRoute(route), routes: childHashes }));
+}
+
+/**
+ * This function converts an object into a unique hash by sorting the keys and applying a simple integer hash.
+ * Child routes contribute through their own hashes.
  */
 export function hashRoute(route: Route): string {
-  const jsonString = JSON.stringify(stabilizeRoute(route));
+  return foldRouteTree(route, hashRouteNode);
+}
 
+function hashString(jsonString: string): string {
   // Simple hash function - convert to a number-based hash
   let hash = 0;
   for (let i = 0; i < jsonString.length; i++) {

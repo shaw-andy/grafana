@@ -13,6 +13,7 @@ import (
 	model "github.com/grafana/grafana/apps/alerting/notifications/pkg/apis/alertingnotifications/v1beta1"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	grafanarest "github.com/grafana/grafana/pkg/apiserver/rest"
+	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
 	alerting_models "github.com/grafana/grafana/pkg/services/ngalert/models"
 	v1 "github.com/grafana/grafana/pkg/services/ngalert/notifier/legacy_storage/v1"
@@ -20,6 +21,8 @@ import (
 
 var (
 	_ grafanarest.Storage = (*legacyStorage)(nil)
+
+	logger = log.New("ngalert.notifications.routingtree")
 )
 
 type RouteService interface {
@@ -74,9 +77,17 @@ func (s *legacyStorage) List(ctx context.Context, _ *internalversion.ListOptions
 		return nil, err
 	}
 
-	managedRoutes, err := s.service.GetManagedRoutes(ctx, orgId, user)
+	stored, err := s.service.GetManagedRoutes(ctx, orgId, user)
 	if err != nil {
 		return nil, err
+	}
+	managedRoutes := make(v1.ManagedRoutes, 0, len(stored))
+	for _, r := range stored {
+		if err := checkStoredRouteDepth(r.Routes); err != nil {
+			logger.Warn("Omitting routing tree from list", "org", orgId, "name", r.GetUID(), "error", err)
+			continue
+		}
+		managedRoutes = append(managedRoutes, r)
 	}
 
 	set, err := s.metadata.AccessControlMetadata(ctx, user, managedRoutes...)
@@ -87,6 +98,20 @@ func (s *legacyStorage) List(ctx context.Context, _ *internalversion.ListOptions
 }
 
 func (s *legacyStorage) Get(ctx context.Context, name string, _ *metav1.GetOptions) (runtime.Object, error) {
+	return s.get(ctx, name, ConvertToK8sResource)
+}
+
+// getForWrite skips the depth limit applied to reads so that a tree stored before the limit existed
+// can still be replaced or deleted.
+func (s *legacyStorage) getForWrite(ctx context.Context, name string) (runtime.Object, error) {
+	return s.get(ctx, name, convertToK8sResource)
+}
+
+func (s *legacyStorage) get(
+	ctx context.Context,
+	name string,
+	convert func(int64, *v1.ManagedRoute, string, request.NamespaceMapper, *alerting_models.RoutePermissionSet) (*model.RoutingTree, error),
+) (runtime.Object, error) {
 	info, err := request.NamespaceInfoFrom(ctx, true)
 	if err != nil {
 		return nil, err
@@ -109,7 +134,7 @@ func (s *legacyStorage) Get(ctx context.Context, name string, _ *metav1.GetOptio
 	if a, ok := accesses[managedRoute.GetUID()]; ok {
 		access = &a
 	}
-	return ConvertToK8sResource(info.OrgID, &managedRoute, name, s.namespacer, access)
+	return convert(info.OrgID, &managedRoute, name, s.namespacer, access)
 }
 
 func (s *legacyStorage) Create(ctx context.Context,
@@ -121,14 +146,17 @@ func (s *legacyStorage) Create(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
+	p, ok := obj.(*model.RoutingTree)
+	if !ok {
+		return nil, fmt.Errorf("expected %s but got %s", ResourceInfo.GroupVersionKind(), obj.GetObjectKind().GroupVersionKind())
+	}
+	if err := validateRoutingTreeShape(p); err != nil {
+		return nil, err
+	}
 	if createValidation != nil {
 		if err := createValidation(ctx, obj.DeepCopyObject()); err != nil {
 			return nil, err
 		}
-	}
-	p, ok := obj.(*model.RoutingTree)
-	if !ok {
-		return nil, fmt.Errorf("expected %s but got %s", ResourceInfo.GroupVersionKind(), obj.GetObjectKind().GroupVersionKind())
 	}
 	user, err := identity.GetRequester(ctx)
 	if err != nil {
@@ -173,7 +201,7 @@ func (s *legacyStorage) Update(
 		return nil, false, err
 	}
 
-	old, err := s.Get(ctx, name, nil)
+	old, err := s.getForWrite(ctx, name)
 	if err != nil {
 		return old, false, err
 	}
@@ -181,14 +209,17 @@ func (s *legacyStorage) Update(
 	if err != nil {
 		return old, false, err
 	}
+	p, ok := obj.(*model.RoutingTree)
+	if !ok {
+		return nil, false, fmt.Errorf("expected %s but got %s", ResourceInfo.GroupVersionKind(), obj.GetObjectKind().GroupVersionKind())
+	}
+	if err := validateRoutingTreeShape(p); err != nil {
+		return nil, false, err
+	}
 	if updateValidation != nil {
 		if err := updateValidation(ctx, obj, old); err != nil {
 			return nil, false, err
 		}
-	}
-	p, ok := obj.(*model.RoutingTree)
-	if !ok {
-		return nil, false, fmt.Errorf("expected %s but got %s", ResourceInfo.GroupVersionKind(), obj.GetObjectKind().GroupVersionKind())
 	}
 
 	user, err := identity.GetRequester(ctx)
@@ -233,7 +264,7 @@ func (s *legacyStorage) Delete(
 		return nil, false, err
 	}
 
-	old, err := s.Get(ctx, name, nil)
+	old, err := s.getForWrite(ctx, name)
 	if err != nil {
 		return old, false, err
 	}

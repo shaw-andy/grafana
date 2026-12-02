@@ -170,9 +170,9 @@ describe('hashRoute and stabilizeRoute', () => {
     expect(stabilizeRoute(route)).toEqual(expected);
 
     // the hash of the route should be stable (so we assert is twice)
-    expect(hashRoute(route)).toBe('-djke0w');
-    expect(hashRoute(route)).toBe('-djke0w');
-    expect(hashRoute(expected)).toBe('-djke0w');
+    expect(hashRoute(route)).toBe('-x8qml1');
+    expect(hashRoute(route)).toBe('-x8qml1');
+    expect(hashRoute(expected)).toBe('-x8qml1');
 
     // the hash of the unstabilized route should be the same as the stabilized route
     // because the hash function will stabilize the inputs

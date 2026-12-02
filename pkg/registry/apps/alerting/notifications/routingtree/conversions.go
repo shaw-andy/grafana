@@ -39,6 +39,13 @@ func ConvertToK8sResources(orgID int64, routes v1.ManagedRoutes, namespacer requ
 }
 
 func ConvertToK8sResource(orgID int64, r *v1.ManagedRoute, name string, namespacer request.NamespaceMapper, access *ngmodels.RoutePermissionSet) (*model.RoutingTree, error) {
+	if err := checkStoredRouteDepth(r.Routes); err != nil {
+		return nil, fmt.Errorf("routing tree %q cannot be returned: %w", name, err)
+	}
+	return convertToK8sResource(orgID, r, name, namespacer, access)
+}
+
+func convertToK8sResource(orgID int64, r *v1.ManagedRoute, name string, namespacer request.NamespaceMapper, access *ngmodels.RoutePermissionSet) (*model.RoutingTree, error) {
 	spec := model.RoutingTreeSpec{
 		Defaults: model.RoutingTreeRouteDefaults{
 			GroupBy:        r.GroupBy,
@@ -159,6 +166,9 @@ func convertRouteToK8sSubRoute(r *v1.Route) model.RoutingTreeRoute {
 }
 
 func convertToDomainModel(obj *model.RoutingTree) (v1.Route, string, error) {
+	if err := validateRoutingTreeShape(obj); err != nil {
+		return v1.Route{}, "", err
+	}
 	defaults := obj.Spec.Defaults
 	result := v1.Route{
 		Receiver:   defaults.Receiver,
