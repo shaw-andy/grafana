@@ -38,6 +38,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/folder"
 	"github.com/grafana/grafana/pkg/services/ngalert"
+	authz "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol"
 	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/notifier"
 	"github.com/grafana/grafana/pkg/services/ngalert/rulesync"
@@ -217,11 +218,23 @@ func newFolderValidator(ng *ngalert.AlertNG) func(ctx context.Context, folderUID
 // alert_rule table, so this query covers both rule types referenced by a RuleSequence.
 // When alert/recording rules move to k8s-native storage, this callback will need
 // to switch to a k8s client lookup (or be replaced by an informer-based resolver).
+//
+// A rule the requester cannot read is reported as not found, so admission errors
+// cannot be used to learn whether a UID exists or which folder holds it. The
+// permission check and the returned RuleRef both use the single rule loaded here;
+// re-reading the rule after the check could act on a different row. The service
+// identity is exempt: the app's own watcher patches finalizers onto existing
+// sequences through this admission path, and it holds no alert.rules:read.
 func newRuleRefResolver(ng *ngalert.AlertNG) func(ctx context.Context, uid string) (rulesAppConfig.RuleRef, bool, error) {
+	ruleAuth := authz.NewRuleService(ng.Api.AccessControl)
 	return func(ctx context.Context, uid string) (rulesAppConfig.RuleRef, bool, error) {
 		orgID := resolveOrgID(ctx)
 		if orgID < 1 {
 			return rulesAppConfig.RuleRef{}, false, errors.New("could not resolve org ID")
+		}
+		user, err := identity.GetRequester(ctx)
+		if err != nil {
+			return rulesAppConfig.RuleRef{}, false, fmt.Errorf("resolve requester: %w", err)
 		}
 
 		r, err := ng.Api.RuleStore.GetAlertRuleByUID(ctx, &ngmodels.GetAlertRuleByUIDQuery{OrgID: orgID, UID: uid})
@@ -230,6 +243,16 @@ func newRuleRefResolver(ng *ngalert.AlertNG) func(ctx context.Context, uid strin
 				return rulesAppConfig.RuleRef{}, false, nil
 			}
 			return rulesAppConfig.RuleRef{}, false, err
+		}
+
+		if !identity.IsServiceIdentity(ctx) {
+			canRead, err := ruleAuth.HasAccessInFolder(ctx, user, r)
+			if err != nil {
+				return rulesAppConfig.RuleRef{}, false, errors.New("could not check access to rule")
+			}
+			if !canRead {
+				return rulesAppConfig.RuleRef{}, false, nil
+			}
 		}
 
 		return rulesAppConfig.RuleRef{UID: r.UID, FolderUID: r.NamespaceUID}, true, nil
