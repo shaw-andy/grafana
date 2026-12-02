@@ -2,7 +2,6 @@ package template
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
@@ -13,6 +12,53 @@ import (
 type query struct {
 	Datasource string `json:"datasource"`
 	Expr       string `json:"expr"`
+}
+
+type exploreQuery struct {
+	Datasource string `json:"datasource"`
+	Expr       string `json:"expr"`
+	Instant    bool   `json:"instant"`
+	Range      bool   `json:"range"`
+	RefID      string `json:"refId"`
+}
+
+type exploreRange struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type explorePane struct {
+	Datasource string         `json:"datasource"`
+	Queries    []exploreQuery `json:"queries"`
+	Range      exploreRange   `json:"range"`
+}
+
+// exploreLink returns a relative Explore URL for the query. The pane state is
+// marshaled to JSON first and the whole value is then query-escaped once, so the
+// single decode the browser performs yields exactly the marshaled JSON and no
+// field value can alter its structure.
+func exploreLink(data string, instant bool) string {
+	var q query
+	if err := json.Unmarshal([]byte(data), &q); err != nil {
+		return ""
+	}
+	var pane strings.Builder
+	enc := json.NewEncoder(&pane)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(explorePane{
+		Datasource: q.Datasource,
+		Queries: []exploreQuery{{
+			Datasource: q.Datasource,
+			Expr:       q.Expr,
+			Instant:    instant,
+			Range:      !instant,
+			RefID:      "A",
+		}},
+		Range: exploreRange{From: "now-1h", To: "now"},
+	}); err != nil {
+		return ""
+	}
+	return "/explore?left=" + url.QueryEscape(strings.TrimSuffix(pane.String(), "\n"))
 }
 
 const (
@@ -61,13 +107,7 @@ func filterLabelsReFunc(m Labels, pattern string) Labels {
 }
 
 func graphLinkFunc(data string) string {
-	var q query
-	if err := json.Unmarshal([]byte(data), &q); err != nil {
-		return ""
-	}
-	datasource := url.QueryEscape(q.Datasource)
-	expr := url.QueryEscape(q.Expr)
-	return fmt.Sprintf(`/explore?left={"datasource":%[1]q,"queries":[{"datasource":%[1]q,"expr":%q,"instant":false,"range":true,"refId":"A"}],"range":{"from":"now-1h","to":"now"}}`, datasource, expr)
+	return exploreLink(data, false)
 }
 
 // removeLabelsFunc removes all labels that match the string.
@@ -94,13 +134,7 @@ func removeLabelsReFunc(m Labels, pattern string) Labels {
 }
 
 func tableLinkFunc(data string) string {
-	var q query
-	if err := json.Unmarshal([]byte(data), &q); err != nil {
-		return ""
-	}
-	datasource := url.QueryEscape(q.Datasource)
-	expr := url.QueryEscape(q.Expr)
-	return fmt.Sprintf(`/explore?left={"datasource":%[1]q,"queries":[{"datasource":%[1]q,"expr":%q,"instant":true,"range":false,"refId":"A"}],"range":{"from":"now-1h","to":"now"}}`, datasource, expr)
+	return exploreLink(data, true)
 }
 
 // mergeLabelValuesFunc returns a map of label keys to deduplicated and comma separated values.
