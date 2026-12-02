@@ -9,7 +9,7 @@ import {
   type RoutingTree,
   type RoutingTreeRoute,
 } from '@grafana/api-clients/rtkq/notifications.alerting/v1beta1';
-import { MatcherOperator, ROUTES_META_SYMBOL, type Route } from 'app/plugins/datasource/alertmanager/types';
+import { MatcherOperator, ROUTES_META_SYMBOL, type Route, type RouteWithID } from 'app/plugins/datasource/alertmanager/types';
 import { AccessControlAction } from 'app/types/accessControl';
 import { type Labels } from 'app/types/unified-alerting-dto';
 
@@ -23,7 +23,7 @@ import {
 import { ALERTING_API_SERVER_BASE_URL } from '../../mocks/server/utils';
 import { AlertmanagerProvider } from '../../state/AlertmanagerContext';
 import { KnownProvenance } from '../../types/knownProvenance';
-import { addUniqueIdentifierToRoute } from '../../utils/amroutes';
+import { addUniqueIdentifierToRoute, amRouteToFormAmRoute } from '../../utils/amroutes';
 import { GRAFANA_RULES_SOURCE_NAME } from '../../utils/datasource';
 import { ROOT_ROUTE_NAME } from '../../utils/k8s/constants';
 import { normalizeRoute } from '../../utils/notification-policies';
@@ -530,3 +530,56 @@ describe.each(['user-defined', 'default'])(
     });
   }
 );
+
+// Depth the policies page must still walk. Above this, k8sSubRouteToRoute and
+// JSON.stringify (used while hashing a route) overflow the JavaScript stack.
+const deepRouteDepth = 4000;
+
+function leafOf<T extends { routes?: T[] }>(route: T): T {
+  let current = route;
+  while (current.routes && current.routes.length > 0) {
+    current = current.routes[0];
+  }
+  return current;
+}
+
+function k8sChain(depth: number): RoutingTreeRoute {
+  let route: RoutingTreeRoute = { continue: false, receiver: 'leaf-receiver' };
+  for (let i = 1; i < depth; i++) {
+    route = { continue: false, routes: [route] };
+  }
+  return route;
+}
+
+function routeChain(depth: number): RouteWithID {
+  let route: RouteWithID = { id: 'leaf', receiver: 'leaf-receiver' };
+  for (let i = 1; i < depth; i++) {
+    route = { id: `node-${i}`, receiver: 'parent-receiver', routes: [route] };
+  }
+  return route;
+}
+
+describe('deep notification policy trees', () => {
+  it('converts a k8s chain deeper than the JavaScript stack without dropping the leaf', () => {
+    const converted = k8sSubRouteToRoute(k8sChain(deepRouteDepth), 'deep-policy');
+    expect(leafOf(converted).receiver).toBe('leaf-receiver');
+  });
+
+  it('converts a route chain back to k8s without dropping the leaf', () => {
+    const roundTrip = routeToK8sSubRoute(routeChain(deepRouteDepth));
+    expect(leafOf(roundTrip).receiver).toBe('leaf-receiver');
+  });
+
+  it('assigns identifiers along a chain deeper than JSON.stringify can recurse', () => {
+    const identified = addUniqueIdentifierToRoute(routeChain(deepRouteDepth));
+    const leaf = leafOf(identified);
+    expect(leaf.receiver).toBe('leaf-receiver');
+    expect(leaf.id).not.toBe(identified.id);
+    expect(identified.routes?.[0].id).not.toBe(leaf.id);
+  });
+
+  it('builds the edit form for a chain deeper than the JavaScript stack', () => {
+    const form = amRouteToFormAmRoute(routeChain(deepRouteDepth));
+    expect(leafOf(form).receiver).toBe('leaf-receiver');
+  });
+});
