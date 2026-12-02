@@ -857,7 +857,7 @@ func TestAdmissionValidator_Validate(t *testing.T) {
 			wantErrContains: "namespace is pending deletion",
 		},
 		{
-			name: "allows UPDATE that removes the pending-delete label (explicit unlock)",
+			name: "blocks UPDATE that removes the pending-delete label",
 			obj: &provisioning.Repository{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:       "test",
@@ -881,11 +881,41 @@ func TestAdmissionValidator_Validate(t *testing.T) {
 					Sync:  provisioning.SyncOptions{IntervalSeconds: 60},
 				},
 			},
-			operation: admission.Update,
-			wantErr:   false,
+			operation:       admission.Update,
+			wantErr:         true,
+			wantErrContains: "namespace is pending deletion",
 		},
 		{
-			name: "allows the UPDATE that sets the pending-delete label (old without label → new with label)",
+			name: "blocks UPDATE that removes the pending-delete label from a repository being deleted",
+			obj: &provisioning.Repository{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test",
+					Finalizers:        []string{CleanFinalizer},
+					DeletionTimestamp: &metav1.Time{Time: time.Now()},
+				},
+				Spec: provisioning.RepositorySpec{
+					Title: "Test Repo",
+					Type:  provisioning.GitHubRepositoryType,
+				},
+			},
+			old: &provisioning.Repository{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test",
+					Finalizers:        []string{CleanFinalizer},
+					DeletionTimestamp: &metav1.Time{Time: time.Now()},
+					Labels:            map[string]string{appcontroller.LabelPendingDelete: "true"},
+				},
+				Spec: provisioning.RepositorySpec{
+					Title: "Test Repo",
+					Type:  provisioning.GitHubRepositoryType,
+				},
+			},
+			operation:       admission.Update,
+			wantErr:         true,
+			wantErrContains: "namespace is pending deletion",
+		},
+		{
+			name: "blocks the UPDATE that sets the pending-delete label (old without label → new with label)",
 			obj: &provisioning.Repository{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:       "test",
@@ -909,8 +939,9 @@ func TestAdmissionValidator_Validate(t *testing.T) {
 					Sync:  provisioning.SyncOptions{IntervalSeconds: 60},
 				},
 			},
-			operation: admission.Update,
-			wantErr:   false,
+			operation:       admission.Update,
+			wantErr:         true,
+			wantErrContains: "namespace is pending deletion",
 		},
 		{
 			name: "blocks CREATE when incoming object carries the pending-delete label",

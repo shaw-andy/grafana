@@ -6,10 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
-	appcontroller "github.com/grafana/grafana/apps/provisioning/pkg/controller"
 	"github.com/grafana/grafana/pkg/tests/apis/provisioning/common"
 )
 
@@ -41,22 +39,11 @@ func TestIntegrationProvisioning_JobPendingDeleteLabel_SkipsExecution(t *testing
 	// The repository was created with sync enabled, so a controller-triggered pull
 	// could otherwise run in the window between the file removal and the label
 	// update and delete the dashboard this test expects preserved.
-	repoObj, err := helper.Repositories.Resource.Get(t.Context(), repoName, metav1.GetOptions{})
-	require.NoError(t, err)
-
-	labels := repoObj.GetLabels()
-	if labels == nil {
-		labels = make(map[string]string)
-	}
-	labels[appcontroller.LabelPendingDelete] = "true"
-	repoObj.SetLabels(labels)
-
-	_, err = helper.Repositories.Resource.Update(t.Context(), repoObj, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	helper.SetPendingDeleteLabel(t, "repositories", repoName)
 
 	// Remove the file from disk now that the label is set. A real pull job would
 	// propagate this deletion to Grafana; a skipped job must leave the dashboard intact.
-	err = os.Remove(filepath.Join(helper.ProvisioningPath, "dashboard.json"))
+	err := os.Remove(filepath.Join(helper.ProvisioningPath, "dashboard.json"))
 	require.NoError(t, err)
 
 	// Submit a pull job. Without the pending-delete skip this would sync the
@@ -75,17 +62,9 @@ func TestIntegrationProvisioning_JobPendingDeleteLabel_SkipsExecution(t *testing
 	// The dashboard must still exist because the pull was skipped.
 	helper.RequireRepoDashboardCount(t, repoName, 1)
 
-	// Sanity-check: removing the label lets the next pull run normally and remove
-	// the dashboard that is no longer on disk.
-	repoObj, err = helper.Repositories.Resource.Get(t.Context(), repoName, metav1.GetOptions{})
-	require.NoError(t, err)
-
-	labels = repoObj.GetLabels()
-	delete(labels, appcontroller.LabelPendingDelete)
-	repoObj.SetLabels(labels)
-
-	_, err = helper.Repositories.Resource.Update(t.Context(), repoObj, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	// Sanity-check: once the platform removes the label the next pull runs
+	// normally and removes the dashboard that is no longer on disk.
+	helper.ClearPendingDeleteLabel(t, "repositories", repoName)
 
 	helper.TriggerJobAndWaitForSuccess(t, repoName, provisioning.JobSpec{
 		Action: provisioning.JobActionPull,

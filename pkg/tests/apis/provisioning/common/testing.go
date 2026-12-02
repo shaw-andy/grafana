@@ -45,12 +45,14 @@ import (
 	folder "github.com/grafana/grafana/apps/folder/pkg/apis/folder/v1"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	githubConnection "github.com/grafana/grafana/apps/provisioning/pkg/connection/github"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	grafanarest "github.com/grafana/grafana/pkg/apiserver/rest"
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/jobs"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/setting"
+	"github.com/grafana/grafana/pkg/storage/unified/resourcepb"
 	"github.com/grafana/grafana/pkg/tests/apis"
 	"github.com/grafana/grafana/pkg/tests/testinfra"
 	"github.com/grafana/grafana/pkg/util/testutil"
@@ -3745,25 +3747,76 @@ func (h *ProvisioningTestHelper) RESTDo(method, version, subpath string, body ..
 // resources whose namespace is pending deletion.
 const LabelPendingDelete = "cloud.grafana.com/pending-delete"
 
-// SetPendingDeleteLabel adds the pending-delete label to the named resource.
-// It retries on 409 Conflict to handle concurrent status updates from the controller.
-func SetPendingDeleteLabel(t *testing.T, resource dynamic.ResourceInterface, name string) {
+// SetPendingDeleteLabel adds the pending-delete label to the named provisioning
+// resource (e.g. "repositories" or "connections"). See EditPendingDeleteLabel.
+func (h *ProvisioningTestHelper) SetPendingDeleteLabel(t *testing.T, resource, name string) *unstructured.Unstructured {
 	t.Helper()
-	err := RetryOnConflict(t, func() error {
-		obj, err := resource.Get(t.Context(), name, metav1.GetOptions{})
-		if err != nil {
-			return err
+	return h.EditPendingDeleteLabel(t, resource, name, true, nil)
+}
+
+// ClearPendingDeleteLabel removes the pending-delete label from the named
+// provisioning resource. See EditPendingDeleteLabel.
+func (h *ProvisioningTestHelper) ClearPendingDeleteLabel(t *testing.T, resource, name string) *unstructured.Unstructured {
+	t.Helper()
+	return h.EditPendingDeleteLabel(t, resource, name, false, nil)
+}
+
+// EditPendingDeleteLabel adds or removes the pending-delete label the way the
+// tenant watcher does: by writing to unified storage directly. The API rejects
+// requests that change this label. When mutate is non-nil it is applied to the
+// stored object in the same write. The written object is returned.
+func (h *ProvisioningTestHelper) EditPendingDeleteLabel(t *testing.T, resource, name string, set bool, mutate func(obj *unstructured.Unstructured)) *unstructured.Unstructured {
+	t.Helper()
+	ctx, _, err := identity.WithProvisioningIdentity(t.Context(), h.Namespace)
+	require.NoError(t, err)
+
+	key := &resourcepb.ResourceKey{
+		Namespace: h.Namespace,
+		Group:     provisioning.GROUP,
+		Resource:  resource,
+		Name:      name,
+	}
+	client := h.GetEnv().ResourceClient
+
+	var written *unstructured.Unstructured
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		read, err := client.Read(ctx, &resourcepb.ReadRequest{Key: key})
+		if !assert.NoError(c, err) || !assert.Nil(c, read.GetError(), "read %s/%s", resource, name) {
+			return
 		}
+		obj := &unstructured.Unstructured{}
+		if !assert.NoError(c, obj.UnmarshalJSON(read.GetValue())) {
+			return
+		}
+		obj.SetResourceVersion("")
 		labels := obj.GetLabels()
 		if labels == nil {
 			labels = make(map[string]string)
 		}
-		labels[LabelPendingDelete] = "true"
+		if set {
+			labels[LabelPendingDelete] = "true"
+		} else {
+			delete(labels, LabelPendingDelete)
+		}
 		obj.SetLabels(labels)
-		_, err = resource.Update(t.Context(), obj, metav1.UpdateOptions{})
-		return err
-	})
-	require.NoError(t, err, "setting the pending-delete label on %q should be allowed", name)
+		if mutate != nil {
+			mutate(obj)
+		}
+		value, err := obj.MarshalJSON()
+		if !assert.NoError(c, err) {
+			return
+		}
+		rsp, err := client.Update(ctx, &resourcepb.UpdateRequest{
+			Key:             key,
+			ResourceVersion: read.GetResourceVersion(),
+			Value:           value,
+		})
+		if !assert.NoError(c, err) || !assert.Nil(c, rsp.GetError(), "update %s/%s", resource, name) {
+			return
+		}
+		written = obj
+	}, WaitTimeoutDefault, 200*time.Millisecond, "editing the pending-delete label on %s/%s in storage", resource, name)
+	return written
 }
 
 // RetryOnConflict retries fn while it returns a 409 Conflict, using

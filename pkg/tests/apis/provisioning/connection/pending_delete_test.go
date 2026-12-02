@@ -71,20 +71,14 @@ func TestIntegrationProvisioning_ConnectionPendingDeleteLabel_SkipsReconciliatio
 	require.Equal(t, initialConn.Generation, initialConn.Status.ObservedGeneration,
 		"generation and observedGeneration should match after initial reconciliation")
 
-	// Mutate the spec (changing the title increments metadata.Generation) and
-	// simultaneously set the pending-delete label.  Both mutations go in one
-	// Update so the controller sees the label from the very first reconcile attempt.
-	obj.Object["spec"].(map[string]interface{})["title"] = "Pending Delete Test Connection (modified)"
-
-	labels := obj.GetLabels()
-	if labels == nil {
-		labels = make(map[string]string)
-	}
-	labels[common.LabelPendingDelete] = "true"
-	obj.SetLabels(labels)
-
-	updatedObj, err := helper.Connections.Resource.Update(t.Context(), obj, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	// Mutate the spec, bump metadata.generation and set the pending-delete label
+	// in one storage write so the controller sees the label from the very first
+	// reconcile attempt. The API refuses spec changes on a labeled connection, so
+	// this write goes to storage directly, like the tenant watcher's.
+	updatedObj := helper.EditPendingDeleteLabel(t, "connections", connName, true, func(obj *unstructured.Unstructured) {
+		obj.Object["spec"].(map[string]interface{})["title"] = "Pending Delete Test Connection (modified)"
+		obj.SetGeneration(obj.GetGeneration() + 1)
+	})
 
 	newGeneration := updatedObj.GetGeneration()
 	require.Greater(t, newGeneration, initialConn.Generation,
@@ -103,17 +97,9 @@ func TestIntegrationProvisioning_ConnectionPendingDeleteLabel_SkipsReconciliatio
 	}, 10*time.Second, 200*time.Millisecond,
 		"ObservedGeneration must not advance while the pending-delete label is set (reconciliation should be skipped)")
 
-	// Sanity-check: removing the label causes the controller to process the spec
-	// change normally and advance ObservedGeneration.
-	obj, err = helper.Connections.Resource.Get(t.Context(), connName, metav1.GetOptions{})
-	require.NoError(t, err)
-
-	labels = obj.GetLabels()
-	delete(labels, common.LabelPendingDelete)
-	obj.SetLabels(labels)
-
-	_, err = helper.Connections.Resource.Update(t.Context(), obj, metav1.UpdateOptions{})
-	require.NoError(t, err)
+	// Sanity-check: once the platform removes the label the controller processes
+	// the spec change normally and advances ObservedGeneration.
+	helper.ClearPendingDeleteLabel(t, "connections", connName)
 
 	helper.TriggerConnectionReconciliation(t, connName)
 
@@ -184,7 +170,7 @@ func TestIntegrationProvisioning_ConnectionPendingDeleteAdmission(t *testing.T) 
 	t.Run("update blocked when both old and new have pending-delete label", func(t *testing.T) {
 		const connName = "pd-conn-admission-update-blocked"
 		createConn(t, connName)
-		common.SetPendingDeleteLabel(t, helper.Connections.Resource, connName)
+		helper.SetPendingDeleteLabel(t, "connections", connName)
 
 		// Always re-Get to avoid stale resourceVersion conflicts from concurrent status updates.
 		err := common.RetryOnConflict(t, func() error {
@@ -204,7 +190,7 @@ func TestIntegrationProvisioning_ConnectionPendingDeleteAdmission(t *testing.T) 
 	t.Run("status subresource update allowed with pending-delete label", func(t *testing.T) {
 		const connName = "pd-conn-admission-status-update"
 		createConn(t, connName)
-		common.SetPendingDeleteLabel(t, helper.Connections.Resource, connName)
+		helper.SetPendingDeleteLabel(t, "connections", connName)
 
 		// Echo back the current object via UpdateStatus. The admission webhook must
 		// pass status-subresource requests through without a Forbidden rejection,
@@ -220,10 +206,10 @@ func TestIntegrationProvisioning_ConnectionPendingDeleteAdmission(t *testing.T) 
 		require.NoError(t, err, "status subresource update must be allowed even when the pending-delete label is set")
 	})
 
-	t.Run("removing pending-delete label via update is allowed", func(t *testing.T) {
+	t.Run("removing pending-delete label via update is forbidden", func(t *testing.T) {
 		const connName = "pd-conn-admission-remove-label"
 		createConn(t, connName)
-		common.SetPendingDeleteLabel(t, helper.Connections.Resource, connName)
+		helper.SetPendingDeleteLabel(t, "connections", connName)
 
 		// Always re-Get to avoid stale resourceVersion conflicts from concurrent status updates.
 		err := common.RetryOnConflict(t, func() error {
@@ -234,9 +220,40 @@ func TestIntegrationProvisioning_ConnectionPendingDeleteAdmission(t *testing.T) 
 			labels := obj.GetLabels()
 			delete(labels, common.LabelPendingDelete)
 			obj.SetLabels(labels)
+			obj.Object["spec"].(map[string]interface{})["title"] = "Unlocked Title"
 			_, err = helper.Connections.Resource.Update(t.Context(), obj, metav1.UpdateOptions{})
 			return err
 		})
-		require.NoError(t, err, "removing the pending-delete label should be allowed")
+		require.Error(t, err)
+		require.True(t, k8serrors.IsForbidden(err),
+			"expected Forbidden when removing the pending-delete label, got: %v", err)
+
+		obj, err := helper.Connections.Resource.Get(t.Context(), connName, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, "true", obj.GetLabels()[common.LabelPendingDelete])
+		require.Equal(t, "Pending Delete Admission Test", common.MustNestedString(obj.Object, "spec", "title"))
+	})
+
+	t.Run("adding pending-delete label via update is forbidden", func(t *testing.T) {
+		const connName = "pd-conn-admission-add-label"
+		createConn(t, connName)
+
+		err := common.RetryOnConflict(t, func() error {
+			obj, err := helper.Connections.Resource.Get(t.Context(), connName, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			labels := obj.GetLabels()
+			if labels == nil {
+				labels = make(map[string]string)
+			}
+			labels[common.LabelPendingDelete] = "true"
+			obj.SetLabels(labels)
+			_, err = helper.Connections.Resource.Update(t.Context(), obj, metav1.UpdateOptions{})
+			return err
+		})
+		require.Error(t, err)
+		require.True(t, k8serrors.IsForbidden(err),
+			"expected Forbidden when adding the pending-delete label, got: %v", err)
 	})
 }
