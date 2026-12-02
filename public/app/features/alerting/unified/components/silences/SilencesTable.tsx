@@ -380,7 +380,7 @@ function useColumns(alertManagerSourceName: string) {
               size="sm"
               variant="secondary"
               icon="eye"
-              href={makeAMLink(`/alerting/silence/${silence.id}/view`, alertManagerSourceName)}
+              href={makeAMLink(`/alerting/silence/${encodeURIComponent(silence.id)}/view`, alertManagerSourceName)}
             >
               <Trans i18nKey="silences.table.view-button">View</Trans>
             </LinkButton>
@@ -390,7 +390,7 @@ function useColumns(alertManagerSourceName: string) {
                 size="sm"
                 variant="secondary"
                 icon="sync"
-                href={makeAMLink(`/alerting/silence/${silence.id}/edit`, alertManagerSourceName)}
+                href={makeAMLink(`/alerting/silence/${encodeURIComponent(silence.id)}/edit`, alertManagerSourceName)}
               >
                 <Trans i18nKey="silences.table.recreate-button">Recreate</Trans>
               </LinkButton>
@@ -411,7 +411,7 @@ function useColumns(alertManagerSourceName: string) {
                   size="sm"
                   variant="secondary"
                   icon="pen"
-                  href={makeAMLink(`/alerting/silence/${silence.id}/edit`, alertManagerSourceName)}
+                  href={makeAMLink(`/alerting/silence/${encodeURIComponent(silence.id)}/edit`, alertManagerSourceName)}
                 >
                   <Trans i18nKey="silences.table.edit-button">Edit</Trans>
                 </LinkButton>
