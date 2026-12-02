@@ -105,8 +105,8 @@ func validateTitle(obj *iamv0alpha1.ServiceAccount) error {
 		return validateExternalTitle(obj)
 	}
 
-	protectedPrefix := strings.TrimSuffix(serviceaccounts.ExtSvcPrefix, "-")
-	if strings.HasPrefix(strings.ToLower(obj.Spec.Title), protectedPrefix) {
+	if serviceaccounts.IsReservedName(obj.Spec.Title) {
+		protectedPrefix := strings.TrimSuffix(serviceaccounts.ExtSvcPrefix, "-")
 		return apierrors.NewBadRequest("service account title cannot start with protected prefix " + protectedPrefix)
 	}
 

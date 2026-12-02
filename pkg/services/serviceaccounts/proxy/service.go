@@ -68,7 +68,7 @@ func (s *ServiceAccountsProxy) AddServiceAccountToken(ctx context.Context, servi
 
 func (s *ServiceAccountsProxy) CreateServiceAccount(ctx context.Context, orgID int64, saForm *serviceaccounts.CreateServiceAccountForm) (*serviceaccounts.ServiceAccountDTO, error) {
 	if s.isProxyEnabled {
-		if !isNameValid(saForm.Name) {
+		if serviceaccounts.IsReservedName(saForm.Name) {
 			s.log.Error("Unable to create service account with a protected name", "name", saForm.Name)
 			return nil, extsvcaccounts.ErrInvalidName.Errorf("invalid service account name %q", saForm.Name)
 		}
@@ -158,7 +158,7 @@ func (s *ServiceAccountsProxy) RetrieveServiceAccountIdByName(ctx context.Contex
 
 func (s *ServiceAccountsProxy) UpdateServiceAccount(ctx context.Context, orgID, serviceAccountID int64, saForm *serviceaccounts.UpdateServiceAccountForm) (*serviceaccounts.ServiceAccountProfileDTO, error) {
 	if s.isProxyEnabled {
-		if !isNameValid(*saForm.Name) {
+		if saForm.Name != nil && serviceaccounts.IsReservedName(*saForm.Name) {
 			s.log.Error("Invalid service account name", "name", *saForm.Name)
 			return nil, extsvcaccounts.ErrInvalidName.Errorf("invalid service account name %q", *saForm.Name)
 		}
@@ -194,8 +194,4 @@ func (s *ServiceAccountsProxy) decorateServiceAccount(serviceAccount *serviceacc
 		serviceAccount.IsExternal = serviceaccounts.IsExternalServiceAccount(serviceAccount.Login)
 		serviceAccount.RequiredBy = strings.ReplaceAll(serviceAccount.Name, serviceaccounts.ExtSvcPrefix, "")
 	}
-}
-
-func isNameValid(name string) bool {
-	return !strings.HasPrefix(name, strings.TrimSuffix(serviceaccounts.ExtSvcPrefix, "-"))
 }
