@@ -596,11 +596,11 @@ func TestExpandTemplate(t *testing.T) {
 	}, {
 		name:     "graphLink",
 		text:     `{{ graphLink "{\"expr\": \"up\", \"datasource\": \"gdev-prometheus\"}" }}`,
-		expected: `/explore?left={"datasource":"gdev-prometheus","queries":[{"datasource":"gdev-prometheus","expr":"up","instant":false,"range":true,"refId":"A"}],"range":{"from":"now-1h","to":"now"}}`,
+		expected: `/explore?left=%7B%22datasource%22%3A%22gdev-prometheus%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%22gdev-prometheus%22%2C%22expr%22%3A%22up%22%2C%22instant%22%3Afalse%2C%22range%22%3Atrue%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D`,
 	}, {
 		name:     "graphLink should escape both the expression and the datasource",
 		text:     `{{ graphLink "{\"expr\": \"process_open_fds > 0\", \"datasource\": \"gdev prometheus\"}" }}`,
-		expected: `/explore?left={"datasource":"gdev+prometheus","queries":[{"datasource":"gdev+prometheus","expr":"process_open_fds+%3E+0","instant":false,"range":true,"refId":"A"}],"range":{"from":"now-1h","to":"now"}}`,
+		expected: `/explore?left=%7B%22datasource%22%3A%22gdev+prometheus%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%22gdev+prometheus%22%2C%22expr%22%3A%22process_open_fds+%3E+0%22%2C%22instant%22%3Afalse%2C%22range%22%3Atrue%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D`,
 	}, {
 		name:     "check that graphLink returns an empty string when the query is not formatted correctly",
 		text:     "{{ graphLink \"up\" }}",
@@ -608,11 +608,11 @@ func TestExpandTemplate(t *testing.T) {
 	}, {
 		name:     "tableLink",
 		text:     `{{ tableLink "{\"expr\": \"up\", \"datasource\": \"gdev-prometheus\"}" }}`,
-		expected: `/explore?left={"datasource":"gdev-prometheus","queries":[{"datasource":"gdev-prometheus","expr":"up","instant":true,"range":false,"refId":"A"}],"range":{"from":"now-1h","to":"now"}}`,
+		expected: `/explore?left=%7B%22datasource%22%3A%22gdev-prometheus%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%22gdev-prometheus%22%2C%22expr%22%3A%22up%22%2C%22instant%22%3Atrue%2C%22range%22%3Afalse%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D`,
 	}, {
 		name:     "tableLink should escape both the expression and the datasource",
 		text:     `{{ tableLink "{\"expr\": \"process_open_fds > 0\", \"datasource\": \"gdev prometheus\"}" }}`,
-		expected: `/explore?left={"datasource":"gdev+prometheus","queries":[{"datasource":"gdev+prometheus","expr":"process_open_fds+%3E+0","instant":true,"range":false,"refId":"A"}],"range":{"from":"now-1h","to":"now"}}`,
+		expected: `/explore?left=%7B%22datasource%22%3A%22gdev+prometheus%22%2C%22queries%22%3A%5B%7B%22datasource%22%3A%22gdev+prometheus%22%2C%22expr%22%3A%22process_open_fds+%3E+0%22%2C%22instant%22%3Atrue%2C%22range%22%3Afalse%2C%22refId%22%3A%22A%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D`,
 	}, {
 		name:     "check that tableLink returns an empty string  when the query is not formatted correctly",
 		text:     "{{ tableLink \"up\" }}",
