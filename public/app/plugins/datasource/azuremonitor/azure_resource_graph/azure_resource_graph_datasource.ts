@@ -18,7 +18,8 @@ import {
   type RawAzureSubscriptionItem,
   type ResourceGraphFilters,
 } from '../types/types';
-import { interpolateVariable, replaceTemplateVariables, routeNames } from '../utils/common';
+import { replaceTemplateVariables, routeNames } from '../utils/common';
+import { interpolateKustoQuery } from '../utils/kusto';
 
 export default class AzureResourceGraphDatasource extends DataSourceWithBackend<
   AzureMonitorQuery,
@@ -57,7 +58,7 @@ export default class AzureResourceGraphDatasource extends DataSourceWithBackend<
       ...interpolatedSubscriptions,
       ...filter(target.subscriptions, (sub) => !includes(variableNames, sub)),
     ];
-    const query = ts.replace(item.query, scopedVars, interpolateVariable);
+    const query = interpolateKustoQuery(ts, item.query, scopedVars);
 
     return {
       ...target,
