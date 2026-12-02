@@ -18,6 +18,7 @@ import (
 
 	"github.com/grafana/grafana/apps/provisioning/pkg/apis/auth"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
+	appjobs "github.com/grafana/grafana/apps/provisioning/pkg/jobs"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
@@ -112,6 +113,11 @@ func (c *jobsConnector) Connect(
 		}
 		spec.Repository = name
 
+		if errs := appjobs.ValidateJobActionOptions(&spec); len(errs) > 0 {
+			responder.Error(apierrors.NewInvalid(provisioning.JobResourceInfo.GroupVersionKind().GroupKind(), name, errs))
+			return
+		}
+
 		if jobs.IsOrphanCleanupAction(spec.Action) {
 			c.handleOrphanCleanupJob(ctx, r, name, spec, responder)
 			return
@@ -175,19 +181,7 @@ func (c *jobsConnector) handleCreateJob(ctx context.Context, r *http.Request, na
 		return
 	}
 
-	if spec.Action == provisioning.JobActionPull || spec.Action == provisioning.JobActionTest {
-		if err := c.authorizeAdminJob(ctx, cfg); err != nil {
-			responder.Error(err)
-			return
-		}
-	}
-
-	if err := c.validateWriteAccess(cfg, spec); err != nil {
-		responder.Error(err)
-		return
-	}
-
-	if err := c.authorizeJob(ctx, repo, cfg, spec); err != nil {
+	if err := c.authorizeSpec(ctx, repo, cfg, spec); err != nil {
 		responder.Error(err)
 		return
 	}
@@ -300,6 +294,20 @@ func (c *jobsConnector) handleOrphanCleanupJob(ctx context.Context, r *http.Requ
 		return
 	}
 	responder.Object(http.StatusAccepted, job)
+}
+
+// authorizeSpec runs every check the requester must pass before a job with
+// this spec may be stored for the repository.
+func (c *jobsConnector) authorizeSpec(ctx context.Context, repo repository.Repository, cfg *provisioning.Repository, spec provisioning.JobSpec) error {
+	if spec.Action == provisioning.JobActionPull || spec.Action == provisioning.JobActionTest {
+		if err := c.authorizeAdminJob(ctx, cfg); err != nil {
+			return err
+		}
+	}
+	if err := c.validateWriteAccess(cfg, spec); err != nil {
+		return err
+	}
+	return c.authorizeJob(ctx, repo, cfg, spec)
 }
 
 // authorizeJob dispatches pre-flight validation and authorization checks based on the job action.

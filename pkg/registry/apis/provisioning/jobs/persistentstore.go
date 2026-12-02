@@ -558,7 +558,10 @@ func (s *persistentStore) Insert(ctx context.Context, namespace string, spec pro
 		},
 		Spec: spec,
 	}
-	if err := mutateJobAction(job); err != nil {
+	// Callers authorize spec.Action before inserting, so the action must be
+	// stored exactly as given and never derived from the options.
+	if errs := appjobs.ValidateJobActionOptions(&job.Spec); len(errs) > 0 {
+		err := apierrors.NewInvalid(provisioning.JobResourceInfo.GroupVersionKind().GroupKind(), spec.Repository, errs)
 		span.RecordError(err)
 		return nil, err
 	}
@@ -691,31 +694,6 @@ func generateJobName(job *provisioning.Job) {
 	default:
 		job.Name = fmt.Sprintf("%s-%s", job.Spec.Repository, job.Spec.Action)
 	}
-}
-
-func mutateJobAction(job *provisioning.Job) error {
-	kinds := map[provisioning.JobAction]any{}
-	spec := job.Spec
-	if spec.Migrate != nil {
-		job.Spec.Action = provisioning.JobActionMigrate
-		kinds[provisioning.JobActionMigrate] = spec.Migrate
-	}
-	if spec.Pull != nil {
-		job.Spec.Action = provisioning.JobActionPull
-		kinds[provisioning.JobActionPull] = spec.Pull
-	}
-	if spec.Push != nil {
-		job.Spec.Action = provisioning.JobActionPush
-		kinds[provisioning.JobActionPush] = spec.Push
-	}
-	if spec.PullRequest != nil {
-		job.Spec.Action = provisioning.JobActionPullRequest
-		kinds[provisioning.JobActionPullRequest] = spec.PullRequest
-	}
-	if len(kinds) > 1 {
-		return apierrors.NewBadRequest("multiple job types found")
-	}
-	return nil
 }
 
 type webhookAttributionCtxKey struct{}
