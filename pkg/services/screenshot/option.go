@@ -1,7 +1,8 @@
 package screenshot
 
 import (
-	"hash/fnv"
+	"crypto/sha256"
+	"encoding/binary"
 	"strconv"
 	"time"
 
@@ -52,15 +53,23 @@ func (s ScreenshotOptions) SetDefaults() ScreenshotOptions {
 	return s
 }
 
+// Hash is used as a screenshot cache key shared across organizations, so distinct
+// options must not collide. Fields are length-prefixed so values cannot shift across
+// field boundaries, and the digest must be collision-resistant because DashboardUID
+// is user-controlled.
 func (s ScreenshotOptions) Hash() []byte {
-	h := fnv.New64()
-	_, _ = h.Write([]byte(strconv.FormatInt(s.OrgID, 10)))
-	_, _ = h.Write([]byte(s.DashboardUID))
-	_, _ = h.Write([]byte(strconv.FormatInt(s.PanelID, 10)))
-	_, _ = h.Write([]byte(s.From))
-	_, _ = h.Write([]byte(s.To))
-	_, _ = h.Write([]byte(strconv.FormatInt(int64(s.Width), 10)))
-	_, _ = h.Write([]byte(strconv.FormatInt(int64(s.Height), 10)))
-	_, _ = h.Write([]byte(s.Theme))
+	h := sha256.New()
+	writeField := func(v string) {
+		_ = binary.Write(h, binary.BigEndian, uint64(len(v)))
+		_, _ = h.Write([]byte(v))
+	}
+	writeField(strconv.FormatInt(s.OrgID, 10))
+	writeField(s.DashboardUID)
+	writeField(strconv.FormatInt(s.PanelID, 10))
+	writeField(s.From)
+	writeField(s.To)
+	writeField(strconv.FormatInt(int64(s.Width), 10))
+	writeField(strconv.FormatInt(int64(s.Height), 10))
+	writeField(string(s.Theme))
 	return h.Sum(nil)
 }

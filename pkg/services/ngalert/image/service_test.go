@@ -37,7 +37,7 @@ func TestScreenshotImageService(t *testing.T) {
 
 	t.Run("image is taken, uploaded, saved to database and cached", func(t *testing.T) {
 		// assert that the cache is checked for an existing image
-		cache.EXPECT().Get(gomock.Any(), "oyh1kYgaJwM=").Return(models.Image{}, false)
+		cache.EXPECT().Get(gomock.Any(), "CKp+82SvFnBncRt06v7mrKvMObEGT3/4vQhxo6unENQ=").Return(models.Image{}, false)
 
 		// assert that a screenshot is taken
 		screenshots.EXPECT().Take(gomock.Any(), screenshot.ScreenshotOptions{
@@ -62,7 +62,7 @@ func TestScreenshotImageService(t *testing.T) {
 		}
 
 		// assert that the image is saved into the cache
-		cache.EXPECT().Set(gomock.Any(), "oyh1kYgaJwM=", expected).Return(nil)
+		cache.EXPECT().Set(gomock.Any(), "CKp+82SvFnBncRt06v7mrKvMObEGT3/4vQhxo6unENQ=", expected).Return(nil)
 
 		image, err := s.NewImage(ctx, &models.AlertRule{
 			OrgID:        1,
@@ -75,7 +75,7 @@ func TestScreenshotImageService(t *testing.T) {
 
 	t.Run("image is taken, upload return error, saved to database without URL and cached", func(t *testing.T) {
 		// assert that the cache is checked for an existing image
-		cache.EXPECT().Get(gomock.Any(), "yszV9tgmKAo=").Return(models.Image{}, false)
+		cache.EXPECT().Get(gomock.Any(), "ofc8Jgx3bSIG8E32w1HrLYtuOzY20ViLUXJWw5bZm54=").Return(models.Image{}, false)
 
 		// assert that a screenshot is taken
 		screenshots.EXPECT().Take(gomock.Any(), screenshot.ScreenshotOptions{
@@ -99,7 +99,7 @@ func TestScreenshotImageService(t *testing.T) {
 		}
 
 		// assert that the image is saved into the cache, but without a URL
-		cache.EXPECT().Set(gomock.Any(), "yszV9tgmKAo=", expected).Return(nil)
+		cache.EXPECT().Set(gomock.Any(), "ofc8Jgx3bSIG8E32w1HrLYtuOzY20ViLUXJWw5bZm54=", expected).Return(nil)
 
 		image, err := s.NewImage(ctx, &models.AlertRule{
 			OrgID:        1,
@@ -114,7 +114,7 @@ func TestScreenshotImageService(t *testing.T) {
 		expected := models.Image{Path: "baz.png", URL: "https://example.com/baz.png"}
 
 		// assert that the cache is checked for an existing image and it is returned
-		cache.EXPECT().Get(gomock.Any(), "he399rFDBPI=").Return(expected, true)
+		cache.EXPECT().Get(gomock.Any(), "14bPyzZmtmI/ORFvqgj3bSRAV6I9tJkOI09ksWPVQlU=").Return(expected, true)
 
 		image, err := s.NewImage(ctx, &models.AlertRule{
 			OrgID:        1,
@@ -127,7 +127,7 @@ func TestScreenshotImageService(t *testing.T) {
 
 	t.Run("error is returned when timeout is exceeded", func(t *testing.T) {
 		// assert that the cache is checked for an existing image
-		cache.EXPECT().Get(gomock.Any(), "TTHub8HUe2U=").Return(models.Image{}, false)
+		cache.EXPECT().Get(gomock.Any(), "XIyYwKzN323byL6jf1weJnUQeUvj+qdxGFGLlDe15P8=").Return(models.Image{}, false)
 
 		// assert that when the timeout is exceeded an error is returned
 		screenshots.EXPECT().Take(gomock.Any(), screenshot.ScreenshotOptions{
