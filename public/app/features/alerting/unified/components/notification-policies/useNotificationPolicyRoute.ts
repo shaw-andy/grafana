@@ -40,6 +40,7 @@ import {
   type InsertPosition,
   addRouteToReferenceRoute,
   cleanKubernetesRouteIDs,
+  foldRouteTree,
   mergePartialAmRouteWithRouteTree,
   omitRouteFromRouteTree,
 } from '../../utils/routeTree';
@@ -487,31 +488,33 @@ function isValidMatcherOperator(type: string): type is MatcherOperator {
 }
 
 export function k8sSubRouteToRoute(route: RoutingTreeRoute, rootName?: string): Route {
-  return {
-    ...route,
+  return foldRouteTree<RoutingTreeRoute, Route>(route, (current, routes) => ({
+    ...current,
     name: rootName,
-    routes: route.routes?.map((subroute) => k8sSubRouteToRoute(subroute, rootName)),
+    routes,
     matchers: undefined,
-    object_matchers: route.matchers?.map(({ label, type, value }) => {
+    object_matchers: current.matchers?.map(({ label, type, value }) => {
       if (!isValidMatcherOperator(type)) {
         throw new Error(`Invalid matcher operator from API: ${type}`);
       }
       return [label, type, value];
     }),
-  };
+  }));
 }
 
 export function routeToK8sSubRoute(route: Route): RoutingTreeRoute {
-  const { object_matchers, ...rest } = route;
-  return {
-    ...rest,
-    continue: route.continue ?? false,
-    receiver: route.receiver ?? undefined,
-    matchers: object_matchers?.map(([label, type, value]) => ({
-      label,
-      type,
-      value,
-    })),
-    routes: route.routes?.map(routeToK8sSubRoute),
-  };
+  return foldRouteTree<Route, RoutingTreeRoute>(route, (current, routes) => {
+    const { object_matchers, ...rest } = current;
+    return {
+      ...rest,
+      continue: current.continue ?? false,
+      receiver: current.receiver ?? undefined,
+      matchers: object_matchers?.map(([label, type, value]) => ({
+        label,
+        type,
+        value,
+      })),
+      routes,
+    };
+  });
 }

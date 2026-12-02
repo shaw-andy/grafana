@@ -198,6 +198,14 @@ const getRootRoute = async () => {
   return ui.rootRouteContainer.find();
 };
 
+const expandAllNestedPolicies = async (user: ReturnType<typeof userEvent.setup>) => {
+  let expandButtons = screen.queryAllByRole('button', { name: 'Expand' });
+  while (expandButtons.length > 0) {
+    await user.click(expandButtons[0]);
+    expandButtons = screen.queryAllByRole('button', { name: 'Expand' });
+  }
+};
+
 const OtherPolicyName = 'Some Other Policy Name';
 
 describe.each([
@@ -246,7 +254,7 @@ describe.each([
   it('loads and shows routes', async () => {
     const defaultRoute = k8sRouteToRoute(getRoutingTree(routeName)!);
 
-    renderPage();
+    const { user } = renderPage();
     const rootRouteEl = await getRootRoute();
 
     expect(rootRouteEl).toHaveTextContent(new RegExp(`delivered to ${defaultRoute?.receiver}`, 'i'));
@@ -255,6 +263,8 @@ describe.each([
     expect(rootRouteEl).toHaveTextContent(/wait 5m before sending/i);
     expect(rootRouteEl).toHaveTextContent(/repeated every 4h/i);
 
+    await ui.row.findAll();
+    await expandAllNestedPolicies(user);
     const rows = await ui.row.findAll();
     expect(rows).toHaveLength(5);
 

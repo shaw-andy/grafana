@@ -117,7 +117,9 @@ describe('Policy', () => {
       'Wait 30s to group instances · Wait 5m before sending updates · Repeated every 4h'
     );
 
-    // should have custom policies (1 direct child + 2 grandchildren, all expanded by default)
+    // should have custom policies (1 direct child + 2 grandchildren), each level collapsed until expanded
+    await user.click(within(defaultPolicy).getByRole('button', { name: 'Expand' }));
+    await user.click(screen.getByRole('button', { name: 'Expand' }));
     const customPolicies = screen.getAllByTestId('am-route-container');
     expect(customPolicies).toHaveLength(3);
 
@@ -303,7 +305,8 @@ describe('Policy', () => {
     expect(within(customPolicy).getByTestId('matching-instances')).toHaveTextContent('2instances');
   });
 
-  it('should show warnings and errors', () => {
+  it('should show warnings and errors', async () => {
+    const user = userEvent.setup();
     const routeTree: RouteWithID = {
       id: '0', // this one should show an error
       receiver: 'broken-receiver',
@@ -331,6 +334,7 @@ describe('Policy', () => {
     // Errors are now shown as an icon in the gutter
     expect(within(defaultPolicy).getByTestId('policy-errors')).toBeInTheDocument();
 
+    await user.click(within(defaultPolicy).getByRole('button', { name: 'Expand' }));
     const customPolicy = screen.getByTestId('am-route-container');
     expect(within(customPolicy).getByTestId('matches-all')).toBeInTheDocument();
   });

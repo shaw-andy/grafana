@@ -13,7 +13,7 @@ import { type MatcherFieldValue } from '../types/silence-form';
 import { matcherToMatcherField } from './alertmanager';
 import { GRAFANA_RULES_SOURCE_NAME } from './datasource';
 import { encodeMatcher, normalizeMatchers, parseMatcherToArray, unquoteWithUnescape } from './matchers';
-import { findExistingRoute, hashRoute } from './routeTree';
+import { findExistingRoute, foldRouteTree, hashRouteNode } from './routeTree';
 import { isValidPrometheusDuration, safeParsePrometheusDuration } from './time';
 
 /** Returns the provenance string for a route, preferring the symbol-keyed k8s metadata
@@ -79,14 +79,26 @@ export const emptyRoute: FormAmRoute = {
 // add unique identifiers to each route in the route tree, that way we can figure out what route we've edited / deleted
 // ⚠️ make sure this function uses _stable_ identifiers!
 export function addUniqueIdentifierToRoute(route: Route, position = route.name ?? '0'): RouteWithID {
-  const routeHash = hashRoute(route);
-  const routes = route.routes ?? [];
+  const withIds = foldRouteTree<Route, { route: RouteWithID; hash: string }, string>(
+    route,
+    (current, children = [], currentPosition) => {
+      const routeHash = hashRouteNode(
+        current,
+        children.map((child) => child.hash)
+      );
+      return {
+        hash: routeHash,
+        route: {
+          id: `${currentPosition}-${routeHash}`,
+          ...current,
+          routes: children.map((child) => child.route),
+        },
+      };
+    },
+    { root: position, child: (parentPosition, index) => `${parentPosition}-${index}` }
+  );
 
-  return {
-    id: `${position}-${routeHash}`,
-    ...route,
-    routes: routes.map((route, index) => addUniqueIdentifierToRoute(route, `${position}-${index}`)),
-  };
+  return withIds.route;
 }
 
 // returns route, and a record mapping id to existing route
@@ -95,18 +107,18 @@ export const amRouteToFormAmRoute = (route: RouteWithID | undefined): FormAmRout
     return emptyRoute;
   }
 
+  return foldRouteTree<RouteWithID, FormAmRoute>(route, (current, formRoutes = []) =>
+    routeToFormAmRoute(current, formRoutes)
+  );
+};
+
+function routeToFormAmRoute(route: RouteWithID, formRoutes: FormAmRoute[]): FormAmRoute {
   const id = route.id;
 
   if (Object.keys(route).length === 0) {
     const formAmRoute = { ...emptyRoute, id };
     return formAmRoute;
   }
-
-  const formRoutes: FormAmRoute[] = [];
-  route.routes?.forEach((subRoute) => {
-    const subFormRoute = amRouteToFormAmRoute(subRoute);
-    formRoutes.push(subFormRoute);
-  });
 
   const objectMatchers =
     route.object_matchers?.map((matcher) => ({ name: matcher[0], operator: matcher[1], value: matcher[2] })) ?? [];
@@ -145,7 +157,7 @@ export const amRouteToFormAmRoute = (route: RouteWithID | undefined): FormAmRout
     muteTimeIntervals: route.mute_time_intervals ?? [],
     activeTimeIntervals: route.active_time_intervals ?? [],
   };
-};
+}
 
 // convert a FormAmRoute to a Route
 export const formAmRouteToAmRoute = (
