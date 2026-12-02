@@ -2941,6 +2941,8 @@ type hookRepoStub struct {
 	hookErr       error
 	hookErrSet    bool
 	testResults   *provisioning.TestResults
+	// createWebhook, when set, replaces the default CreateWebhook result.
+	createWebhook func(ctx context.Context, url string, events []string, secret string) (repository.WebhookConfig, error)
 }
 
 var _ repository.WebhookRepository = (*hookRepoStub)(nil)
@@ -2976,8 +2978,11 @@ func (s *hookRepoStub) hookResult() error {
 	return assert.AnError
 }
 
-func (s *hookRepoStub) CreateWebhook(_ context.Context, url string, events []string, secret string) (repository.WebhookConfig, error) {
+func (s *hookRepoStub) CreateWebhook(ctx context.Context, url string, events []string, secret string) (repository.WebhookConfig, error) {
 	s.onCreateCalls.Add(1)
+	if s.createWebhook != nil {
+		return s.createWebhook(ctx, url, events, secret)
+	}
 	if err := s.hookResult(); err != nil {
 		return nil, err
 	}
