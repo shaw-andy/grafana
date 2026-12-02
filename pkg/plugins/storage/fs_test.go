@@ -27,9 +27,11 @@ func TestAdd(t *testing.T) {
 	pluginID := "test-app"
 
 	fs := FileSystem(log.NewTestPrettyLogger(), testDir)
-	archive, err := fs.Extract(context.Background(), pluginID, SimpleDirNameGeneratorFunc, zipFile(t, filepath.Join("testdata", "plugin-with-symlinks.zip")))
-	require.NotNil(t, archive)
+	archive, err := fs.Extract(context.Background(), pluginID, "", SimpleDirNameGeneratorFunc, zipFile(t, filepath.Join("testdata", "plugin-with-symlinks.zip")))
 	require.NoError(t, err)
+	require.NotNil(t, archive)
+	require.NoError(t, fs.Install(context.Background(), archive))
+	require.Equal(t, filepath.Join(testDir, pluginID), archive.Path)
 
 	// verify extracted contents
 	files, err := os.ReadDir(archive.Path)

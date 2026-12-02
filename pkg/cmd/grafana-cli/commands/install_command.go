@@ -172,8 +172,14 @@ func doInstallPlugin(ctx context.Context, pluginID, version string, o pluginInst
 	}
 
 	pluginFs := storage.FileSystem(services.Logger, o.pluginDir)
-	extractedArchive, err := pluginFs.Extract(ctx, pluginID, storage.SimpleDirNameGeneratorFunc, archive.File)
+	extractedArchive, err := pluginFs.Extract(ctx, pluginID, version, storage.SimpleDirNameGeneratorFunc, archive.File)
 	if err != nil {
+		return err
+	}
+	if err = pluginFs.Install(ctx, extractedArchive); err != nil {
+		if discardErr := pluginFs.Discard(ctx, extractedArchive); discardErr != nil {
+			services.Logger.Warnf("Failed to remove extracted plugin archive %s: %v", extractedArchive.Path, discardErr)
+		}
 		return err
 	}
 
