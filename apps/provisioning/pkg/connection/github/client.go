@@ -184,7 +184,7 @@ func (r *githubClient) ListInstallationRepositories(ctx context.Context) ([]Repo
 		PerPage: 100,
 	}
 
-	for {
+	for pages := 1; ; pages++ {
 		result, resp, err := r.gh.Apps.ListRepos(ctx, opts)
 		if err != nil {
 			var ghErr *github.ErrorResponse
@@ -210,6 +210,11 @@ func (r *githubClient) ListInstallationRepositories(ctx context.Context) ([]Repo
 		// If there are no more pages, break
 		if resp.NextPage == 0 {
 			break
+		}
+
+		// Pages with no repositories never reach maxRepositories, so bound pages too.
+		if pages >= maxRepositories {
+			return nil, fmt.Errorf("too many pages of repositories to fetch (more than %d)", maxRepositories)
 		}
 
 		opts.Page = resp.NextPage
