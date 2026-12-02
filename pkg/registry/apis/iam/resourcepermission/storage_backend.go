@@ -71,6 +71,9 @@ func (s *ResourcePermSqlBackend) ListIterator(ctx context.Context, req *resource
 	if limit <= 0 {
 		limit = 50
 	}
+	if limit > common.MaxListLimit {
+		limit = common.MaxListLimit
+	}
 
 	token, err := readContinueToken(req.NextPageToken)
 	if err != nil {

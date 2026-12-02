@@ -9,27 +9,35 @@ import (
 	"github.com/grafana/grafana/apps/iam/pkg/apis/iam/v0alpha1"
 )
 
+// maxContinueOffset bounds the row offset a continue token may carry. The page
+// query sorts and skips that many scopes before any per-item authorization, and
+// callers can write their own continue tokens.
+const maxContinueOffset int64 = 1_000_000
+
 type continueToken struct {
 	offset int64
 }
 
 func readContinueToken(next string) (continueToken, error) {
-	var err error
 	token := continueToken{}
 	if next == "" {
 		return token, nil
 	}
 	parts := strings.Split(next, "/")
-	sub := strings.Split(parts[0], ":")
-	if sub[0] != "start" {
-		return token, fmt.Errorf("expected internal ID in second slug")
+	raw, ok := strings.CutPrefix(parts[0], "start:")
+	if !ok {
+		return token, fmt.Errorf("expected start offset in first slug")
 	}
-	token.offset, err = strconv.ParseInt(sub[1], 10, 64)
+	offset, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		return token, fmt.Errorf("error parsing updated")
+		return token, fmt.Errorf("error parsing start offset")
 	}
+	if offset < 0 || offset > maxContinueOffset {
+		return token, fmt.Errorf("start offset must be between 0 and %d", maxContinueOffset)
+	}
+	token.offset = offset
 
-	return token, err
+	return token, nil
 }
 
 func (r *continueToken) String() string {
