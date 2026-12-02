@@ -8,6 +8,7 @@ import { TextLink, useStyles2 } from '@grafana/ui';
 import { attachSkeleton, type SkeletonComponent } from '@grafana/ui/unstable';
 
 import { type NewsItem } from '../types';
+import { getExternalFeedUrl } from '../utils';
 
 interface NewsItemProps {
   showImage?: boolean;
@@ -23,11 +24,16 @@ function NewsComponent({ showImage, onClick, data, index, className, headingLeve
   const visualRefreshEnabled = useFlagGrafanaVisualDesignRefresh();
   const styles = useStyles2(getStyles, visualRefreshEnabled);
   const newsItem = data.get(index);
-  const title = (
-    <TextLink href={textUtil.sanitizeUrl(newsItem.link)} external inline={false} onClick={onClick}>
+  const link = getExternalFeedUrl(newsItem.link);
+  const ogImage = getExternalFeedUrl(newsItem.ogImage);
+  const title = link ? (
+    <TextLink href={link} external inline={false} onClick={onClick}>
       {newsItem.title}
     </TextLink>
+  ) : (
+    newsItem.title
   );
+  const image = ogImage && <img src={ogImage} alt={newsItem.title} />;
   const titleElement = headingLevel ? (
     createElement(`h${headingLevel}`, { className: styles.title, id: titleId }, title)
   ) : (
@@ -38,19 +44,25 @@ function NewsComponent({ showImage, onClick, data, index, className, headingLeve
 
   return (
     <article aria-labelledby={titleId} className={cx(styles.item, className)}>
-      {showImage && newsItem.ogImage && (
-        <a
-          tabIndex={-1}
-          href={textUtil.sanitizeUrl(newsItem.link)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={styles.socialImage}
-          aria-hidden
-          onClick={onClick}
-        >
-          <img src={newsItem.ogImage} alt={newsItem.title} />
-        </a>
-      )}
+      {showImage &&
+        image &&
+        (link ? (
+          <a
+            tabIndex={-1}
+            href={link}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.socialImage}
+            aria-hidden
+            onClick={onClick}
+          >
+            {image}
+          </a>
+        ) : (
+          <div className={styles.socialImage} aria-hidden>
+            {image}
+          </div>
+        ))}
       <div className={styles.body}>
         <time className={styles.date} dateTime={dateTimeFormat(newsItem.date, { format: 'MMM DD' })}>
           {dateTimeFormat(newsItem.date, { format: 'MMM DD' })}{' '}
