@@ -19,6 +19,10 @@ import (
 	"github.com/grafana/grafana/pkg/util/errhttp"
 )
 
+// maxDisplayKeys bounds the identity lookups a single display request can
+// trigger. The frontend batches display requests at this size.
+const maxDisplayKeys = 200
+
 type Resolver interface {
 	GetDisplayList(ctx context.Context, ns authlib.NamespaceInfo, keys []string) (*iam.DisplayList, error)
 }
@@ -122,6 +126,11 @@ func (r *DisplayHandler) handleDisplay(w http.ResponseWriter, req *http.Request)
 		errhttp.Write(ctx, apierrors.NewBadRequest("missing key"), w)
 		return
 	}
+	if len(keys) > maxDisplayKeys {
+		errhttp.Write(ctx, apierrors.NewBadRequest(fmt.Sprintf("too many keys: %d (max %d)", len(keys), maxDisplayKeys)), w)
+		return
+	}
+	keys = uniqueKeys(keys)
 
 	rsp := &iam.DisplayList{Keys: keys}
 	seen := make(map[string]struct{}, len(keys))
@@ -161,6 +170,19 @@ func (r *DisplayHandler) handleDisplay(w http.ResponseWriter, req *http.Request)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(rsp)
+}
+
+func uniqueKeys(keys []string) []string {
+	seen := make(map[string]struct{}, len(keys))
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	return out
 }
 
 // identitySignature returns a stable key for deduping Display entries across

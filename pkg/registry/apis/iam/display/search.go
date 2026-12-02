@@ -95,7 +95,8 @@ type searchJob struct {
 // buildSearchJobs returns the set of search requests needed to resolve display
 // info for the given keys. Users and service accounts are separate resources
 // in the search index, and each is queried by UID and by deprecated internal
-// ID, yielding up to four independent requests.
+// ID. All UIDs and all IDs are batched into a single request each, so the
+// number of requests stays at four or fewer no matter how many keys are asked for.
 func (r *SearchDisplayProvider) buildSearchJobs(ns authlib.NamespaceInfo, keys dispKeys) []searchJob {
 	if len(keys.uids) == 0 && len(keys.ids) == 0 {
 		return nil
@@ -112,9 +113,10 @@ func (r *SearchDisplayProvider) buildSearchJobs(ns authlib.NamespaceInfo, keys d
 
 	jobs := make([]searchJob, 0, 2*len(targets))
 	for _, target := range targets {
-		newReq := func() *resourcepb.ResourceSearchRequest {
+		// Each UID or internal ID matches at most one identity of this type.
+		newReq := func(limit int) *resourcepb.ResourceSearchRequest {
 			return &resourcepb.ResourceSearchRequest{
-				Limit:        100, // although the query should only return one item
+				Limit:        int64(limit),
 				Fields:       target.fields,
 				ResultFormat: resourcepb.ResourceSearchRequest_FIELD_VALUES,
 				Options: &resourcepb.ListOptions{
@@ -127,12 +129,12 @@ func (r *SearchDisplayProvider) buildSearchJobs(ns authlib.NamespaceInfo, keys d
 			}
 		}
 
-		for _, uid := range keys.uids {
-			req := newReq()
+		if len(keys.uids) > 0 {
+			req := newReq(len(keys.uids))
 			req.Options.Fields = []*resourcepb.Requirement{{
 				Key:      resource.SEARCH_FIELD_NAME,
 				Operator: string(selection.In),
-				Values:   []string{uid},
+				Values:   keys.uids,
 			}}
 			jobs = append(jobs, searchJob{req: req, identityType: target.identityType})
 		}
@@ -143,7 +145,7 @@ func (r *SearchDisplayProvider) buildSearchJobs(ns authlib.NamespaceInfo, keys d
 			for _, id := range keys.ids {
 				idStrs = append(idStrs, strconv.FormatInt(id, 10))
 			}
-			req := newReq()
+			req := newReq(len(idStrs))
 			req.Options.Labels = []*resourcepb.Requirement{{
 				Key:      utils.LabelKeyDeprecatedInternalID, // nolint:staticcheck
 				Operator: string(selection.In),
