@@ -22,7 +22,7 @@ import {
 } from '@grafana/schema';
 import { getGraphFieldOptions, commonOptionsBuilder } from '@grafana/ui';
 
-import { InsertNullsEditor } from './InsertNullsEditor';
+import { InsertNullsEditor, insertNullsOverrideProcessor } from './InsertNullsEditor';
 import { LineStyleEditor } from './LineStyleEditor';
 import { SpanNullsEditor } from './SpanNullsEditor';
 import { ThresholdsStyleEditor } from './ThresholdsStyleEditor';
@@ -199,7 +199,7 @@ export function getGraphFieldConfig(cfg: GraphFieldConfig, isTime = true): SetFi
           override: InsertNullsEditor,
           showIf: (config) => config.drawStyle === GraphDrawStyle.Line,
           shouldApply: (field) => field.type !== FieldType.time,
-          process: identityOverrideProcessor,
+          process: insertNullsOverrideProcessor,
           settings: { isTime },
         })
         .addRadio({

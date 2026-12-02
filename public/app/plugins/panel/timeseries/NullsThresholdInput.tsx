@@ -16,12 +16,18 @@ type Props = {
   isTime: boolean;
 };
 
+// Time values are millisecond timestamps, so a threshold below 1ms cannot step between them.
+export function isValidNullsThreshold(value: number, isTime: boolean): boolean {
+  return Number.isFinite(value) && value > 0 && (!isTime || value >= 1);
+}
+
 export const NullsThresholdInput = ({ value, onChange, inputPrefix, isTime }: Props) => {
   let defaultValue = rangeUtil.secondsToHms(value / 1000);
   if (!isTime) {
     defaultValue = '10';
   }
-  const checkAndUpdate = (txt: string) => {
+  const checkAndUpdate = (input: HTMLInputElement) => {
+    const txt = input.value;
     let val: boolean | number = false;
     if (txt) {
       try {
@@ -33,6 +39,11 @@ export const NullsThresholdInput = ({ value, onChange, inputPrefix, isTime }: Pr
       } catch (err) {
         console.warn('ERROR', err);
       }
+
+      if (typeof val !== 'number' || !isValidNullsThreshold(val, isTime)) {
+        input.value = defaultValue;
+        return;
+      }
     }
     onChange(val);
   };
@@ -41,11 +52,11 @@ export const NullsThresholdInput = ({ value, onChange, inputPrefix, isTime }: Pr
     if (e.key !== 'Enter') {
       return;
     }
-    checkAndUpdate(e.currentTarget.value);
+    checkAndUpdate(e.currentTarget);
   };
 
   const handleBlur = (e: React.FocusEvent<HTMLInputElement>) => {
-    checkAndUpdate(e.currentTarget.value);
+    checkAndUpdate(e.currentTarget);
   };
 
   const prefix =

@@ -11,7 +11,7 @@ import { commonOptionsBuilder } from '@grafana/ui';
 import { addAnnotationOptions } from 'app/features/panel/options/builder/annotations';
 import { showDefaultSuggestion } from 'app/features/panel/suggestions/utils';
 
-import { InsertNullsEditor } from '../timeseries/InsertNullsEditor';
+import { InsertNullsEditor, insertNullsOverrideProcessor } from '../timeseries/InsertNullsEditor';
 import { SpanNullsEditor } from '../timeseries/SpanNullsEditor';
 import { type NullEditorSettings } from '../timeseries/config';
 
@@ -86,7 +86,7 @@ export const plugin = new PanelPlugin<Options, FieldConfig>(StateTimelinePanel)
           editor: InsertNullsEditor,
           override: InsertNullsEditor,
           shouldApply: (field) => field.type !== FieldType.time,
-          process: identityOverrideProcessor,
+          process: insertNullsOverrideProcessor,
           settings: { isTime: true },
         });
 

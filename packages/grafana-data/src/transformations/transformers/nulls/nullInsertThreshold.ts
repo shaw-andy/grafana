@@ -9,6 +9,11 @@ const INSERT_MODES = {
   plusone: (prev: number, next: number, threshold: number) => prev + 1,
 };
 
+// The threshold and visible range come from saved panel config, so the number of slots between them is
+// unbounded. Once this many have been filled, each remaining gap gets a single insert, which still
+// disconnects it.
+const MAX_INSERTED_VALUES = 10_000;
+
 interface NullInsertOptions {
   frame: DataFrame;
   refFieldName?: string | null;
@@ -59,13 +64,25 @@ export function applyNullInsertThreshold(opts: NullInsertOptions): DataFrame {
   }
 
   if (uniqueThresholds.size === 1) {
-    const threshold = uniqueThresholds.values().next().value;
+    const threshold = Number(uniqueThresholds.values().next().value);
 
-    if (!threshold || threshold <= 0) {
+    if (!Number.isFinite(threshold) || threshold <= 0) {
       return frame;
     }
 
     const refValues = refField.values;
+
+    if (!Number.isFinite(refFieldPseudoMin)) {
+      refFieldPseudoMin = undefined;
+    }
+
+    if (!Number.isFinite(refFieldPseudoMax)) {
+      refFieldPseudoMax = undefined;
+    }
+
+    if (!thresholdAdvances(threshold, refValues, refFieldPseudoMin, refFieldPseudoMax)) {
+      return frame;
+    }
 
     const frameValues = frame.fields.map((field) => field.values);
 
@@ -119,6 +136,24 @@ export function applyNullInsertThreshold(opts: NullInsertOptions): DataFrame {
   return frame;
 }
 
+// A step below the floating point spacing of the largest reference value never moves the fill cursor.
+// Spacing grows with magnitude, so a step that advances the largest value advances every smaller one.
+function thresholdAdvances(
+  threshold: number,
+  refValues: number[],
+  refFieldPseudoMin?: number | null,
+  refFieldPseudoMax?: number | null
+) {
+  const magnitude = Math.max(
+    Math.abs(refValues[0]),
+    Math.abs(refValues[refValues.length - 1]),
+    Math.abs(refFieldPseudoMin ?? 0),
+    Math.abs(refFieldPseudoMax ?? 0)
+  );
+
+  return magnitude + threshold > magnitude;
+}
+
 function nullInsertThreshold(
   refValues: number[],
   frameValues: any[][],
@@ -132,6 +167,7 @@ function nullInsertThreshold(
 ) {
   const len = refValues.length;
   const refValuesNew: number[] = [];
+  let remaining = MAX_INSERTED_VALUES;
 
   // Continuously subtract the threshold from the first data point, filling in insert values accordingly
   if (refFieldPseudoMin != null && refFieldPseudoMin < refValues[0]) {
@@ -143,6 +179,10 @@ function nullInsertThreshold(
       // (prevSlot - threshold) is used to simulate the previous 'real' data point, as getInsertValue expects
       refValuesNew.push(getInsertValue(prevSlot - threshold, prevSlot, threshold));
       prevSlot += threshold;
+
+      if (--remaining <= 0) {
+        break;
+      }
     }
   }
 
@@ -160,7 +200,7 @@ function nullInsertThreshold(
 
       prevValue += threshold;
 
-      if (!thorough) {
+      if (--remaining <= 0 || !thorough) {
         break;
       }
     }
@@ -175,6 +215,10 @@ function nullInsertThreshold(
     while (prevValue + threshold < refFieldPseudoMax) {
       refValuesNew.push(getInsertValue(prevValue, refFieldPseudoMax, threshold));
       prevValue += threshold;
+
+      if (--remaining <= 0) {
+        break;
+      }
     }
   }
 
