@@ -78,7 +78,33 @@ func NewEngine(driverName string, dataSourceName string) (*Engine, error) {
 		return nil, err
 	}
 
-	err = dialect.Init(db, uri, driverName, dataSourceName)
+	return newEngine(driverName, dataSourceName, uri, dialect, db)
+}
+
+// NewEngineWithDB creates an engine on top of an already opened database
+// handle. dataSourceName is only used to identify the database (for example by
+// the migrator to derive its lock key); it is never used to open connections.
+func NewEngineWithDB(driverName string, dataSourceName string, sqlDB *sql.DB) (*Engine, error) {
+	driver := core.QueryDriver(driverName)
+	if driver == nil {
+		return nil, fmt.Errorf("unsupported driver name: %v", driverName)
+	}
+
+	uri, err := driver.Parse(driverName, dataSourceName)
+	if err != nil {
+		return nil, err
+	}
+
+	dialect := core.QueryDialect(uri.DbType)
+	if dialect == nil {
+		return nil, fmt.Errorf("unsupported dialect type: %v", uri.DbType)
+	}
+
+	return newEngine(driverName, dataSourceName, uri, dialect, core.FromDB(sqlDB))
+}
+
+func newEngine(driverName string, dataSourceName string, uri *core.Uri, dialect core.Dialect, db *core.DB) (*Engine, error) {
+	err := dialect.Init(db, uri, driverName, dataSourceName)
 	if err != nil {
 		return nil, err
 	}
