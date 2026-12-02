@@ -25,6 +25,8 @@ func parseKeys(req []string) dispKeys {
 		ids:  make([]int64, 0, len(req)),
 		keys: req,
 	}
+	seenUIDs := make(map[string]struct{}, len(req))
+	seenIDs := make(map[int64]struct{}, len(req))
 	for _, key := range req {
 		idx := strings.Index(key, ":")
 		if idx > 0 {
@@ -82,8 +84,12 @@ func parseKeys(req []string) dispKeys {
 				})
 				continue
 			}
-			keys.ids = append(keys.ids, id)
-		} else {
+			if _, dup := seenIDs[id]; !dup {
+				seenIDs[id] = struct{}{}
+				keys.ids = append(keys.ids, id)
+			}
+		} else if _, dup := seenUIDs[key]; !dup {
+			seenUIDs[key] = struct{}{}
 			keys.uids = append(keys.uids, key)
 		}
 	}
