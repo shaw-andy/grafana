@@ -218,8 +218,17 @@ func (hs *HTTPServer) UpdateUser(c *contextmodel.ReqContext) response.Response {
 	return hs.handleUpdateUser(c.Req.Context(), cmd)
 }
 
+// errRenderCallChangeOrg is returned when a request authenticated with a render key
+// tries to change a user's stored active organization. Render keys exist to view
+// dashboards for the image renderer, not to change user state.
+var errRenderCallChangeOrg = errors.New("active organization cannot be changed by a render request")
+
 // POST /api/users/:id/using/:orgId
 func (hs *HTTPServer) UpdateUserActiveOrg(c *contextmodel.ReqContext) response.Response {
+	if c.IsRenderCall {
+		return response.Error(http.StatusForbidden, "Active organization cannot be changed by a render request", errRenderCallChangeOrg)
+	}
+
 	userID, err := strconv.ParseInt(web.Params(c.Req)[":id"], 10, 64)
 	if err != nil {
 		return response.Error(http.StatusBadRequest, "id is invalid", err)
@@ -497,6 +506,10 @@ func (hs *HTTPServer) validateUsingOrg(ctx context.Context, userID int64, orgID 
 // 403: forbiddenError
 // 500: internalServerError
 func (hs *HTTPServer) UserSetUsingOrg(c *contextmodel.ReqContext) response.Response {
+	if c.IsRenderCall {
+		return response.Error(http.StatusForbidden, "Active organization cannot be changed by a render request", errRenderCallChangeOrg)
+	}
+
 	orgID, err := strconv.ParseInt(web.Params(c.Req)[":id"], 10, 64)
 	if err != nil {
 		return response.Error(http.StatusBadRequest, "id is invalid", err)
@@ -520,6 +533,11 @@ func (hs *HTTPServer) UserSetUsingOrg(c *contextmodel.ReqContext) response.Respo
 
 // GET /profile/switch-org/:id
 func (hs *HTTPServer) ChangeActiveOrgAndRedirectToHome(c *contextmodel.ReqContext) {
+	if c.IsRenderCall {
+		c.JsonApiErr(http.StatusForbidden, "Active organization cannot be changed by a render request", errRenderCallChangeOrg)
+		return
+	}
+
 	orgID, err := strconv.ParseInt(web.Params(c.Req)[":id"], 10, 64)
 	if err != nil {
 		c.JsonApiErr(http.StatusBadRequest, "id is invalid", err)

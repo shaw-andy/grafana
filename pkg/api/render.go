@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
@@ -15,8 +17,48 @@ import (
 	"github.com/grafana/grafana/pkg/web"
 )
 
+var errInvalidRenderPath = errors.New("render path must point to a dashboard or panel")
+
+// renderPathPrefixes are the frontend routes the image renderer is allowed to open.
+// The renderer opens the path with a render key that authenticates as the caller,
+// so any other route would let the caller act through that key.
+var renderPathPrefixes = map[string]struct{}{
+	"d":              {},
+	"d-solo":         {},
+	"dashboard-solo": {},
+}
+
+// sanitizeRenderPath validates the decoded wildcard of /render/* and returns it
+// re-escaped segment by segment, so the renderer resolves the same path that was
+// validated here. Dot segments are refused instead of resolved because the
+// renderer, not Grafana, would resolve them.
+func sanitizeRenderPath(rawPath string) (string, error) {
+	segments := strings.Split(rawPath, "/")
+	if len(segments) < 2 {
+		return "", errInvalidRenderPath
+	}
+	if _, ok := renderPathPrefixes[segments[0]]; !ok {
+		return "", errInvalidRenderPath
+	}
+
+	escaped := make([]string, len(segments))
+	for i, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." || strings.Contains(segment, `\`) {
+			return "", errInvalidRenderPath
+		}
+		escaped[i] = url.PathEscape(segment)
+	}
+	return strings.Join(escaped, "/"), nil
+}
+
 func (hs *HTTPServer) RenderHandler(c *contextmodel.ReqContext) {
 	queryReader, err := util.NewURLQueryReader(c.Req.URL)
+	if err != nil {
+		c.Handle(hs.Cfg, http.StatusBadRequest, "Render parameters error", err)
+		return
+	}
+
+	renderPath, err := sanitizeRenderPath(web.Params(c.Req)["*"])
 	if err != nil {
 		c.Handle(hs.Cfg, http.StatusBadRequest, "Render parameters error", err)
 		return
@@ -87,7 +129,7 @@ func (hs *HTTPServer) RenderHandler(c *contextmodel.ReqContext) {
 				UserID:  userID,
 				OrgRole: c.GetOrgRole(),
 			},
-			Path:            web.Params(c.Req)["*"] + queryParams,
+			Path:            renderPath + queryParams,
 			Timezone:        queryReader.Get("tz", ""),
 			ConcurrentLimit: hs.Cfg.RendererConcurrentRequestLimit,
 			Headers:         headers,
