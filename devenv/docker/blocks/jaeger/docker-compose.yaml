@@ -1,15 +1,16 @@
   jaeger:
-    image: jaegertracing/all-in-one:latest
+    image: jaegertracing/all-in-one@sha256:ab6f1a1f0fb49ea08bcd19f6b84f6081d0d44b364b6de148e1798eb5816bacac # 1.76.0
+    # Jaeger has no authentication, so its UI and collectors are only published on loopback.
     ports:
-      - "6831:6831/udp"
-      - "16686:16686"
-      - "14268:14268"
+      - "127.0.0.1:6831:6831/udp"
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:14268:14268"
   # Additional loki to generate some traces
   # datasource URL: http://localhost:3100/
   loki:
     image: grafana/loki:master
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
     command: -config.file=/etc/loki/local-config.yaml
     # For this to work you need to install the logging driver see https://github.com/grafana/loki/tree/master/cmd/docker-driver#plugin-installation
     logging:

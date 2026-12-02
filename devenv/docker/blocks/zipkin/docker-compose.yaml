@@ -18,5 +18,6 @@
         condition: service_started
   zipkin:
     image: openzipkin/zipkin:latest
+    # Zipkin has no authentication, so its UI and collector are only published on loopback.
     ports:
-      - "9411:9411"
+      - "127.0.0.1:9411:9411"

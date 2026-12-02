@@ -1,11 +1,12 @@
   jaeger:
-    image: jaegertracing/all-in-one:latest
+    image: jaegertracing/all-in-one@sha256:ab6f1a1f0fb49ea08bcd19f6b84f6081d0d44b364b6de148e1798eb5816bacac # 1.76.0
+    # Jaeger has no authentication, so its UI and collectors are only published on loopback.
     ports:
-      - "6831:6831/udp"
-      - "16686:16686" # UI
-      - "14268:14268"
-      - "4317:4317" # OpenTelemetry Protocol (OTLP) over gRPC
-      - "4318:4318" # OpenTelemetry Protocol (OTLP) over HTTP
+      - "127.0.0.1:6831:6831/udp"
+      - "127.0.0.1:16686:16686" # UI
+      - "127.0.0.1:14268:14268"
+      - "127.0.0.1:4317:4317" # OpenTelemetry Protocol (OTLP) over gRPC
+      - "127.0.0.1:4318:4318" # OpenTelemetry Protocol (OTLP) over HTTP
     environment:
       - MEMORY_MAX_TRACES=100000
       - SPAN_STORAGE_TYPE=badger
