@@ -1,10 +1,21 @@
-import { type StandardEditorProps, type SelectableValue } from '@grafana/data';
+import { type FieldOverrideContext, type StandardEditorProps, type SelectableValue } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { Stack, RadioButtonGroup } from '@grafana/ui';
 
-import { InputPrefix, NullsThresholdInput } from './NullsThresholdInput';
+import { InputPrefix, isValidNullsThreshold, NullsThresholdInput } from './NullsThresholdInput';
 
 type Props = StandardEditorProps<boolean | number, { isTime: boolean }>;
+
+export const insertNullsOverrideProcessor = (
+  value: boolean | number | undefined,
+  _context: FieldOverrideContext,
+  settings?: { isTime: boolean }
+) => {
+  if (typeof value === 'number' && !isValidNullsThreshold(value, settings?.isTime ?? false)) {
+    return false;
+  }
+  return value;
+};
 
 export const InsertNullsEditor = ({ value, onChange, item }: Props) => {
   const DISCONNECT_OPTIONS: Array<SelectableValue<boolean | number>> = [
