@@ -387,6 +387,10 @@ func (srv RulerSrv) RouteGetRuleVersionsByUID(c *contextmodel.ReqContext, ruleUI
 	if err != nil {
 		return response.ErrOrFallback(http.StatusInternalServerError, "failed to get rule history", err)
 	}
+	rules, err = srv.filterAuthorizedRuleVersions(ctx, c.SignedInUser, rules)
+	if err != nil {
+		return response.ErrOrFallback(http.StatusInternalServerError, "failed to authorize rule history", err)
+	}
 	sort.Slice(rules, func(i, j int) bool { return rules[i].ID > rules[j].ID })
 	result := make(apimodels.GettableRuleVersions, 0, len(rules))
 	userUIDmapping := srv.getUserUIDmapping(ctx, alertRuleVersionsToAlertRules(rules))
@@ -397,6 +401,28 @@ func (srv RulerSrv) RouteGetRuleVersionsByUID(c *contextmodel.ReqContext, ruleUI
 		result = append(result, ruleNode)
 	}
 	return response.JSON(http.StatusOK, result)
+}
+
+// filterAuthorizedRuleVersions drops versions stored in folders the user cannot read rules in.
+// A rule can be moved between folders, so access to its current folder does not grant access to its older versions.
+func (srv RulerSrv) filterAuthorizedRuleVersions(ctx context.Context, user identity.Requester, versions []*ngmodels.AlertRuleVersion) ([]*ngmodels.AlertRuleVersion, error) {
+	allowed := make(map[string]bool)
+	result := make([]*ngmodels.AlertRuleVersion, 0, len(versions))
+	for _, version := range versions {
+		ok, checked := allowed[version.NamespaceUID]
+		if !checked {
+			err := srv.authz.AuthorizeAccessInFolder(ctx, user, &version.AlertRule)
+			if err != nil && !errors.Is(err, authz.ErrAuthorizationBase) {
+				return nil, err
+			}
+			ok = err == nil
+			allowed[version.NamespaceUID] = ok
+		}
+		if ok {
+			result = append(result, version)
+		}
+	}
+	return result, nil
 }
 
 func alertRuleVersionsToAlertRules(vs []*ngmodels.AlertRuleVersion) []*ngmodels.AlertRule {
