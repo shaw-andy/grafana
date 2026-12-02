@@ -6155,6 +6155,10 @@
         "remove-panel": "Remove panel"
       }
     },
+    "repeat-limit": {
+      "text": "Variable \"{{variableName}}\" has {{valueCount}} values, but this repeat is limited to {{limit}}. Only the first {{limit}} repeats are shown.",
+      "title": "Repeat limit reached"
+    },
     "repeat-row-select": {
       "variable-options": {
         "label": {

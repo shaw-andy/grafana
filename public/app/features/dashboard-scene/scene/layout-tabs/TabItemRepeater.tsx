@@ -11,11 +11,12 @@ import {
   type VariableValueSingle,
 } from '@grafana/scenes';
 import { Spinner, Tooltip, useStyles2 } from '@grafana/ui';
+import { notifyRepeatLimitExceeded } from 'app/features/dashboard/utils/repeatLimit';
 
 import { DashboardStateChangedEvent } from '../../sidebar/events';
 import { getCloneKey, getLocalVariableValueSet, getRepeatVariableValueSet } from '../../utils/clone';
 import { getRepeatLocalVariableValue } from '../../utils/getRepeatLocalVariableValue';
-import { dashboardLog, getMultiVariableValues } from '../../utils/utils';
+import { dashboardLog, getMultiVariableValues, getRepeatLimit } from '../../utils/utils';
 import { filterSectionRepeatLocalVariables, getSectionBaseVariables } from '../../variables/utils';
 
 import { type TabItem } from './TabItem';
@@ -82,12 +83,17 @@ export function performTabRepeats(variable: MultiValueVariable, tab: TabItem, co
     return;
   }
 
-  const { values, texts } = getMultiVariableValues(variable);
+  const limit = getRepeatLimit(tab, [tab.getLayout()]);
+  const { values, texts, totalCount } = getMultiVariableValues(variable, limit);
   const prevValues = getPrevRepeatValues(tab, variable.state.name);
 
   if (!contentChanged && isEqual(prevValues, values)) {
     dashboardLog.logger('TabItemRepeater', false, 'Skipped, values the same');
     return;
+  }
+
+  if (totalCount > limit) {
+    notifyRepeatLimitExceeded(variable.state.name, totalCount, limit);
   }
 
   if (contentChanged) {

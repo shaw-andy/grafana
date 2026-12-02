@@ -11,9 +11,10 @@ import {
   VariableDependencyConfig,
   type VariableValueSingle,
 } from '@grafana/scenes';
+import { notifyRepeatLimitExceeded } from 'app/features/dashboard/utils/repeatLimit';
 
 import { getCloneKey, getLocalVariableValueSet } from '../../utils/clone';
-import { getMultiVariableValues } from '../../utils/utils';
+import { getMultiVariableValues, getRepeatLimit } from '../../utils/utils';
 
 interface RowRepeaterBehaviorState extends SceneObjectState {
   variableName: string;
@@ -108,11 +109,16 @@ export class RowRepeaterBehavior extends SceneObjectBase<RowRepeaterBehaviorStat
 
     const rowToRepeat = this._getRow();
     const layout = this._getLayout();
-    const { values, texts } = getMultiVariableValues(variable);
+    const limit = getRepeatLimit(rowToRepeat, rowToRepeat.state.children);
+    const { values, texts, totalCount } = getMultiVariableValues(variable, limit);
 
     // Do nothing if values are the same
     if (isEqual(this._prevRepeatValues, values) && !force) {
       return;
+    }
+
+    if (totalCount > limit) {
+      notifyRepeatLimitExceeded(variable.state.name, totalCount, limit);
     }
 
     this._prevRepeatValues = values;
