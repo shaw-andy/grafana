@@ -2,7 +2,7 @@ import { css, cx } from '@emotion/css';
 import { createElement, useId } from 'react';
 import Skeleton from 'react-loading-skeleton';
 
-import { type DataFrameView, type GrafanaTheme2, textUtil, dateTimeFormat } from '@grafana/data';
+import { type DataFrameView, type GrafanaTheme2, locationUtil, textUtil, dateTimeFormat } from '@grafana/data';
 import { useFlagGrafanaVisualDesignRefresh } from '@grafana/runtime/internal';
 import { TextLink, useStyles2 } from '@grafana/ui';
 import { attachSkeleton, type SkeletonComponent } from '@grafana/ui/unstable';
@@ -24,7 +24,12 @@ function NewsComponent({ showImage, onClick, data, index, className, headingLeve
   const styles = useStyles2(getStyles, visualRefreshEnabled);
   const newsItem = data.get(index);
   const title = (
-    <TextLink href={textUtil.sanitizeUrl(newsItem.link)} external inline={false} onClick={onClick}>
+    <TextLink
+      href={locationUtil.blockSessionChangingUrl(textUtil.sanitizeUrl(newsItem.link))}
+      external
+      inline={false}
+      onClick={onClick}
+    >
       {newsItem.title}
     </TextLink>
   );
@@ -41,7 +46,7 @@ function NewsComponent({ showImage, onClick, data, index, className, headingLeve
       {showImage && newsItem.ogImage && (
         <a
           tabIndex={-1}
-          href={textUtil.sanitizeUrl(newsItem.link)}
+          href={locationUtil.blockSessionChangingUrl(textUtil.sanitizeUrl(newsItem.link))}
           target="_blank"
           rel="noopener noreferrer"
           className={styles.socialImage}

@@ -1,7 +1,7 @@
 import { css } from '@emotion/css';
 import { type JSX } from 'react';
 
-import { type GrafanaTheme2 } from '@grafana/data';
+import { type GrafanaTheme2, locationUtil } from '@grafana/data';
 import { sanitizeUrl } from '@grafana/data/internal';
 import { t } from '@grafana/i18n';
 import { Icon, Tooltip, useStyles2 } from '@grafana/ui';
@@ -123,7 +123,7 @@ function getSafeExternalUrl(url: string): string | undefined {
 
   const sanitizedUrl = sanitizeUrl(trimmedUrl);
 
-  if (sanitizedUrl === '' || sanitizedUrl === 'about:blank') {
+  if (sanitizedUrl === '' || sanitizedUrl === 'about:blank' || locationUtil.isSessionChangingUrl(sanitizedUrl)) {
     return undefined;
   }
 

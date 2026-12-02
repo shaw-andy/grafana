@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { textUtil } from '@grafana/data';
+import { locationUtil, textUtil } from '@grafana/data';
 
 export const isHttpUrl = (value: string): boolean => {
   try {
@@ -12,7 +12,7 @@ export const isHttpUrl = (value: string): boolean => {
 };
 
 export const renderValue = (value: string): string | React.ReactNode => {
-  if (!isHttpUrl(value)) {
+  if (!isHttpUrl(value) || locationUtil.isSessionChangingUrl(value)) {
     return value;
   }
 

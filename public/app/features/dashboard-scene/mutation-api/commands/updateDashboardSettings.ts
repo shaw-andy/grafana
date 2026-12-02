@@ -1,6 +1,6 @@
 import type * as z from 'zod';
 
-import { textUtil } from '@grafana/data';
+import { locationUtil, textUtil } from '@grafana/data';
 import { sceneGraph } from '@grafana/scenes';
 
 import {
@@ -20,12 +20,12 @@ export type UpdateDashboardSettingsPayload = z.infer<typeof updateDashboardSetti
 type DashboardLinkPayload = NonNullable<UpdateDashboardSettingsPayload['links']>[number];
 
 // URLs are sanitized because links render as clickable and the input is
-// model-controlled (could carry a javascript:/data: scheme).
+// model-controlled (could carry a javascript:/data: scheme or point at a session-changing route).
 function normalizeDashboardLink(link: DashboardLinkPayload): DashboardLink {
   const defaults = defaultDashboardLink();
   return {
     title: link.title ?? defaults.title,
-    url: link.url ? textUtil.sanitizeUrl(link.url) : defaults.url,
+    url: link.url ? locationUtil.blockSessionChangingUrl(textUtil.sanitizeUrl(link.url)) : defaults.url,
     type: link.type ?? defaults.type,
     icon: link.icon ?? defaults.icon,
     tooltip: link.tooltip ?? defaults.tooltip,

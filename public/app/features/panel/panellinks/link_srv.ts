@@ -295,8 +295,9 @@ export class LinkSrv implements LinkService {
 
     url = getTemplateSrv().replace(url);
     url = locationUtil.assureBaseUrl(url);
+    url = getConfig().disableSanitizeHtml ? url : textUtil.sanitizeUrl(url);
 
-    return getConfig().disableSanitizeHtml ? url : textUtil.sanitizeUrl(url);
+    return locationUtil.blockSessionChangingUrl(url);
   }
 
   getAnchorInfo(link: DashboardLink) {
@@ -348,6 +349,7 @@ export class LinkSrv implements LinkService {
     }
 
     info.href = getConfig().disableSanitizeHtml ? info.href : textUtil.sanitizeUrl(info.href);
+    info.href = locationUtil.blockSessionChangingUrl(info.href);
 
     return info;
   };
