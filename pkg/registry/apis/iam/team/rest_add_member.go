@@ -119,6 +119,10 @@ func (s *TeamAddMemberREST) Connect(ctx context.Context, name string, _ runtime.
 			responder.Error(apierrors.NewInternalError(fmt.Errorf("team store returned unexpected type %T", obj)))
 			return
 		}
+		if t.Name != name {
+			responder.Error(apierrors.NewConflict(teamResource.GroupResource(), name, fmt.Errorf("team store returned team %q", t.Name)))
+			return
+		}
 		var (
 			resultingPerm     iamv0alpha1.TeamTeamPermission
 			resultingExternal bool

@@ -1153,7 +1153,10 @@ func (b *IdentityAccessManagementAPIBuilder) validateCreate(ctx context.Context,
 	case *iamv0.ServiceAccount:
 		return serviceaccount.ValidateOnCreate(ctx, typedObj)
 	case *iamv0.Team:
-		return team.ValidateOnCreate(ctx, b.teamSearchClient, typedObj, b.externalGroupReconciler)
+		if err := team.ValidateOnCreate(ctx, b.teamSearchClient, typedObj, b.externalGroupReconciler); err != nil {
+			return err
+		}
+		return team.AuthorizeMembershipChange(ctx, b.accessClient, a.GetNamespace(), typedObj.Name, nil, typedObj)
 	case *iamv0.TeamBinding:
 		return teambinding.ValidateOnCreate(ctx, typedObj, b.teamGetter, b.userGetter)
 	case *iamv0.ResourcePermission:
@@ -1197,7 +1200,13 @@ func (b *IdentityAccessManagementAPIBuilder) validateUpdate(ctx context.Context,
 		if !ok {
 			return fmt.Errorf("expected old object to be a Team, got %T", oldObj)
 		}
-		return team.ValidateOnUpdate(ctx, b.teamSearchClient, typedObj, oldTeamObj, b.externalGroupReconciler)
+		if err := team.ValidateOnUpdate(ctx, b.teamSearchClient, typedObj, oldTeamObj, b.externalGroupReconciler); err != nil {
+			return err
+		}
+		if typedObj.Name != a.GetName() || oldTeamObj.Name != a.GetName() {
+			return apierrors.NewBadRequest(fmt.Sprintf("team %q does not match the requested team %q", typedObj.Name, a.GetName()))
+		}
+		return team.AuthorizeMembershipChange(ctx, b.accessClient, a.GetNamespace(), a.GetName(), oldTeamObj, typedObj)
 	case *iamv0.TeamBinding:
 		oldTeamBindingObj, ok := oldObj.(*iamv0.TeamBinding)
 		if !ok {
