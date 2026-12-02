@@ -297,11 +297,19 @@ func NewFakePluginStorage() *FakePluginStorage {
 	return &FakePluginStorage{}
 }
 
-func (s *FakePluginStorage) Extract(ctx context.Context, pluginID string, dirNameFunc storage.DirNameGeneratorFunc, z *zip.ReadCloser) (*storage.ExtractedPluginArchive, error) {
+func (s *FakePluginStorage) Extract(ctx context.Context, pluginID, _ string, dirNameFunc storage.DirNameGeneratorFunc, z *zip.ReadCloser) (*storage.ExtractedPluginArchive, error) {
 	if s.ExtractFunc != nil {
 		return s.ExtractFunc(ctx, pluginID, dirNameFunc, z)
 	}
 	return &storage.ExtractedPluginArchive{}, nil
+}
+
+func (s *FakePluginStorage) Install(_ context.Context, _ *storage.ExtractedPluginArchive) error {
+	return nil
+}
+
+func (s *FakePluginStorage) Discard(_ context.Context, _ *storage.ExtractedPluginArchive) error {
+	return nil
 }
 
 type FakePluginEnvProvider struct {

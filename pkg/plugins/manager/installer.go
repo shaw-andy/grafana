@@ -98,7 +98,8 @@ func (m *PluginInstaller) install(ctx context.Context, pluginID, version string,
 	if err != nil {
 		return nil, err
 	}
-	if plugin, exists := m.plugin(ctx, pluginID, version); exists {
+	plugin, exists := m.plugin(ctx, pluginID, version)
+	if exists {
 		if plugin.IsCorePlugin() {
 			return nil, plugins.ErrInstallCorePlugin
 		}
@@ -109,7 +110,8 @@ func (m *PluginInstaller) install(ctx context.Context, pluginID, version string,
 			}
 		}
 		if opts.URL() != "" {
-			pluginArchive, err = m.updateFromURL(ctx, plugin, opts.URL(), compatOpts)
+			m.log.Info("Updating plugin", "pluginId", plugin.ID, "from", plugin.Info.Version, "url", opts.URL())
+			pluginArchive, err = m.pluginRepo.GetPluginArchiveByURL(ctx, opts.URL(), compatOpts)
 		} else {
 			pluginArchive, err = m.updateFromCatalog(ctx, plugin, version, compatOpts)
 		}
@@ -129,34 +131,30 @@ func (m *PluginInstaller) install(ctx context.Context, pluginID, version string,
 		m.log.Info("Installing plugin", "pluginId", pluginID, "version", version)
 	}
 
-	extractedArchive, err := m.pluginStorage.Extract(ctx, pluginID, m.pluginStorageDirFunc, pluginArchive.File)
+	extractedArchive, err := m.pluginStorage.Extract(ctx, pluginID, version, m.pluginStorageDirFunc, pluginArchive.File)
 	if err != nil {
 		return nil, err
 	}
 
-	// Check that the extracted plugin archive has the expected ID and version
-	// but avoid a hard error for backwards compatibility with older plugins
-	// and because in the case of an update, the previous version has been already uninstalled
-	if extractedArchive.ID != pluginID {
-		m.log.Error("Installed plugin ID mismatch", "expected", pluginID, "got", extractedArchive.ID)
+	if exists {
+		if err = m.Remove(ctx, plugin.ID, plugin.Info.Version); err != nil {
+			m.discard(ctx, extractedArchive)
+			return nil, err
+		}
 	}
-	if version != "" && extractedArchive.Version != version {
-		m.log.Error("Installed plugin version mismatch", "expected", version, "got", extractedArchive.Version)
+
+	if err = m.pluginStorage.Install(ctx, extractedArchive); err != nil {
+		m.discard(ctx, extractedArchive)
+		return nil, err
 	}
 
 	return extractedArchive, nil
 }
 
-func (m *PluginInstaller) updateFromURL(ctx context.Context, plugin *plugins.Plugin, url string, compatOpts repo.CompatOpts) (*repo.PluginArchive, error) {
-	m.log.Info("Updating plugin", "pluginId", plugin.ID, "from", plugin.Info.Version, "url", url)
-
-	// remove existing installation of plugin
-	err := m.Remove(ctx, plugin.ID, plugin.Info.Version)
-	if err != nil {
-		return nil, err
+func (m *PluginInstaller) discard(ctx context.Context, archive *storage.ExtractedPluginArchive) {
+	if err := m.pluginStorage.Discard(ctx, archive); err != nil {
+		m.log.Warn("Failed to remove extracted plugin archive", "pluginId", archive.ID, "path", archive.Path, "error", err)
 	}
-
-	return m.pluginRepo.GetPluginArchiveByURL(ctx, url, compatOpts)
 }
 
 func (m *PluginInstaller) updateFromCatalog(ctx context.Context, plugin *plugins.Plugin, version string, compatOpts repo.CompatOpts) (*repo.PluginArchive, error) {
@@ -177,12 +175,6 @@ func (m *PluginInstaller) updateFromCatalog(ctx context.Context, plugin *plugins
 
 	if pluginArchiveInfo.URL == "" && pluginArchiveInfo.Version == "" {
 		return nil, fmt.Errorf("could not determine update options for %s", plugin.ID)
-	}
-
-	// remove existing installation of plugin
-	err = m.Remove(ctx, plugin.ID, plugin.Info.Version)
-	if err != nil {
-		return nil, err
 	}
 
 	if pluginArchiveInfo.URL != "" {

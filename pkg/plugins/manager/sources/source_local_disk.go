@@ -21,6 +21,10 @@ var (
 	ErrInvalidPluginJSONFilePath = errors.New("invalid plugin.json filepath was provided")
 )
 
+// StagingDirPrefix starts the name of a directory in a plugins path that holds a plugin archive the
+// installer has not yet accepted. Such a directory is never loaded, even if an install was interrupted.
+const StagingDirPrefix = ".plugin-staging-"
+
 type LocalSource struct {
 	paths      []string
 	class      plugins.Class
@@ -269,6 +273,9 @@ func DirAsLocalSources(cfg *config.PluginManagementCfg, pluginsPaths []string, c
 
 		var pluginDirs []string
 		for _, dir := range d {
+			if strings.HasPrefix(dir.Name(), StagingDirPrefix) {
+				continue
+			}
 			if dir.IsDir() || dir.Type()&os.ModeSymlink == os.ModeSymlink {
 				pluginDirs = append(pluginDirs, filepath.Join(pluginsPath, dir.Name()))
 			}

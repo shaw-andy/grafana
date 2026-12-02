@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/grafana/grafana/pkg/plugins"
 	"github.com/grafana/grafana/pkg/plugins/log"
+	"github.com/grafana/grafana/pkg/plugins/manager/sources"
 )
 
 var _ ZipExtractor = (*FS)(nil)
@@ -42,19 +45,25 @@ var SimpleDirNameGeneratorFunc = func(pluginID string) string {
 	return pluginID
 }
 
-func (fs *FS) Extract(ctx context.Context, pluginID string, dirNameFunc DirNameGeneratorFunc, pluginArchive *zip.ReadCloser) (
+func (fs *FS) Extract(ctx context.Context, pluginID, version string, dirNameFunc DirNameGeneratorFunc, pluginArchive *zip.ReadCloser) (
 	*ExtractedPluginArchive, error) {
-	pluginDir, err := fs.extractFiles(ctx, pluginArchive, pluginID, dirNameFunc)
+	stagingName, err := stagingDirName()
+	if err != nil {
+		return nil, err
+	}
+
+	stagingDir, err := fs.extractFiles(ctx, pluginArchive, pluginID, func(string) string { return stagingName })
 	if err != nil {
 		return nil, fmt.Errorf("%v: %w", "failed to extract plugin archive", err)
 	}
 
-	pluginJSON, err := readPluginJSON(pluginDir)
+	pluginJSON, err := stagedPluginJSON(ctx, stagingDir, pluginID, version)
 	if err != nil {
-		return nil, fmt.Errorf("%v: %w", "failed to convert to plugin DTO", err)
+		fs.removeStaged(stagingDir)
+		return nil, err
 	}
 
-	fs.log.Successf("Downloaded and extracted %s v%s zip successfully to %s", pluginJSON.ID, pluginJSON.Info.Version, pluginDir)
+	fs.log.Successf("Downloaded and extracted %s v%s zip successfully", pluginJSON.ID, pluginJSON.Info.Version)
 
 	deps := make([]*Dependency, 0, len(pluginJSON.Dependencies.Plugins))
 	for _, plugin := range pluginJSON.Dependencies.Plugins {
@@ -67,8 +76,103 @@ func (fs *FS) Extract(ctx context.Context, pluginID string, dirNameFunc DirNameG
 		ID:           pluginJSON.ID,
 		Version:      pluginJSON.Info.Version,
 		Dependencies: deps,
-		Path:         pluginDir,
+		Path:         stagingDir,
+		installDir:   filepath.Join(fs.pluginsDir, dirNameFunc(pluginID)),
 	}, nil
+}
+
+func (fs *FS) Install(_ context.Context, archive *ExtractedPluginArchive) error {
+	if !archive.staged() {
+		return fmt.Errorf("plugin %s was not extracted to a staging directory", archive.ID)
+	}
+
+	if _, err := os.Lstat(archive.installDir); !os.IsNotExist(err) {
+		fs.log.Debugf("Removing existing installation of plugin %s", archive.installDir)
+		if err := os.RemoveAll(archive.installDir); err != nil {
+			return err
+		}
+	}
+
+	if err := os.Rename(archive.Path, archive.installDir); err != nil {
+		if os.IsPermission(err) {
+			return ErrPermissionDenied{Path: archive.installDir}
+		}
+		return err
+	}
+	archive.Path = archive.installDir
+
+	fs.log.Successf("Installed %s v%s to %s", archive.ID, archive.Version, archive.Path)
+	return nil
+}
+
+func (fs *FS) Discard(_ context.Context, archive *ExtractedPluginArchive) error {
+	if !archive.staged() {
+		return nil
+	}
+	return os.RemoveAll(archive.Path)
+}
+
+func (fs *FS) removeStaged(stagingDir string) {
+	if err := os.RemoveAll(stagingDir); err != nil {
+		fs.log.Warn("Failed to remove rejected plugin archive", "path", stagingDir, "error", err)
+	}
+}
+
+func stagingDirName() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return sources.StagingDirPrefix + hex.EncodeToString(b), nil
+}
+
+// stagedPluginJSON returns the plugin.json of the plugin the loader will register from dir, provided it
+// is pluginID at version (when set). Discovery registers every plugin.json under dir, so the archive is
+// held to exactly one top-level plugin. Plugins nested inside it keep their own IDs, but may not be
+// apps: Grafana grants restricted APIs by app ID, and nesting is meant for data sources and panels.
+func stagedPluginJSON(ctx context.Context, dir, pluginID, version string) (plugins.JSONData, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return plugins.JSONData{}, err
+	}
+
+	bundles, err := sources.NewLocalSource(plugins.ClassExternal, []string{dir}).Discover(ctx)
+	if err != nil {
+		return plugins.JSONData{}, fmt.Errorf("failed to read plugin archive: %w", err)
+	}
+
+	switch len(bundles) {
+	case 0:
+		return plugins.JSONData{}, fmt.Errorf("could not find a valid plugin.json in the archive for %s", pluginID)
+	case 1:
+	default:
+		ids := make([]string, 0, len(bundles))
+		for _, b := range bundles {
+			ids = append(ids, b.Primary.JSONData.ID)
+		}
+		return plugins.JSONData{}, fmt.Errorf("archive for %s contains more than one top-level plugin: %s", pluginID, strings.Join(ids, ", "))
+	}
+
+	primary := bundles[0].Primary
+	rel, err := filepath.Rel(dir, primary.FS.Base())
+	if err != nil || (rel != "." && rel != "dist") {
+		return plugins.JSONData{}, fmt.Errorf("could not find plugin.json or dist/plugin.json in the archive for %s", pluginID)
+	}
+
+	if primary.JSONData.ID != pluginID {
+		return plugins.JSONData{}, ErrPluginIdentityMismatch{Field: "ID", Expected: pluginID, Got: primary.JSONData.ID}
+	}
+	if version != "" && primary.JSONData.Info.Version != version {
+		return plugins.JSONData{}, ErrPluginIdentityMismatch{Field: "version", Expected: version, Got: primary.JSONData.Info.Version}
+	}
+
+	for _, child := range bundles[0].Children {
+		if child.JSONData.Type == plugins.TypeApp {
+			return plugins.JSONData{}, fmt.Errorf("archive for %s contains nested app plugin %s", pluginID, child.JSONData.ID)
+		}
+	}
+
+	return primary.JSONData, nil
 }
 
 func (fs *FS) extractFiles(_ context.Context, pluginArchive *zip.ReadCloser, pluginID string, dirNameFunc DirNameGeneratorFunc) (pluginDir string, err error) {
@@ -380,28 +484,4 @@ func extractFile(root *os.Root, file *zip.File, name string) (err error) {
 
 func removeGitBuildFromName(filename, pluginID string) string {
 	return reGitBuild.ReplaceAllString(filename, pluginID+"/")
-}
-
-func readPluginJSON(pluginDir string) (plugins.JSONData, error) {
-	pluginPath := filepath.Join(pluginDir, "plugin.json")
-
-	// It's safe to ignore gosec warning G304 since the file path suffix is hardcoded
-	// nolint:gosec
-	data, err := os.ReadFile(pluginPath)
-	if err != nil {
-		pluginPath = filepath.Join(pluginDir, "dist", "plugin.json")
-		// It's safe to ignore gosec warning G304 since the file path suffix is hardcoded
-		// nolint:gosec
-		data, err = os.ReadFile(pluginPath)
-		if err != nil {
-			return plugins.JSONData{}, fmt.Errorf("could not find plugin.json or dist/plugin.json in %s", pluginDir)
-		}
-	}
-
-	pJSON, err := plugins.ReadPluginJSON(bytes.NewReader(data))
-	if err != nil {
-		return plugins.JSONData{}, err
-	}
-
-	return pJSON, nil
 }
