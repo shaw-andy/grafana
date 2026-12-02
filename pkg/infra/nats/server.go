@@ -13,7 +13,6 @@ import (
 
 	"github.com/grafana/dskit/services"
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	natsclient "github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/grafana/pkg/infra/db"
@@ -100,28 +99,14 @@ func (s *Server) starting(ctx context.Context) error {
 	return s.startEmbeddedServer(ctx)
 }
 
-func (s *Server) clientURL() string {
-	if s == nil {
-		return ""
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.server == nil {
-		return ""
-	}
-	return s.server.ClientURL()
-}
-
-func (s *Server) dialOptions() []natsclient.Option {
+// local returns the running embedded server, or nil when none is running.
+func (s *Server) local() *natsserver.Server {
 	if s == nil {
 		return nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.server == nil {
-		return nil
-	}
-	return []natsclient.Option{natsclient.InProcessServer(s.server)}
+	return s.server
 }
 
 func (s *Server) running(ctx context.Context) error {

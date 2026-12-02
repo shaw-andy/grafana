@@ -135,6 +135,8 @@ func readNATSSettings(cfg *Cfg) error {
 		return fmt.Errorf("invalid nats mode %q, expected %q or %q", mode, NATSModeEmbedded, NATSModeExternal)
 	}
 
+	authMode := NATSAuthMode(section.Key("auth_mode").MustString(string(NATSAuthModeNone)))
+
 	cfg.NATS = NATSSettings{
 		Enabled:          section.Key("enabled").MustBool(false),
 		Mode:             mode,
@@ -150,7 +152,9 @@ func readNATSSettings(cfg *Cfg) error {
 		NotifierShadow:    section.Key("notifier_shadow").MustBool(false),
 		Notifier:          section.Key("notifier").MustBool(false),
 		TLS: NATSTLSSettings{
-			Enabled:            section.Key("tls_enabled").MustBool(false),
+			// Credentials are only safe on the wire over TLS, so authentication
+			// turns TLS on unless tls_enabled is set explicitly.
+			Enabled:            section.Key("tls_enabled").MustBool(authMode != NATSAuthModeNone),
 			CACertPath:         section.Key("tls_ca_cert_path").MustString(""),
 			CertPath:           section.Key("tls_cert_path").MustString(""),
 			KeyPath:            section.Key("tls_key_path").MustString(""),
@@ -158,7 +162,7 @@ func readNATSSettings(cfg *Cfg) error {
 			InsecureSkipVerify: section.Key("tls_insecure_skip_verify").MustBool(false),
 		},
 		Auth: NATSAuthSettings{
-			Mode:                      NATSAuthMode(section.Key("auth_mode").MustString(string(NATSAuthModeNone))),
+			Mode:                      authMode,
 			Token:                     section.Key("token").MustString(""),
 			CredentialsFile:           section.Key("credentials_file").MustString(""),
 			PublisherCredentialsFile:  section.Key("publisher_credentials_file").MustString(""),

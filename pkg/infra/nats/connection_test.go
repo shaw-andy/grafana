@@ -188,6 +188,7 @@ func TestConnection(t *testing.T) {
 			{"no userinfo", "nats://us-nats.us-nats.svc.cluster.local:4222", "nats://us-nats.us-nats.svc.cluster.local:4222"},
 			{"user and password", "nats://user:s3cret@host:4222", "nats://host:4222"},
 			{"token only", "nats://s3cret@host:4222", "nats://host:4222"},
+			{"userinfo without scheme", "user:s3cret@host:4222", "nats://host:4222"},
 			{"unparseable", "nats://host:4222/\x7f", "<invalid url>"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -208,7 +209,7 @@ func TestConnection(t *testing.T) {
 			cfg := setting.NATSSettings{Enabled: true}
 			c := newConnection(rolePublisher, log.NewNopLogger(), newConnectionMetrics(rolePublisher), newConfig(cfg, nil), func() string { return "" })
 
-			opts, err := c.connectOptions()
+			opts, err := c.connectOptions(c.config.dialTarget())
 			require.NoError(t, err)
 			require.NotEmpty(t, opts)
 		})
@@ -217,15 +218,15 @@ func TestConnection(t *testing.T) {
 			cfg := setting.NATSSettings{Enabled: true, TLS: setting.NATSTLSSettings{Enabled: true, CACertPath: "/does/not/exist.pem"}}
 			c := newConnection(rolePublisher, log.NewNopLogger(), newConnectionMetrics(rolePublisher), newConfig(cfg, nil), func() string { return "" })
 
-			_, err := c.connectOptions()
+			_, err := c.connectOptions(c.config.dialTarget())
 			require.Error(t, err)
 		})
 
 		t.Run("token mode uses the static token", func(t *testing.T) {
-			cfg := setting.NATSSettings{Enabled: true, Auth: setting.NATSAuthSettings{Mode: setting.NATSAuthModeToken, Token: "s3cret"}}
+			cfg := setting.NATSSettings{Enabled: true, TLS: setting.NATSTLSSettings{Enabled: true}, Auth: setting.NATSAuthSettings{Mode: setting.NATSAuthModeToken, Token: "s3cret"}}
 			c := newConnection(rolePublisher, log.NewNopLogger(), newConnectionMetrics(rolePublisher), newConfig(cfg, nil), func() string { return "" })
 
-			opts, err := c.connectOptions()
+			opts, err := c.connectOptions(c.config.dialTarget())
 			require.NoError(t, err)
 			o := applyOptions(t, opts)
 			require.Equal(t, "s3cret", o.Token)
@@ -233,7 +234,7 @@ func TestConnection(t *testing.T) {
 		})
 
 		t.Run("token_exchange mode registers a token handler", func(t *testing.T) {
-			cfg := setting.NATSSettings{Enabled: true, Auth: setting.NATSAuthSettings{
+			cfg := setting.NATSSettings{Enabled: true, TLS: setting.NATSTLSSettings{Enabled: true}, Auth: setting.NATSAuthSettings{
 				Mode:                   setting.NATSAuthModeTokenExchange,
 				Token:                  "s3cret",
 				TokenExchangeAudiences: []string{"us-nats"},
@@ -242,7 +243,7 @@ func TestConnection(t *testing.T) {
 			}}
 			c := newConnection(rolePublisher, log.NewNopLogger(), newConnectionMetrics(rolePublisher), newConfig(cfg, nil), func() string { return "" })
 
-			opts, err := c.connectOptions()
+			opts, err := c.connectOptions(c.config.dialTarget())
 			require.NoError(t, err)
 			o := applyOptions(t, opts)
 			// The mode selects token exchange: a handler is installed and the static
@@ -255,7 +256,7 @@ func TestConnection(t *testing.T) {
 			credsFile := filepath.Join(t.TempDir(), "pub.creds")
 			require.NoError(t, os.WriteFile(credsFile, []byte("dummy"), 0o600))
 
-			cfg := setting.NATSSettings{Enabled: true, Auth: setting.NATSAuthSettings{
+			cfg := setting.NATSSettings{Enabled: true, TLS: setting.NATSTLSSettings{Enabled: true}, Auth: setting.NATSAuthSettings{
 				Mode:                     setting.NATSAuthModeCredentials,
 				PublisherCredentialsFile: credsFile,
 				TokenExchangeAudiences:   []string{"us-nats"},
@@ -265,7 +266,7 @@ func TestConnection(t *testing.T) {
 			config := newConfig(cfg, nil)
 			c := newConnection(rolePublisher, log.NewNopLogger(), newConnectionMetrics(rolePublisher), config, config.PublisherCredentials)
 
-			opts, err := c.connectOptions()
+			opts, err := c.connectOptions(c.config.dialTarget())
 			require.NoError(t, err)
 			o := applyOptions(t, opts)
 			// The mode selects credentials: the .creds file is loaded and neither the
@@ -282,12 +283,39 @@ func TestConnection(t *testing.T) {
 			}}
 			c := newConnection(rolePublisher, log.NewNopLogger(), newConnectionMetrics(rolePublisher), newConfig(cfg, nil), func() string { return "" })
 
-			opts, err := c.connectOptions()
+			opts, err := c.connectOptions(c.config.dialTarget())
 			require.NoError(t, err)
 			o := applyOptions(t, opts)
 			require.Empty(t, o.Token)
 			require.Nil(t, o.TokenHandler)
 			require.Nil(t, o.UserJWT)
+		})
+
+		t.Run("refuses credentials over the network without TLS", func(t *testing.T) {
+			for _, cfg := range []setting.NATSSettings{
+				{Enabled: true, ClientURLs: []string{"nats://broker:4222"}, Auth: setting.NATSAuthSettings{Mode: setting.NATSAuthModeToken, Token: "s3cret"}},
+				{Enabled: true, ClientURLs: []string{"nats://broker:4222"}, Auth: setting.NATSAuthSettings{Mode: setting.NATSAuthModeCredentials, CredentialsFile: "/x.creds"}},
+				{Enabled: true, ClientURLs: []string{"nats://broker:4222"}, Auth: setting.NATSAuthSettings{Mode: setting.NATSAuthModeTokenExchange}},
+				{Enabled: true, ClientURLs: []string{"nats://s3cret@broker:4222"}, Auth: setting.NATSAuthSettings{Mode: setting.NATSAuthModeNone}},
+				{Enabled: true, ClientURLs: []string{"user:s3cret@broker:4222"}, Auth: setting.NATSAuthSettings{Mode: setting.NATSAuthModeNone}},
+			} {
+				c := newConnection(rolePublisher, log.NewNopLogger(), newConnectionMetrics(rolePublisher), newConfig(cfg, nil), func() string { return "" })
+				_, err := c.connectOptions(c.config.dialTarget())
+				require.ErrorContains(t, err, "requires tls_enabled")
+				require.NotContains(t, err.Error(), "s3cret")
+			}
+		})
+
+		t.Run("in-process hop presents credentials without TLS", func(t *testing.T) {
+			cfg := setting.NATSSettings{Enabled: true, TLS: setting.NATSTLSSettings{Enabled: true}, Auth: setting.NATSAuthSettings{Mode: setting.NATSAuthModeToken, Token: "s3cret"}}
+			c := newConnection(rolePublisher, log.NewNopLogger(), newConnectionMetrics(rolePublisher), newTestConfig(startTestServer(t), cfg), func() string { return "" })
+
+			opts, err := c.connectOptions(c.config.dialTarget())
+			require.NoError(t, err)
+			o := applyOptions(t, opts)
+			require.NotNil(t, o.InProcessServer)
+			require.False(t, o.Secure)
+			require.Equal(t, "s3cret", o.Token)
 		})
 	})
 

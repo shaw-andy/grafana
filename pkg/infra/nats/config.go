@@ -85,16 +85,33 @@ func (c *Config) SubscriberCredentials() string { return c.cfg.Auth.SubscriberCr
 // URLs returns the client URLs known so far. In embedded mode the running
 // server's local URL is prepended ahead of the configured peers. Safe for
 // concurrent use.
-func (c *Config) URLs() []string {
-	if local := c.server.clientURL(); local != "" {
-		return append([]string{local}, c.cfg.ClientURLs...)
-	}
-	return append([]string(nil), c.cfg.ClientURLs...)
-}
+func (c *Config) URLs() []string { return c.dialTarget().urls }
 
 // DialOptions returns extra dial options. In embedded mode this carries the
 // in-process server hop so the local connection bypasses TCP/TLS. Safe for
 // concurrent use.
-func (c *Config) DialOptions() []natsclient.Option {
-	return c.server.dialOptions()
+func (c *Config) DialOptions() []natsclient.Option { return c.dialTarget().options }
+
+// dialTarget describes one dial: the URLs, the extra dial options, and whether
+// every connection attempt stays on the in-process hop.
+type dialTarget struct {
+	urls      []string
+	options   []natsclient.Option
+	inProcess bool
+}
+
+// dialTarget reads the embedded server once so the URLs, the dial options and
+// the in-process decision all describe the same server. With InProcessServer
+// set, nats.go dials every pool entry through the in-process pipe, so no
+// connection attempt from this target reaches the network.
+func (c *Config) dialTarget() dialTarget {
+	local := c.server.local()
+	if local == nil {
+		return dialTarget{urls: append([]string(nil), c.cfg.ClientURLs...)}
+	}
+	return dialTarget{
+		urls:      append([]string{local.ClientURL()}, c.cfg.ClientURLs...),
+		options:   []natsclient.Option{natsclient.InProcessServer(local)},
+		inProcess: true,
+	}
 }
