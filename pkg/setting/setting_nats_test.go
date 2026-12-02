@@ -177,6 +177,63 @@ func TestNATSAuthCredentialsPrecedence(t *testing.T) {
 	})
 }
 
+func TestNATSAuthDefaultsTLSOnWhenAuthModeSet(t *testing.T) {
+	// tls_enabled is omitted. Authentication must turn the default on. An
+	// explicit tls_enabled=false stays false here; the connection layer still
+	// has to refuse that combination.
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{
+			name: "token",
+			raw:  "[nats]\nenabled = true\nauth_mode = token\ntoken = placeholder-nats-token\n",
+			want: true,
+		},
+		{
+			name: "credentials",
+			raw:  "[nats]\nenabled = true\nauth_mode = credentials\ncredentials_file = /placeholder.creds\n",
+			want: true,
+		},
+		{
+			name: "token exchange",
+			raw: `[nats]
+enabled = true
+auth_mode = token_exchange
+token_exchange_audiences = grafana-api
+
+[grpc_client_authentication]
+token = placeholder-bootstrap
+token_exchange_url = http://127.0.0.1/sign
+token_namespace = stacks-1
+`,
+			want: true,
+		},
+		{
+			name: "none stays off",
+			raw:  "[nats]\nenabled = true\nauth_mode = none\n",
+			want: false,
+		},
+		{
+			name: "explicit false is not rewritten",
+			raw:  "[nats]\nenabled = true\nauth_mode = token\ntoken = placeholder-nats-token\ntls_enabled = false\n",
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := NewCfg()
+			f, err := ini.Load([]byte(tc.raw))
+			require.NoError(t, err)
+			cfg.Raw = f
+
+			require.NoError(t, readNATSSettings(cfg))
+			require.Equal(t, tc.want, cfg.NATS.TLS.Enabled)
+		})
+	}
+}
+
 func TestNATSAuthTokenExchangeEnabled(t *testing.T) {
 	base := NATSAuthSettings{
 		TokenExchangeAudiences: []string{"us-nats"},
