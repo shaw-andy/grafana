@@ -12,11 +12,12 @@ import {
   type VizPanel,
 } from '@grafana/scenes';
 import { type OptionsPaneCategoryDescriptor } from 'app/features/dashboard/components/PanelEditor/OptionsPaneCategoryDescriptor';
+import { getRepeatLimitMessage } from 'app/features/dashboard/utils/repeatLimit';
 
 import { ConditionalRenderingGroup } from '../../conditional-rendering/group/ConditionalRenderingGroup';
 import { RepeatsUpdatedEvent, DashboardStateChangedEvent } from '../../sidebar/events';
 import { getCloneKey, getLocalVariableValueSet } from '../../utils/clone';
-import { getMultiVariableValues } from '../../utils/utils';
+import { getMultiVariableValues, type RepeatingObject } from '../../utils/utils';
 import { scrollCanvasElementIntoView } from '../layouts-shared/scrollCanvasElementIntoView';
 import { type DashboardLayoutItem } from '../types/DashboardLayoutItem';
 
@@ -30,6 +31,9 @@ export interface AutoGridItemState extends SceneObjectState {
   hideWhenNoData?: boolean;
   repeatedPanels?: VizPanel[];
   variableName?: string;
+  /** Variable values beyond MAX_REPEAT_VALUES that did not get a panel */
+  omittedRepeatValues?: number;
+  repeatLimitMessage?: string;
   isHidden?: boolean;
   conditionalRendering?: ConditionalRenderingGroup;
   repeatedConditionalRendering?: ConditionalRenderingGroup[];
@@ -41,7 +45,7 @@ export interface AutoGridItemState extends SceneObjectState {
   fitContent?: boolean;
 }
 
-export class AutoGridItem extends SceneObjectBase<AutoGridItemState> implements DashboardLayoutItem {
+export class AutoGridItem extends SceneObjectBase<AutoGridItemState> implements DashboardLayoutItem, RepeatingObject {
   public static Component = AutoGridItemRenderer;
 
   protected _variableDependency = new VariableDependencyConfig(this, {
@@ -112,9 +116,9 @@ export class AutoGridItem extends SceneObjectBase<AutoGridItemState> implements 
       return;
     }
 
-    const { values, texts } = getMultiVariableValues(variable);
+    const { values, texts, omittedCount } = getMultiVariableValues(variable, this);
 
-    if (isEqual(this._prevRepeatValues, values)) {
+    if (isEqual(this._prevRepeatValues, values) && (this.state.omittedRepeatValues ?? 0) === omittedCount) {
       return;
     }
 
@@ -162,9 +166,20 @@ export class AutoGridItem extends SceneObjectBase<AutoGridItemState> implements 
       this.state.conditionalRendering.setTarget(panelToRepeat);
     }
 
-    this.setState({ repeatedPanels, repeatedConditionalRendering });
+    this.setState({
+      repeatedPanels,
+      repeatedConditionalRendering,
+      omittedRepeatValues: omittedCount || undefined,
+      repeatLimitMessage: getRepeatLimitMessage(variable.state.name, omittedCount),
+    });
     this._prevRepeatValues = values;
     this.publishEvent(new RepeatsUpdatedEvent(this), true);
+  }
+
+  public refreshRepeat() {
+    if (this._prevRepeatValues) {
+      this.performRepeat();
+    }
   }
 
   public getPanelCount() {
@@ -176,6 +191,8 @@ export class AutoGridItem extends SceneObjectBase<AutoGridItemState> implements 
 
     if (!variableName) {
       stateUpdate.repeatedPanels = undefined;
+      stateUpdate.omittedRepeatValues = undefined;
+      stateUpdate.repeatLimitMessage = undefined;
     }
 
     if (this.state.body.state.$variables) {

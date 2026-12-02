@@ -9,12 +9,14 @@ import {
   type VariableValueSingle,
 } from '@grafana/scenes';
 import { Spinner } from '@grafana/ui';
+import { getRepeatLimitMessage } from 'app/features/dashboard/utils/repeatLimit';
 
 import { DashboardStateChangedEvent } from '../../sidebar/events';
 import { getCloneKey, getLocalVariableValueSet, getRepeatVariableValueSet } from '../../utils/clone';
 import { getRepeatLocalVariableValue } from '../../utils/getRepeatLocalVariableValue';
-import { dashboardLog, getMultiVariableValues } from '../../utils/utils';
+import { dashboardLog, getMultiVariableValues, refreshRepeats } from '../../utils/utils';
 import { filterSectionRepeatLocalVariables, getSectionBaseVariables } from '../../variables/utils';
+import { RepeatLimitNotice } from '../layouts-shared/RepeatLimitNotice';
 
 import { type RowItem } from './RowItem';
 import { type RowsLayoutManager } from './RowsLayoutManager';
@@ -26,7 +28,7 @@ interface Props {
 }
 
 export function RowItemRepeater({ row, variable }: Props) {
-  const { repeatedRows } = row.useState();
+  const { repeatedRows, repeatLimitMessage } = row.useState();
 
   // Subscribe to variable state changes and perform repeats when the variable changes.
   // Defer the initial performRowRepeats to the next macrotask so the parent SceneVariableSet
@@ -64,6 +66,7 @@ export function RowItemRepeater({ row, variable }: Props) {
       {repeatedRows?.map((rowClone) => (
         <rowClone.Component model={rowClone} key={rowClone.state.key!} />
       ))}
+      <RepeatLimitNotice message={repeatLimitMessage} />
     </>
   );
 }
@@ -79,10 +82,10 @@ export function performRowRepeats(variable: MultiValueVariable, row: RowItem, co
     return;
   }
 
-  const { values, texts } = getMultiVariableValues(variable);
+  const { values, texts, omittedCount } = getMultiVariableValues(variable, row);
   const prevValues = getPrevRepeatValues(row, variable.state.name);
 
-  if (!contentChanged && isEqual(prevValues, values)) {
+  if (!contentChanged && isEqual(prevValues, values) && (row.state.omittedRepeatValues ?? 0) === omittedCount) {
     dashboardLog.logger('RowItemRepeater', false, 'Skipped, values the same');
     return;
   }
@@ -98,6 +101,8 @@ export function performRowRepeats(variable: MultiValueVariable, row: RowItem, co
   const clonedRows: RowItem[] = [];
   const baseSectionVariables = getSectionBaseVariables(row);
 
+  refreshRepeats(row.getLayout());
+
   // Loop through variable values and create repeats
   for (let rowIndex = 0; rowIndex < variableValues.length; rowIndex++) {
     const isSourceRow = rowIndex === 0;
@@ -109,6 +114,8 @@ export function performRowRepeats(variable: MultiValueVariable, row: RowItem, co
           repeatSourceKey: row.state.key,
           repeatByVariable: undefined,
           repeatedRows: undefined,
+          omittedRepeatValues: undefined,
+          repeatLimitMessage: undefined,
           layout: undefined,
         });
 
@@ -149,7 +156,11 @@ export function performRowRepeats(variable: MultiValueVariable, row: RowItem, co
     }
   }
 
-  row.setState({ repeatedRows: clonedRows });
+  row.setState({
+    repeatedRows: clonedRows,
+    omittedRepeatValues: omittedCount || undefined,
+    repeatLimitMessage: getRepeatLimitMessage(variable.state.name, omittedCount),
+  });
   // Rehydrate from a stable parent subtree to keep duplicate var-* key mapping consistent.
   row.publishEvent(new NewSceneObjectAddedEvent(row.parent ?? row), true);
 }

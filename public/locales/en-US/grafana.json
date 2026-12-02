@@ -6155,6 +6155,9 @@
         "remove-panel": "Remove panel"
       }
     },
+    "repeat-limit": {
+      "message": "Repeating by {{variableName}} shows the first {{maxValues}} values. {{omittedCount}} more values were not rendered."
+    },
     "repeat-row-select": {
       "variable-options": {
         "label": {

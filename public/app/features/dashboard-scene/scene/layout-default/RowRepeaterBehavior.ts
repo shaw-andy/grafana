@@ -11,15 +11,19 @@ import {
   VariableDependencyConfig,
   type VariableValueSingle,
 } from '@grafana/scenes';
+import { getRepeatLimitMessage } from 'app/features/dashboard/utils/repeatLimit';
 
 import { getCloneKey, getLocalVariableValueSet } from '../../utils/clone';
-import { getMultiVariableValues } from '../../utils/utils';
+import { getMultiVariableValues, type RepeatingObject, refreshRepeats } from '../../utils/utils';
 
 interface RowRepeaterBehaviorState extends SceneObjectState {
   variableName: string;
+  /** Variable values beyond MAX_REPEAT_VALUES that did not get a row */
+  omittedRepeatValues?: number;
+  repeatLimitMessage?: string;
 }
 
-export class RowRepeaterBehavior extends SceneObjectBase<RowRepeaterBehaviorState> {
+export class RowRepeaterBehavior extends SceneObjectBase<RowRepeaterBehaviorState> implements RepeatingObject {
   protected _variableDependency = new VariableDependencyConfig(this, {
     variableNames: [this.state.variableName],
     onVariableUpdateCompleted: () => this.performRepeat(),
@@ -108,17 +112,22 @@ export class RowRepeaterBehavior extends SceneObjectBase<RowRepeaterBehaviorStat
 
     const rowToRepeat = this._getRow();
     const layout = this._getLayout();
-    const { values, texts } = getMultiVariableValues(variable);
+    const { values, texts, omittedCount } = getMultiVariableValues(variable, rowToRepeat);
 
     // Do nothing if values are the same
-    if (isEqual(this._prevRepeatValues, values) && !force) {
+    if (isEqual(this._prevRepeatValues, values) && (this.state.omittedRepeatValues ?? 0) === omittedCount && !force) {
       return;
     }
 
     this._prevRepeatValues = values;
+    this.setState({
+      omittedRepeatValues: omittedCount || undefined,
+      repeatLimitMessage: getRepeatLimitMessage(variable.state.name, omittedCount),
+    });
 
     this._clonedRows = [];
 
+    rowToRepeat.state.children.forEach((child) => refreshRepeats(child));
     const rowContent = rowToRepeat.state.children;
     const rowContentHeight = getRowContentHeight(rowContent);
 
@@ -192,6 +201,12 @@ export class RowRepeaterBehavior extends SceneObjectBase<RowRepeaterBehaviorStat
 
   public resetPrevRepeatValues() {
     this._prevRepeatValues = undefined;
+  }
+
+  public refreshRepeat() {
+    if (this._prevRepeatValues) {
+      this.performRepeat();
+    }
   }
 }
 

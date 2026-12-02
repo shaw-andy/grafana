@@ -10,6 +10,7 @@ import { renderMatchingSoloPanels, useSoloPanelContext } from '../../solo/SoloPa
 import { useDashboardState } from '../../utils/utils';
 import { SoloPanelContextValueWithSearchStringFilter } from '../PanelSearchLayout';
 import { PanelEditActionsWrapper } from '../edit-actions-popover/PanelEditActions';
+import { RepeatLimitNotice } from '../layouts-shared/RepeatLimitNotice';
 import { getIsLazy } from '../layouts-shared/utils';
 
 import { type DashboardGridItem, type RepeatDirection } from './DashboardGridItem';
@@ -47,7 +48,7 @@ function PanelWrapper({ panel, isLazy, containerRef, isSelected }: PanelWrapperP
 }
 
 export function DashboardGridItemRenderer({ model }: SceneComponentProps<DashboardGridItem>) {
-  const { repeatedPanels = [], itemHeight, variableName, body } = model.useState();
+  const { repeatedPanels = [], itemHeight, variableName, body, repeatLimitMessage } = model.useState();
   const soloPanelContext = useSoloPanelContext();
   const { preload } = useDashboardState(model);
   const isLazy = useMemo(() => getIsLazy(preload), [preload]);
@@ -77,6 +78,7 @@ export function DashboardGridItemRenderer({ model }: SceneComponentProps<Dashboa
       {repeatedPanels.map((panel) => (
         <PanelWrapper key={panel.state.key!} panel={panel} isLazy={isLazy} isSelected={isSourceSelected} />
       ))}
+      <RepeatLimitNotice message={repeatLimitMessage} overlay />
     </div>
   );
 }
@@ -94,6 +96,7 @@ function useLayoutStyle(direction: RepeatDirection, itemCount: number, maxPerRow
 
       return css({
         display: 'grid',
+        position: 'relative',
         height: '100%',
         width: '100%',
         gridTemplateColumns: `repeat(${columnCount}, 1fr)`,
@@ -112,6 +115,7 @@ function useLayoutStyle(direction: RepeatDirection, itemCount: number, maxPerRow
     // Vertical is a bit simpler
     return css({
       display: 'flex',
+      position: 'relative',
       height: '100%',
       width: '100%',
       flexDirection: 'column',

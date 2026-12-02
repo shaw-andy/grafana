@@ -4,6 +4,7 @@ import { locationUtil, store } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { config, locationService, logWarning } from '@grafana/runtime';
 import {
+  MultiValueVariable,
   NewSceneObjectAddedEvent,
   sceneGraph,
   type SceneObject,
@@ -26,7 +27,12 @@ import { SectionFiltersSet } from '../../settings/variables/SectionFiltersSet';
 import { cloneSectionVariableSet, removeRepeatLocalVariableFromSet } from '../../utils/clone';
 import { type PanelIdGenerator } from '../../utils/dashboardSceneGraph';
 import { trackDropItemCrossLayout } from '../../utils/tracking';
-import { getDashboardSceneFor, getSlugForRowOrTab, interpolateSectionTitle } from '../../utils/utils';
+import {
+  getDashboardSceneFor,
+  getSlugForRowOrTab,
+  interpolateSectionTitle,
+  type RepeatingObject,
+} from '../../utils/utils';
 import { AutoGridItem } from '../layout-auto-grid/AutoGridItem';
 import { AutoGridLayout } from '../layout-auto-grid/AutoGridLayout';
 import { AutoGridLayoutManager } from '../layout-auto-grid/AutoGridLayoutManager';
@@ -42,6 +48,7 @@ import { type LayoutParent } from '../types/LayoutParent';
 
 import { useSidebarOptions } from './RowItemEditor';
 import { RowItemRenderer } from './RowItemRenderer';
+import { performRowRepeats } from './RowItemRepeater';
 import { RowItems } from './RowItems';
 import { RowsLayoutManager } from './RowsLayoutManager';
 import { getRowSlugPath } from './scrollToRow';
@@ -56,13 +63,16 @@ export interface RowItemState extends SceneObjectState {
   conditionalRendering?: ConditionalRenderingGroup;
   repeatByVariable?: string;
   repeatedRows?: RowItem[];
+  /** Variable values beyond MAX_REPEAT_VALUES that did not get a row */
+  omittedRepeatValues?: number;
+  repeatLimitMessage?: string;
   /** Marks object as a repeated object and a key pointer to source object */
   repeatSourceKey?: string;
 }
 
 export class RowItem
   extends SceneObjectBase<RowItemState>
-  implements LayoutParent, BulkActionElement, EditableDashboardElement, DashboardDropTarget
+  implements LayoutParent, BulkActionElement, EditableDashboardElement, DashboardDropTarget, RepeatingObject
 {
   public static Component = RowItemRenderer;
 
@@ -301,12 +311,28 @@ export class RowItem
     this.setState({ fillScreen });
   }
 
+  public refreshRepeat() {
+    if (!this.state.repeatedRows) {
+      return;
+    }
+
+    const variable = this.state.repeatByVariable
+      ? sceneGraph.lookupVariable(this.state.repeatByVariable, this.parent ?? this)
+      : undefined;
+
+    if (variable instanceof MultiValueVariable) {
+      performRowRepeats(variable, this, false);
+    }
+  }
+
   public onChangeRepeat(repeat: string | undefined) {
     if (repeat) {
       this.setState({ repeatByVariable: repeat });
     } else {
       this.setState({
         repeatedRows: undefined,
+        omittedRepeatValues: undefined,
+        repeatLimitMessage: undefined,
         $variables: removeRepeatLocalVariableFromSet(this.state.$variables, this.state.repeatByVariable),
         repeatByVariable: undefined,
       });

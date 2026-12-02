@@ -47,6 +47,7 @@ import {
 import { getGridItemKeyForPanelId, getPanelIdForVizPanel, getVizPanelKeyForPanelId } from '../../utils/utils-panels';
 import { AutoGridItem } from '../layout-auto-grid/AutoGridItem';
 import { CanvasGridAddActions } from '../layouts-shared/CanvasGridAddActions';
+import { RepeatLimitNotice } from '../layouts-shared/RepeatLimitNotice';
 import { canGroupSelection } from '../layouts-shared/groupLayout';
 import { clearClipboard, getDashboardGridItemFromClipboard } from '../layouts-shared/paste';
 import { dashboardCanvasAddButtonHoverStyles } from '../layouts-shared/styles';
@@ -716,7 +717,19 @@ function SceneGridRowRenderer({ model }: SceneComponentProps<SceneGridRow>) {
     return model.state.children.map((child) => <child.Component model={child} key={child.state.key!} />);
   }
 
-  return <OriginalSceneGridRowRenderer model={model} />;
+  const repeater = model.state.$behaviors?.find((b) => b instanceof RowRepeaterBehavior);
+
+  return (
+    <>
+      <OriginalSceneGridRowRenderer model={model} />
+      {repeater && <RowRepeatLimitNotice repeater={repeater} />}
+    </>
+  );
+}
+
+function RowRepeatLimitNotice({ repeater }: { repeater: RowRepeaterBehavior }) {
+  const { repeatLimitMessage } = repeater.useState();
+  return <RepeatLimitNotice message={repeatLimitMessage} overlay />;
 }
 
 function getStyles(theme: GrafanaTheme2) {
