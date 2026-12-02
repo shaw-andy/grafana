@@ -386,6 +386,49 @@ describe('Policy', () => {
     const badge = screen.getByText('Imported');
     expect(badge).toBeInTheDocument();
   });
+
+  it('keeps each nested policy collapsed until that level is expanded', async () => {
+    const user = userEvent.setup();
+    const routeTree: RouteWithID = {
+      id: 'root',
+      receiver: 'root-receiver',
+      routes: [
+        {
+          id: 'child',
+          receiver: 'hidden-child-receiver',
+          routes: [{ id: 'grandchild', receiver: 'hidden-grandchild-receiver' }],
+        },
+      ],
+    };
+
+    renderPolicy(
+      <Policy
+        isDefaultPolicy
+        currentRoute={routeTree}
+        alertManagerSourceName={GRAFANA_RULES_SOURCE_NAME}
+        receivers={[
+          { name: 'root-receiver' },
+          { name: 'hidden-child-receiver' },
+          { name: 'hidden-grandchild-receiver' },
+        ]}
+        onEditPolicy={noop}
+        onAddPolicy={noop}
+        onDeletePolicy={noop}
+        onShowAlertInstances={noop}
+      />
+    );
+
+    expect(screen.getByTestId('am-root-route-container')).toBeInTheDocument();
+    expect(screen.queryByText('hidden-child-receiver')).not.toBeInTheDocument();
+    expect(screen.queryByText('hidden-grandchild-receiver')).not.toBeInTheDocument();
+    expect(screen.queryAllByTestId('am-route-container')).toHaveLength(0);
+
+    await user.click(screen.getByRole('button', { name: 'Expand' }));
+
+    expect(screen.getByText('hidden-child-receiver')).toBeInTheDocument();
+    expect(screen.queryByText('hidden-grandchild-receiver')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('am-route-container')).toHaveLength(1);
+  });
 });
 
 // Doesn't matter which path the routes use, it just needs to match the initialEntries history entry to render the element
