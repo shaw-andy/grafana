@@ -3,7 +3,7 @@
     image: ghcr.io/openzipkin/brave-example
     entrypoint: start-frontend
     ports:
-      - 8081:8081
+      - 127.0.0.1:8081:8081
     depends_on:
       backend:
         condition: service_healthy
@@ -18,5 +18,6 @@
         condition: service_started
   zipkin:
     image: openzipkin/zipkin:latest
+    # Zipkin has no authentication, so its UI and collector are only published on loopback.
     ports:
-      - "9411:9411"
+      - "127.0.0.1:9411:9411"
