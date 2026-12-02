@@ -68,9 +68,7 @@ func (esa *ExtSvcAccountsService) EnableExtSvcAccount(ctx context.Context, cmd *
 	ctx, span := esa.tracer.Start(ctx, "ExtSvcAccountsService.EnableExtSvcAccount")
 	defer span.End()
 
-	saName := sa.ExtSvcPrefix + slugify.Slugify(cmd.ExtSvcSlug)
-
-	saID, errRetrieve := esa.saSvc.RetrieveServiceAccountIdByName(ctx, cmd.OrgID, saName)
+	saID, errRetrieve := esa.retrieveExtSvcAccountID(ctx, cmd.OrgID, slugify.Slugify(cmd.ExtSvcSlug))
 	if errRetrieve != nil {
 		return errRetrieve
 	}
@@ -78,14 +76,37 @@ func (esa *ExtSvcAccountsService) EnableExtSvcAccount(ctx context.Context, cmd *
 	return esa.saSvc.EnableServiceAccount(ctx, cmd.OrgID, saID, cmd.Enabled)
 }
 
+// retrieveExtSvcAccountID returns the ID of the service account that belongs to the external service.
+// The name lookup can match other names on databases that compare text without case or accents,
+// so the account it returns is only used when its stored name and login are the reserved ones.
+func (esa *ExtSvcAccountsService) retrieveExtSvcAccountID(ctx context.Context, orgID int64, extSvcSlug string) (int64, error) {
+	saName := sa.ExtSvcPrefix + extSvcSlug
+
+	saID, err := esa.saSvc.RetrieveServiceAccountIdByName(ctx, orgID, saName)
+	if err != nil {
+		return 0, err
+	}
+
+	svcAcc, err := esa.saSvc.RetrieveServiceAccount(ctx, &sa.GetServiceAccountQuery{OrgID: orgID, ID: saID})
+	if err != nil {
+		return 0, err
+	}
+
+	if svcAcc.Name != saName || !sa.IsExternalServiceAccount(svcAcc.Login) {
+		esa.logger.FromContext(ctx).Warn("Ignoring service account that is not owned by the external service",
+			"service", extSvcSlug, "orgID", orgID, "saID", saID)
+		return 0, sa.ErrServiceAccountNotFound.Errorf("service account with name %s not found", saName)
+	}
+
+	return svcAcc.Id, nil
+}
+
 // HasExternalService returns whether an external service has been saved with that name.
 func (esa *ExtSvcAccountsService) HasExternalService(ctx context.Context, name string) (bool, error) {
 	ctx, span := esa.tracer.Start(ctx, "ExtSvcAccountsService.HasExternalService")
 	defer span.End()
 
-	saName := sa.ExtSvcPrefix + slugify.Slugify(name)
-
-	saID, errRetrieve := esa.saSvc.RetrieveServiceAccountIdByName(ctx, esa.defaultOrgID, saName)
+	saID, errRetrieve := esa.retrieveExtSvcAccountID(ctx, esa.defaultOrgID, slugify.Slugify(name))
 	if errRetrieve != nil && !errors.Is(errRetrieve, sa.ErrServiceAccountNotFound) {
 		return false, errRetrieve
 	}
@@ -205,7 +226,7 @@ func (esa *ExtSvcAccountsService) RemoveExtSvcAccount(ctx context.Context, orgID
 
 	ctxLogger := esa.logger.FromContext(ctx)
 
-	saID, errRetrieve := esa.saSvc.RetrieveServiceAccountIdByName(ctx, orgID, sa.ExtSvcPrefix+extSvcSlug)
+	saID, errRetrieve := esa.retrieveExtSvcAccountID(ctx, orgID, extSvcSlug)
 	if errRetrieve != nil && !errors.Is(errRetrieve, sa.ErrServiceAccountNotFound) {
 		return errRetrieve
 	}
@@ -244,7 +265,7 @@ func (esa *ExtSvcAccountsService) ManageExtSvcAccount(ctx context.Context, cmd *
 		return 0, nil
 	}
 
-	saID, errRetrieve := esa.saSvc.RetrieveServiceAccountIdByName(ctx, cmd.OrgID, sa.ExtSvcPrefix+cmd.ExtSvcSlug)
+	saID, errRetrieve := esa.retrieveExtSvcAccountID(ctx, cmd.OrgID, cmd.ExtSvcSlug)
 	if errRetrieve != nil && !errors.Is(errRetrieve, sa.ErrServiceAccountNotFound) {
 		return 0, errRetrieve
 	}

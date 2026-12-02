@@ -66,6 +66,17 @@ func setupTestEnv(t *testing.T) *TestEnv {
 	return env
 }
 
+// mockExtSvcAccount mocks the profile of the service account that belongs to the external service.
+func mockExtSvcAccount(env *TestEnv, orgID, saID int64, slug string) {
+	env.SaSvc.On("RetrieveServiceAccount", mock.Anything, &sa.GetServiceAccountQuery{OrgID: orgID, ID: saID}).
+		Return(&sa.ServiceAccountProfileDTO{
+			Id:    saID,
+			Name:  sa.ExtSvcPrefix + slug,
+			Login: sa.ExtSvcLoginPrefix(orgID) + slug,
+			OrgId: orgID,
+		}, nil)
+}
+
 func TestExtSvcAccountsService_ManageExtSvcAccount(t *testing.T) {
 	extSvcSlug := "grafana-test-app"
 	extSvcOrgID := int64(20)
@@ -92,6 +103,7 @@ func TestExtSvcAccountsService_ManageExtSvcAccount(t *testing.T) {
 			init: func(env *TestEnv) {
 				// A previous service account was attached to this slug
 				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, extSvcOrgID, sa.ExtSvcPrefix+extSvcSlug).Return(extSvcAccID, nil)
+				mockExtSvcAccount(env, extSvcOrgID, extSvcAccID, extSvcSlug)
 				env.SaSvc.On("EnableServiceAccount", mock.Anything, extSvcOrgID, extSvcAccID, false).Return(nil)
 				env.AcStore.On("SaveExternalServiceRole",
 					mock.Anything,
@@ -116,6 +128,7 @@ func TestExtSvcAccountsService_ManageExtSvcAccount(t *testing.T) {
 			init: func(env *TestEnv) {
 				// A previous service account was attached to this slug
 				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, extSvcOrgID, sa.ExtSvcPrefix+extSvcSlug).Return(extSvcAccID, nil)
+				mockExtSvcAccount(env, extSvcOrgID, extSvcAccID, extSvcSlug)
 				env.SaSvc.On("DeleteServiceAccount", mock.Anything, extSvcOrgID, extSvcAccID).Return(nil)
 				env.AcStore.On("DeleteExternalServiceRole", mock.Anything, extSvcSlug).Return(nil)
 			},
@@ -166,6 +179,7 @@ func TestExtSvcAccountsService_ManageExtSvcAccount(t *testing.T) {
 				// A previous service account was attached to this slug
 				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, extSvcOrgID, sa.ExtSvcPrefix+extSvcSlug).
 					Return(int64(11), nil)
+				mockExtSvcAccount(env, extSvcOrgID, int64(11), extSvcSlug)
 				env.SaSvc.On("EnableServiceAccount", mock.Anything, extSvcOrgID, int64(11), true).Return(nil)
 				env.AcStore.On("SaveExternalServiceRole",
 					mock.Anything,
@@ -237,6 +251,7 @@ func TestExtSvcAccountsService_SaveExternalService(t *testing.T) {
 				// A previous service account was attached to this slug
 				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, autoAssignOrgID, sa.ExtSvcPrefix+extSvcSlug).
 					Return(extSvcAccID, nil)
+				mockExtSvcAccount(env, autoAssignOrgID, extSvcAccID, extSvcSlug)
 				env.SaSvc.On("EnableServiceAccount", mock.Anything, autoAssignOrgID, extSvcAccID, false).Return(nil)
 				env.AcStore.On("SaveExternalServiceRole",
 					mock.Anything,
@@ -273,6 +288,7 @@ func TestExtSvcAccountsService_SaveExternalService(t *testing.T) {
 				// A previous service account was attached to this slug
 				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, autoAssignOrgID, sa.ExtSvcPrefix+extSvcSlug).
 					Return(extSvcAccID, nil)
+				mockExtSvcAccount(env, autoAssignOrgID, extSvcAccID, extSvcSlug)
 				env.SaSvc.On("DeleteServiceAccount", mock.Anything, autoAssignOrgID, extSvcAccID).Return(nil)
 				env.AcStore.On("DeleteExternalServiceRole", mock.Anything, extSvcSlug).Return(nil)
 				// A token was previously stored in the secret store
@@ -337,6 +353,7 @@ func TestExtSvcAccountsService_SaveExternalService(t *testing.T) {
 				// A previous service account was attached to this slug
 				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, autoAssignOrgID, sa.ExtSvcPrefix+extSvcSlug).
 					Return(int64(11), nil)
+				mockExtSvcAccount(env, autoAssignOrgID, int64(11), extSvcSlug)
 				env.AcStore.On("SaveExternalServiceRole",
 					mock.Anything,
 					mock.MatchedBy(func(cmd ac.SaveExternalServiceRoleCommand) bool {
@@ -369,6 +386,7 @@ func TestExtSvcAccountsService_SaveExternalService(t *testing.T) {
 				// A previous service account was attached to this slug
 				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, autoAssignOrgID, sa.ExtSvcPrefix+extSvcSlug).
 					Return(int64(11), nil)
+				mockExtSvcAccount(env, autoAssignOrgID, int64(11), extSvcSlug)
 				env.AcStore.On("SaveExternalServiceRole",
 					mock.Anything,
 					mock.MatchedBy(func(cmd ac.SaveExternalServiceRoleCommand) bool {
@@ -468,6 +486,7 @@ func TestExtSvcAccountsService_RemoveExtSvcAccount(t *testing.T) {
 				// A previous service account was attached to this slug
 				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, autoAssignOrgID, sa.ExtSvcPrefix+extSvcSlug).
 					Return(extSvcAccID, nil)
+				mockExtSvcAccount(env, autoAssignOrgID, extSvcAccID, extSvcSlug)
 				env.SaSvc.On("DeleteServiceAccount", mock.Anything, autoAssignOrgID, extSvcAccID).Return(nil)
 				env.AcStore.On("DeleteExternalServiceRole", mock.Anything, extSvcSlug).Return(nil)
 				// A token was previously stored in the secret store
