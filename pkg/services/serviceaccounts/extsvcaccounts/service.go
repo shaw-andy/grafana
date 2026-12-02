@@ -2,6 +2,8 @@ package extsvcaccounts
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 
@@ -68,7 +70,7 @@ func (esa *ExtSvcAccountsService) EnableExtSvcAccount(ctx context.Context, cmd *
 	ctx, span := esa.tracer.Start(ctx, "ExtSvcAccountsService.EnableExtSvcAccount")
 	defer span.End()
 
-	saName := sa.ExtSvcPrefix + slugify.Slugify(cmd.ExtSvcSlug)
+	saName := sa.ExtSvcPrefix + cmd.ExtSvcSlug
 
 	saID, errRetrieve := esa.saSvc.RetrieveServiceAccountIdByName(ctx, cmd.OrgID, saName)
 	if errRetrieve != nil {
@@ -83,7 +85,7 @@ func (esa *ExtSvcAccountsService) HasExternalService(ctx context.Context, name s
 	ctx, span := esa.tracer.Start(ctx, "ExtSvcAccountsService.HasExternalService")
 	defer span.End()
 
-	saName := sa.ExtSvcPrefix + slugify.Slugify(name)
+	saName := sa.ExtSvcPrefix + ExtSvcSlug(name)
 
 	saID, errRetrieve := esa.saSvc.RetrieveServiceAccountIdByName(ctx, esa.defaultOrgID, saName)
 	if errRetrieve != nil && !errors.Is(errRetrieve, sa.ErrServiceAccountNotFound) {
@@ -157,7 +159,7 @@ func (esa *ExtSvcAccountsService) SaveExternalService(ctx context.Context, cmd *
 		return nil, nil
 	}
 
-	slug := slugify.Slugify(cmd.Name)
+	slug := ExtSvcSlug(cmd.Name)
 
 	saID, err := esa.ManageExtSvcAccount(ctx, &sa.ManageExtSvcAccountCmd{
 		ExtSvcSlug:  slug,
@@ -196,7 +198,7 @@ func (esa *ExtSvcAccountsService) RemoveExternalService(ctx context.Context, nam
 	ctx, span := esa.tracer.Start(ctx, "ExtSvcAccountsService.RemoveExternalService")
 	defer span.End()
 
-	return esa.RemoveExtSvcAccount(ctx, esa.defaultOrgID, slugify.Slugify(name))
+	return esa.RemoveExtSvcAccount(ctx, esa.defaultOrgID, ExtSvcSlug(name))
 }
 
 func (esa *ExtSvcAccountsService) RemoveExtSvcAccount(ctx context.Context, orgID int64, extSvcSlug string) error {
@@ -505,7 +507,7 @@ func (esa *ExtSvcAccountsService) handlePluginStateChanged(ctx context.Context, 
 	ctxLogger.Debug("Plugin state changed", "pluginId", event.PluginId, "enabled", event.Enabled)
 
 	errEnable := esa.EnableExtSvcAccount(ctx, &sa.EnableExtSvcAccountCmd{
-		ExtSvcSlug: event.PluginId,
+		ExtSvcSlug: ExtSvcSlug(event.PluginId),
 		Enabled:    event.Enabled,
 		OrgID:      event.OrgId,
 	})
@@ -520,4 +522,31 @@ func (esa *ExtSvcAccountsService) handlePluginStateChanged(ctx context.Context, 
 
 func tokenName(extSvcSlug string) string {
 	return tokenNamePrefix + "-" + extSvcSlug
+}
+
+const hashedSlugLen = 40
+
+// ExtSvcSlug returns the identifier under which an external service's account, token, credentials and role are stored.
+// Distinct names must never share an identifier, otherwise one service would be handed another one's account.
+// slugify.Slugify is not injective, so it is only used for names it leaves unchanged. Every other name, and any
+// name shaped like a hashed identifier, is replaced by a hash of the full name. The result is always left unchanged
+// by slugify.Slugify, which the role store applies again.
+func ExtSvcSlug(name string) string {
+	if slugify.Slugify(name) == name && !isHashedSlug(name) {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])[:hashedSlugLen]
+}
+
+func isHashedSlug(s string) bool {
+	if len(s) != hashedSlugLen {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
