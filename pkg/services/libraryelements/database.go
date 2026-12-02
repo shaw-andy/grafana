@@ -124,23 +124,28 @@ func (l *LibraryElementService) CreateElement(c context.Context, signedInUser id
 		}
 	}
 
-	if cmd.FolderUID != nil && l.folderService != nil {
-		if *cmd.FolderUID == "" {
+	if l.folderService != nil {
+		switch {
+		case cmd.FolderUID != nil && *cmd.FolderUID == "":
 			cmd.FolderID = 0 // nolint:staticcheck // general/root folder
-		} else {
-			f, err := l.folderService.Get(c, &folder.GetFolderQuery{
-				OrgID:        signedInUser.GetOrgID(),
-				UID:          cmd.FolderUID,
-				SignedInUser: signedInUser,
-			})
+		case cmd.FolderUID != nil:
+			f, err := l.getDestinationFolder(c, signedInUser, &folder.GetFolderQuery{UID: cmd.FolderUID})
 			if err != nil {
 				return model.LibraryElementDTO{}, err
 			}
-			if f.ManagedBy == utils.ManagerKindRepo && !identity.IsProvisioningServiceIdentity(signedInUser) {
-				return model.LibraryElementDTO{}, model.ErrLibraryElementProvisionedFolder
-			}
 			// The k8s write path supplies only folder_uid. Align the legacy folder_id so
 			// folder_id-based reads don't misplace the panel in the general folder.
+			cmd.FolderID = f.ID // nolint:staticcheck
+		case cmd.FolderID != 0: // nolint:staticcheck
+			// Reads resolve the stored folder_id to a folder, so a legacy folderId must be
+			// checked against the folder it resolves to, and that folder's UID is what gets
+			// authorized and stored.
+			f, err := l.getDestinationFolder(c, signedInUser, &folder.GetFolderQuery{ID: &cmd.FolderID}) // nolint:staticcheck
+			if err != nil {
+				return model.LibraryElementDTO{}, err
+			}
+			resolvedUID := f.UID
+			cmd.FolderUID = &resolvedUID
 			cmd.FolderID = f.ID // nolint:staticcheck
 		}
 	}
@@ -604,6 +609,21 @@ func (l *LibraryElementService) handleFolderIDPatches(ctx context.Context, eleme
 	return nil
 }
 
+// getDestinationFolder looks up the folder a library element is being written to and
+// refuses repository-managed folders unless the caller is the provisioning identity.
+func (l *LibraryElementService) getDestinationFolder(c context.Context, signedInUser identity.Requester, query *folder.GetFolderQuery) (*folder.Folder, error) {
+	query.OrgID = signedInUser.GetOrgID()
+	query.SignedInUser = signedInUser
+	f, err := l.folderService.Get(c, query)
+	if err != nil {
+		return nil, err
+	}
+	if f.ManagedBy == utils.ManagerKindRepo && !identity.IsProvisioningServiceIdentity(signedInUser) {
+		return nil, model.ErrLibraryElementProvisionedFolder
+	}
+	return f, nil
+}
+
 // patchLibraryElement updates a Library Element.
 func (l *LibraryElementService) PatchLibraryElement(c context.Context, signedInUser identity.Requester, cmd model.PatchLibraryElementCommand, uid string) (model.LibraryElementDTO, error) {
 	var dto model.LibraryElementDTO
@@ -611,17 +631,11 @@ func (l *LibraryElementService) PatchLibraryElement(c context.Context, signedInU
 		return model.LibraryElementDTO{}, err
 	}
 
-	if cmd.FolderUID != nil {
-		f, err := l.folderService.Get(c, &folder.GetFolderQuery{
-			OrgID:        signedInUser.GetOrgID(),
-			UID:          cmd.FolderUID,
-			SignedInUser: signedInUser,
-		})
+	switch {
+	case cmd.FolderUID != nil:
+		f, err := l.getDestinationFolder(c, signedInUser, &folder.GetFolderQuery{UID: cmd.FolderUID})
 		if err != nil {
 			return model.LibraryElementDTO{}, err
-		}
-		if f.ManagedBy == utils.ManagerKindRepo && !identity.IsProvisioningServiceIdentity(signedInUser) {
-			return model.LibraryElementDTO{}, model.ErrLibraryElementProvisionedFolder
 		}
 		// The k8s write path supplies only folder_uid. Align the legacy folder_id so
 		// handleFolderIDPatches doesn't treat the panel as moving to the general folder.
@@ -630,7 +644,23 @@ func (l *LibraryElementService) PatchLibraryElement(c context.Context, signedInU
 		} else {
 			cmd.FolderID = f.ID // nolint:staticcheck
 		}
+	case cmd.FolderID == 0: // nolint:staticcheck
+		generalUID := ""
+		cmd.FolderUID = &generalUID
+	case cmd.FolderID != -1: // nolint:staticcheck
+		// -1 means folderId was not sent. Any other legacy folderId moves the panel, so
+		// it is resolved once here and the resolved folder's UID is what gets authorized
+		// and stored below, instead of looking the id up again inside the transaction.
+		f, err := l.getDestinationFolder(c, signedInUser, &folder.GetFolderQuery{ID: &cmd.FolderID}) // nolint:staticcheck
+		if err != nil {
+			return model.LibraryElementDTO{}, err
+		}
+		resolvedUID := f.UID
+		cmd.FolderUID = &resolvedUID
+		cmd.FolderID = f.ID // nolint:staticcheck
+	}
 
+	if cmd.FolderUID != nil {
 		// The destination folder must allow the caller to create library
 		// panels there. The route-level authorize guard only checks
 		// library.panels:write on the element itself, so without this check
