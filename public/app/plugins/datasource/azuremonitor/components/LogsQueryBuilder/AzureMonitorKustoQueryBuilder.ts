@@ -4,6 +4,26 @@ import {
   type BuilderQueryEditorWhereExpressionItems,
   type BuilderQueryExpression,
 } from '../../dataquery.gen';
+import { isKustoEntityName, kustoIdentifier, kustoString } from '../../utils/kusto';
+
+const COMPARISON_OPERATORS = new Set([
+  '==',
+  '!=',
+  '>',
+  '<',
+  '>=',
+  '<=',
+  'contains',
+  '!contains',
+  'startswith',
+  'endswith',
+  'has',
+  'between',
+]);
+
+const FUNCTION_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+const columnRef = (name: string) => (name === '*' ? name : kustoIdentifier(name));
 
 const isNestedExpression = (
   exp: BuilderQueryEditorWhereExpression | BuilderQueryEditorWhereExpressionItems
@@ -34,8 +54,13 @@ const buildCondition = (
   if (isNestedExpression(exp)) {
     const { name: op, value } = exp.operator;
     const { name: prop } = exp.property;
-    const escapedValue = String(value).replace(/'/g, "''");
-    return op === '$__timeFilter' ? `$__timeFilter(${prop})` : `${prop} ${op} '${escapedValue}'`;
+    if (op === '$__timeFilter') {
+      return isKustoEntityName(prop) ? `$__timeFilter(${prop})` : '$__timeFilter()';
+    }
+    if (!COMPARISON_OPERATORS.has(op)) {
+      return;
+    }
+    return `${columnRef(prop)} ${op} ${kustoString(String(value))}`;
   }
 
   return;
@@ -62,7 +87,7 @@ const appendWhere = (
 const appendProject = (builderQuery: BuilderQueryExpression, phrases: string[]) => {
   const selectedColumns = builderQuery.columns?.columns || [];
   if (selectedColumns.length > 0 && selectedColumns[0] !== '__all_columns__') {
-    phrases.push(`project ${selectedColumns.join(', ')}`);
+    phrases.push(`project ${selectedColumns.map(kustoIdentifier).join(', ')}`);
   }
 };
 
@@ -73,24 +98,30 @@ const appendSummarize = (builderQuery: BuilderQueryExpression, phrases: string[]
   }
 
   const reduceExprs = builderQuery.reduce?.expressions ?? [];
-  const groupBy = builderQuery.groupBy?.expressions?.map((exp) => exp.property?.name).filter(Boolean) ?? [];
+  const groupBy =
+    builderQuery.groupBy?.expressions
+      ?.map((exp) => exp.property?.name)
+      .filter((name): name is string => Boolean(name))
+      .map(kustoIdentifier) ?? [];
 
   const summarizeParts = reduceExprs
     .map((expr) => {
-      if (!expr.reduce?.name) {
+      if (!expr.reduce?.name || !FUNCTION_NAME.test(expr.reduce.name)) {
         return;
       }
 
       const func = expr.reduce.name;
 
       if (func === 'percentile') {
-        const percentileValue = expr.parameters?.[0]?.value;
+        const percentileValue = Number(expr.parameters?.[0]?.value);
         const column = expr.parameters?.[1]?.value ?? expr.property?.name ?? '';
-        return column ? `percentile(${column},${percentileValue})` : null;
+        return column && Number.isFinite(percentileValue)
+          ? `percentile(${kustoIdentifier(column)},${percentileValue})`
+          : null;
       }
 
       const column = expr.property?.name ?? '';
-      return func === 'count' ? 'count()' : column ? `${func}(${column})` : func;
+      return func === 'count' ? 'count()' : column ? `${func}(${kustoIdentifier(column)})` : func;
     })
     .filter(Boolean);
 
@@ -112,15 +143,21 @@ const appendOrderBy = (builderQuery: BuilderQueryExpression, phrases: string[]) 
     return;
   }
 
-  const clauses = orderBy.map((order) => `${order.property?.name} ${order.order}`).filter(Boolean);
+  const clauses = orderBy
+    .filter((order) => order.property?.name)
+    .map((order) => {
+      const direction = order.order === 'asc' || order.order === 'desc' ? ` ${order.order}` : '';
+      return `${kustoIdentifier(order.property.name)}${direction}`;
+    });
   if (clauses.length > 0) {
     phrases.push(`order by ${clauses.join(', ')}`);
   }
 };
 
 const appendLimit = (builderQuery: BuilderQueryExpression, phrases: string[]) => {
-  if (builderQuery.limit && builderQuery.limit > 0) {
-    phrases.push(`limit ${builderQuery.limit}`);
+  const limit = Math.floor(Number(builderQuery.limit));
+  if (Number.isFinite(limit) && limit > 0) {
+    phrases.push(`limit ${limit}`);
   }
 };
 
@@ -131,7 +168,7 @@ const toQuery = (builderQuery: BuilderQueryExpression): string => {
   }
 
   const phrases: string[] = [];
-  phrases.push(from.property.name);
+  phrases.push(kustoIdentifier(from.property.name));
 
   appendWhere(phrases, timeFilter, fuzzySearch, where);
   appendProject(builderQuery, phrases);

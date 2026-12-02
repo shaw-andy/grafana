@@ -6,7 +6,7 @@ import { DataSourceWithBackend, getTemplateSrv, type TemplateSrv } from '@grafan
 
 import ResponseParser from '../azure_monitor/response_parser';
 import { getCredentials } from '../credentials';
-import { AzureQueryType } from '../dataquery.gen';
+import { AzureQueryType, LogsEditorMode } from '../dataquery.gen';
 import { type AzureMonitorQuery } from '../types/query';
 import {
   type AzureMonitorDataSourceJsonData,
@@ -18,6 +18,7 @@ import {
   type Subscription,
 } from '../types/types';
 import { fetchAllArmPages, interpolateVariable, routeNames } from '../utils/common';
+import { interpolateKustoQuery } from '../utils/kusto';
 
 import { transformMetadataToKustoSchema } from './utils';
 
@@ -119,7 +120,9 @@ export default class AzureLogAnalyticsDatasource extends DataSourceWithBackend<
         workspace = this.firstWorkspace;
       }
 
-      const query = this.templateSrv.replace(item.query, scopedVars, interpolateVariable);
+      const query = interpolateKustoQuery(this.templateSrv, item.query, scopedVars, {
+        identifiersInCode: item.mode === LogsEditorMode.Builder && item.builderQuery !== undefined,
+      });
 
       return {
         ...target,
@@ -143,7 +146,7 @@ export default class AzureLogAnalyticsDatasource extends DataSourceWithBackend<
     if (target.queryType === AzureQueryType.AzureTraces && target.azureTraces) {
       item = target.azureTraces;
       const resources = this.expandResourcesForMultipleVariables(item.resources, scopedVars);
-      const query = this.templateSrv.replace(item.query, scopedVars, interpolateVariable);
+      const query = interpolateKustoQuery(this.templateSrv, item.query, scopedVars);
       const traceTypes = item.traceTypes?.map((t) => this.templateSrv.replace(t, scopedVars));
       const filters = (item.filters ?? [])
         .filter((f) => !!f.property)

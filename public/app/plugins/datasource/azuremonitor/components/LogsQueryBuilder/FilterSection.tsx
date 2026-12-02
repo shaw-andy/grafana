@@ -17,6 +17,7 @@ import {
 import type Datasource from '../../datasource';
 import { type AzureLogAnalyticsMetadataColumn } from '../../types/logAnalyticsMetadata';
 import { type AzureMonitorQuery } from '../../types/query';
+import { kustoIdentifier } from '../../utils/kusto';
 
 import { FilterItem } from './FilterItem';
 import { type BuildAndUpdateOptions } from './utils';
@@ -159,12 +160,12 @@ export const FilterSection: React.FC<FilterSectionProps> = ({
   const getFilterValues = async (filter: BuilderQueryEditorWhereExpressionItems) => {
     const from = timeRange?.from?.toISOString();
     const to = timeRange?.to?.toISOString();
-    const timeColumn = query.azureLogAnalytics?.timeColumn || 'TimeGenerated';
+    const timeColumn = kustoIdentifier(query.azureLogAnalytics?.timeColumn || 'TimeGenerated');
 
     const kustoQuery = `
-    ${query.azureLogAnalytics?.builderQuery?.from?.property.name}
+    ${kustoIdentifier(query.azureLogAnalytics?.builderQuery?.from?.property.name ?? '')}
     | where ${timeColumn} >= datetime(${from}) and ${timeColumn} <= datetime(${to})
-    | distinct ${filter.property.name}
+    | distinct ${kustoIdentifier(filter.property.name)}
     | limit 1000
   `;
 
