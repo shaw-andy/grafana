@@ -9,7 +9,6 @@ import (
 
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/serverlock"
-	"github.com/grafana/grafana/pkg/infra/slugify"
 	"github.com/grafana/grafana/pkg/services/extsvcauth"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/serviceaccounts/extsvcaccounts"
@@ -63,9 +62,14 @@ func (r *Registry) CleanUpOrphanedExternalServices(ctx context.Context) error {
 			errCleanUp = err
 			return
 		}
+		// Names in store are slugs, compare them with the slugs of the services registered this time.
+		registered := make(map[string]bool, len(r.extSvcProviders))
+		for name := range r.extSvcProviders {
+			registered[extsvcaccounts.ExtSvcSlug(name)] = true
+		}
 		for name, provider := range extsvcs {
 			// The service did not register this time. Removed.
-			if _, ok := r.extSvcProviders[slugify.Slugify(name)]; !ok {
+			if !registered[name] {
 				r.logger.Info("Detected removed External Service", "service", name, "provider", provider)
 				switch provider {
 				case extsvcauth.ServiceAccounts:
@@ -86,7 +90,7 @@ func (r *Registry) CleanUpOrphanedExternalServices(ctx context.Context) error {
 
 // HasExternalService returns whether an external service has been saved with that name.
 func (r *Registry) HasExternalService(ctx context.Context, name string) (bool, error) {
-	_, ok := r.extSvcProviders[slugify.Slugify(name)]
+	_, ok := r.extSvcProviders[name]
 	return ok, nil
 }
 
@@ -105,7 +109,7 @@ func (r *Registry) GetExternalServiceNames(ctx context.Context) ([]string, error
 
 // RemoveExternalService removes an external service and its associated resources from the database (ex: service account, token).
 func (r *Registry) RemoveExternalService(ctx context.Context, name string) error {
-	provider, ok := r.extSvcProviders[slugify.Slugify(name)]
+	provider, ok := r.extSvcProviders[name]
 	if !ok {
 		r.logger.Debug("external service not found", "service", name)
 		return nil
@@ -142,7 +146,7 @@ func (r *Registry) SaveExternalService(ctx context.Context, cmd *extsvcauth.Exte
 	err := r.serverLock.LockExecuteAndReleaseWithRetries(ctx, lockName, lockTimeConfig, func(ctx context.Context) {
 		// Record provider in case of removal
 		r.lock.Lock()
-		r.extSvcProviders[slugify.Slugify(cmd.Name)] = cmd.AuthProvider
+		r.extSvcProviders[cmd.Name] = cmd.AuthProvider
 		r.lock.Unlock()
 
 		switch cmd.AuthProvider {
