@@ -260,8 +260,10 @@ func validateOnUpdate(ctx context.Context,
 		}
 	}
 
-	// if by moving a folder we exceed the max depth just from its parents + itself, return an error
-	if len(info.Items) > maxDepth+1 {
+	// info holds the new parent and its ancestors, so the moved folder lands one level below it.
+	// validateOnCreate accepts at most maxDepth+1 entries including the folder itself, so the new
+	// parent may hold at most maxDepth.
+	if len(info.Items) > maxDepth {
 		return folder.ErrMaximumDepthReached.Errorf("maximum folder depth reached")
 	}
 	// To try to save some computation, get the parents of the old parent (this is typically cheaper
@@ -275,11 +277,8 @@ func validateOnUpdate(ctx context.Context,
 	// Now comes the more expensive part: we need to check if moving this folder will cause
 	// any descendant folders to exceed the max depth.
 	//
-	// Calculate the maximum allowed subtree depth after the move.
+	// Calculate the maximum allowed subtree depth after the move, counting the moved folder itself.
 	allowedDepth := (maxDepth + 1) - len(info.Items)
-	if allowedDepth <= 0 {
-		return nil
-	}
 
 	return checkSubtreeDepth(ctx, searcher, obj.Namespace, obj.Name, allowedDepth, maxDepth)
 }
@@ -472,18 +471,17 @@ func canSkipChildrenCheck(ctx context.Context, oldFolder utils.GrafanaMetaAccess
 // 2. batches all those children into one request to get their children
 // 3. continues depth-first (batching still) until max depth or violation
 // 4. only fetches more siblings after fully exploring current batch
+//
+// remainingDepth counts the levels still allowed, including the folders in the current batch, so
+// any children found at a remaining depth of 1 or less exceed the max depth.
 func checkSubtreeDepth(ctx context.Context, searcher resourcepb.ResourceIndexClient, namespace string, folderUID string, remainingDepth int, maxDepth int) error {
-	if remainingDepth <= 0 {
-		return nil
-	}
-
 	// Start with the folder being moved
 	return checkSubtreeDepthBatched(ctx, searcher, namespace, []string{folderUID}, remainingDepth, maxDepth)
 }
 
 // checkSubtreeDepthBatched checks depth for a batch of folders at the same level
 func checkSubtreeDepthBatched(ctx context.Context, searcher resourcepb.ResourceIndexClient, namespace string, parentUIDs []string, remainingDepth int, maxDepth int) error {
-	if remainingDepth <= 0 || len(parentUIDs) == 0 {
+	if len(parentUIDs) == 0 {
 		return nil
 	}
 
@@ -508,7 +506,7 @@ func checkSubtreeDepthBatched(ctx context.Context, searcher resourcepb.ResourceI
 		}
 
 		// if we are at the last allowed depth and children exist, we will hit the max
-		if remainingDepth == 1 {
+		if remainingDepth <= 1 {
 			return folder.ErrMaximumDepthReached.Errorf("maximum folder depth %d would be exceeded after move", maxDepth)
 		}
 
@@ -523,7 +521,8 @@ func checkSubtreeDepthBatched(ctx context.Context, searcher resourcepb.ResourceI
 		offset += pageSize
 	}
 
-	return nil
+	// The page cap stopped the scan before every child was checked, so the depth is unverified.
+	return folder.ErrMaximumDepthReached.Errorf("unable to verify folder depth after move, maximum depth is %d", maxDepth)
 }
 
 // getChildrenBatch fetches children for multiple parents
