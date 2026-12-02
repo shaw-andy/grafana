@@ -224,6 +224,36 @@ describe('setupFaroPageMeta', () => {
     });
   });
 
+  it('does not copy the auth_token query parameter into the Faro page URL', () => {
+    setReferrer('');
+    const credential = 'placeholder-token';
+    const originalHref = window.location.href;
+    const pageUrl = () => setPage.mock.calls.at(-1)?.[0].url as string;
+
+    window.history.replaceState({}, '', `/d/abc?orgId=1&auth_token=${credential}`);
+    const refresh = setupFaroPageMeta(faro);
+    expect(pageUrl()).not.toContain(credential);
+    expect(pageUrl()).not.toContain('auth_token');
+    expect(pageUrl()).toContain('/d/abc');
+
+    window.history.replaceState({}, '', `/d/xyz?orgId=1&auth_token=${credential}&from=now-6h`);
+    navigate({ pathname: '/d/xyz' });
+    expect(pageUrl()).not.toContain(credential);
+    expect(pageUrl()).not.toContain('auth_token');
+    expect(pageUrl()).toContain('/d/xyz');
+
+    window.history.replaceState({}, '', `/d/xyz?auth_token=${credential}`);
+    const rotatedStart = SESSION_START + 60_000;
+    getSession.mockReturnValue({ id: 'session-2' });
+    mockStoredSessions({ sessionId: 'session-2', started: rotatedStart });
+    refresh();
+    expect(pageUrl()).not.toContain(credential);
+    expect(pageUrl()).not.toContain('auth_token');
+    expect(pageUrl()).toContain('/d/xyz');
+
+    window.history.replaceState({}, '', originalHref);
+  });
+
   describe('refresh callback (session rotation without navigation)', () => {
     it('re-anchors sessionStart without shifting the navigation chain', () => {
       setReferrer('');
