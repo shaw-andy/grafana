@@ -112,27 +112,28 @@ func List[T metav1.Object](
 	res.Continue = first.Continue
 	res.RV = first.RV
 
-outer:
-	for len(res.Items) < int(p.Limit) && res.Continue != 0 {
+	// Continue tokens are row ids that only grow, so a token that does not
+	// move past the one just used would make every further query identical.
+	used := p.Continue
+	for len(res.Items) < int(p.Limit) && res.Continue != 0 && res.Continue > used {
+		used = res.Continue
 		// FIXME: it is not optimal to reduce the amout we look for here but it is the easiest way to
 		// correctly handle pagination and continue tokens
-		r, err := fn(ctx, ns, Pagination{Limit: p.Limit - int64(len(res.Items)), Continue: res.Continue})
+		r, err := fn(ctx, ns, Pagination{Limit: p.Limit - int64(len(res.Items)), Continue: used})
 		if err != nil {
 			return nil, err
 		}
 
 		for _, item := range r.Items {
-			if len(res.Items) == int(p.Limit) {
-				res.Continue = r.Continue
-				break outer
-			}
-
 			if !check(item.GetName(), "") {
 				continue
 			}
-
 			res.Items = append(res.Items, item)
 		}
+
+		// Always take this page's token, even when every row was filtered out,
+		// so the next query starts after the rows already examined.
+		res.Continue = r.Continue
 	}
 
 	return res, nil
