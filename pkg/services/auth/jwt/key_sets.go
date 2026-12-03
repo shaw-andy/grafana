@@ -389,6 +389,12 @@ func (ks *keySetHTTP) getCacheExpiration(cacheControl string) time.Duration {
 		return cacheDuration
 	}
 
+	for part := range strings.SplitSeq(cacheControl, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), "no-store") {
+			return 0
+		}
+	}
+
 	parts := strings.SplitSeq(cacheControl, ",")
 	for part := range parts {
 		part = strings.ToLower(strings.TrimSpace(part))

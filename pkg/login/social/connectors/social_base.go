@@ -369,6 +369,12 @@ func getCacheExpiration(header string) time.Duration {
 		return defaultCacheExpiration
 	}
 
+	for v := range strings.SplitSeq(header, ",") {
+		if strings.EqualFold(strings.TrimSpace(v), "no-store") {
+			return 0
+		}
+	}
+
 	// Cache-Control: public, max-age=14400 (or "max-age = 14400" with spaces)
 	cacheControl := strings.SplitSeq(header, ",")
 	for v := range cacheControl {
