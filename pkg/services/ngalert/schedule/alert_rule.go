@@ -490,7 +490,7 @@ func (a *alertRule) evaluate(ctx context.Context, e *Evaluation, span trace.Span
 	)
 	if errors.Is(procErr, state.ErrNotReady) {
 		logger.Warn("Skip processing evaluation results because the state cache is not ready")
-		a.metrics.EvaluationMissed.WithLabelValues(fmt.Sprint(a.key.OrgID), e.rule.Title, "state_not_warmed").Inc()
+		a.metrics.EvaluationMissed.WithLabelValues(fmt.Sprint(a.key.OrgID), "state_not_warmed").Inc()
 		return nil
 	}
 	processDuration.Observe(a.clock.Now().Sub(start).Seconds())

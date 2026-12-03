@@ -534,7 +534,7 @@ func TestRuleRoutine_GatedUntilWarmed(t *testing.T) {
 
 		// ...and the skipped processing is counted with the not-warmed reason.
 		require.Equal(t, 1.0, testutil.ToFloat64(
-			sch.metrics.EvaluationMissed.WithLabelValues(orgID, rule.Title, "state_not_warmed")))
+			sch.metrics.EvaluationMissed.WithLabelValues(orgID, "state_not_warmed")))
 	})
 }
 
