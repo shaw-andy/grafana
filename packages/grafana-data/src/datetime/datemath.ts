@@ -15,6 +15,9 @@ import {
 
 const units: string[] = ['y', 'M', 'w', 'd', 'h', 'm', 's', 'Q'] satisfies DurationUnit[];
 const MAX_MATH_TOKEN_DIGITS = 5;
+// Time strings come from saved dashboards and URLs and are parsed on the main thread, so the
+// number of steps has to be bounded as well as the size of each number.
+const MAX_MATH_OPERATIONS = 10;
 
 export const isDurationUnit = (value: string): value is DurationUnit => {
   return units.includes(value);
@@ -153,6 +156,9 @@ export function parseDateMath(
   fiscalYearStartMonth = 0
 ): DateTime | undefined {
   const strippedMathString = mathString.replace(/\s/g, '');
+  if (exceedsMathOperationLimit(strippedMathString)) {
+    return undefined;
+  }
   const result = dateTime(time);
   let i = 0;
   const len = strippedMathString.length;
@@ -227,6 +233,17 @@ export function parseDateMath(
     }
   }
   return result;
+}
+
+function exceedsMathOperationLimit(mathString: string): boolean {
+  let operations = 0;
+  for (let i = 0; i < mathString.length; i++) {
+    const c = mathString.charAt(i);
+    if ((c === '+' || c === '-' || c === '/') && ++operations > MAX_MATH_OPERATIONS) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function roundToFiscal(fyStartMonth: number, dateTime: DateTime, unit: string, roundUp: boolean | undefined) {

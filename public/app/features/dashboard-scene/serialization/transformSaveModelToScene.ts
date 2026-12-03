@@ -67,6 +67,7 @@ import { createVariablesForDashboard, createVariablesForSnapshot } from '../util
 
 import { getAngularPanelMigrationHandler } from './angularMigration';
 import { GRAFANA_DATASOURCE_REF } from './const';
+import { getValidNowDelay, getValidTime } from './shared/timeSettings';
 
 type LayoutCreator = (panels: PanelModel[], preload?: boolean) => DashboardLayoutManager;
 
@@ -426,12 +427,12 @@ export function createDashboardSceneFromDashboardModel(
       preferences:
         targetVersion === 'v2' ? { defaultLayoutTemplate: DefaultGridLayoutManager.createEmpty() } : undefined,
       $timeRange: new SceneTimeRange({
-        from: oldModel.time.from,
-        to: oldModel.time.to,
+        from: getValidTime(oldModel.time.from, 'now-6h'),
+        to: getValidTime(oldModel.time.to, 'now'),
         fiscalYearStartMonth: oldModel.fiscalYearStartMonth,
         timeZone: oldModel.timezone,
         weekStart: isWeekStart(oldModel.weekStart) ? oldModel.weekStart : undefined,
-        UNSAFE_nowDelay: oldModel.timepicker?.nowDelay,
+        UNSAFE_nowDelay: getValidNowDelay(oldModel.timepicker?.nowDelay),
       }),
       $variables: variables,
       $behaviors: behaviorList,

@@ -1,6 +1,6 @@
 import { omit } from 'lodash';
 
-import { type AnnotationQuery, getDataSourceRef, isEmptyObject, type TimeRange } from '@grafana/data';
+import { type AnnotationQuery, dateMath, getDataSourceRef, isEmptyObject, type TimeRange } from '@grafana/data';
 import { config, getDataSourceSrv } from '@grafana/runtime';
 import { ExpressionDatasourceRef } from '@grafana/runtime/internal';
 import {
@@ -70,7 +70,7 @@ import { getPanelIdForVizPanel } from '../utils/utils-panels';
 import { type DSReferencesMapping } from './DashboardSceneSerializer';
 import { transformV1ToV2AnnotationQuery } from './annotations';
 import { sceneVariablesSetToSchemaV2Variables } from './sceneVariablesSetToVariables';
-import { buildTimeSettingsSpec } from './shared/timeSettings';
+import { buildTimeSettingsSpec, getValidNowDelay } from './shared/timeSettings';
 import { colorIdEnumToColorIdV2, transformCursorSynctoEnum } from './transformToV2TypesUtils';
 // FIXME: This is temporary to avoid creating partial types for all the new schema, it has some performance implications, but it's fine for now
 type DeepPartial<T> = T extends object
@@ -929,6 +929,12 @@ export function validateDashboardSchemaV2(dash: unknown): dash is DashboardV2Spe
   if (!('to' in timeSettings) || typeof timeSettings.to !== 'string') {
     throw new Error('To is not a string');
   }
+  if (dateMath.isMathString(timeSettings.from) && !dateMath.isValid(timeSettings.from)) {
+    throw new Error('From is not a valid time');
+  }
+  if (dateMath.isMathString(timeSettings.to) && !dateMath.isValid(timeSettings.to)) {
+    throw new Error('To is not a valid time');
+  }
   if (!('autoRefresh' in timeSettings) || typeof timeSettings.autoRefresh !== 'string') {
     throw new Error('AutoRefresh is not a string');
   }
@@ -962,8 +968,13 @@ export function validateDashboardSchemaV2(dash: unknown): dash is DashboardV2Spe
       throw new Error('WeekStart should be one of "saturday", "sunday" or "monday"');
     }
   }
-  if ('nowDelay' in timeSettings && timeSettings.nowDelay !== undefined && typeof timeSettings.nowDelay !== 'string') {
-    throw new Error('NowDelay is not a string');
+  if ('nowDelay' in timeSettings && timeSettings.nowDelay !== undefined) {
+    if (typeof timeSettings.nowDelay !== 'string') {
+      throw new Error('NowDelay is not a string');
+    }
+    if (getValidNowDelay(timeSettings.nowDelay) === undefined) {
+      throw new Error('NowDelay is not a valid time span');
+    }
   }
   if (
     'fiscalYearStartMonth' in timeSettings &&

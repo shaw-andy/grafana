@@ -413,8 +413,9 @@ export const QueryGroupOptionsEditor = React.memo(({ options, dataSource, data, 
 
 QueryGroupOptionsEditor.displayName = 'QueryGroupOptionsEditor';
 
+// Panel overrides also accept rounded ranges such as `now-5d/d` or `1w/w`, not just a single span.
 function timeRangeValidation(value: string | null) {
-  return !value || rangeUtil.isValidTimeSpan(value);
+  return !value || rangeUtil.isValidTimeSpan(value) || !rangeUtil.describeTextRange(value).invalid;
 }
 
 function emptyToNull(value: string) {
