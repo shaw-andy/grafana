@@ -1332,6 +1332,10 @@ func (dr *DashboardServiceImpl) GetDashboardUIDByID(ctx context.Context, query *
 		return nil, dashboards.ErrDashboardNotFound
 	}
 
+	// The lookup runs as the service identity: callers use a miss to treat the ID as
+	// free, which must not depend on whether the caller can read the dashboard that
+	// owns it. Callers that expose the result must authorize the returned UID.
+	ctx, _ = identity.WithServiceIdentity(ctx, requester.GetOrgID())
 	result, err := dr.searchDashboardsThroughK8s(ctx, &dashboards.FindPersistedDashboardsQuery{
 		OrgId:        requester.GetOrgID(),
 		DashboardIds: []int64{query.ID},
@@ -2456,10 +2460,16 @@ func (dr *DashboardServiceImpl) cleanupAfterDelete(ctx context.Context, orgID in
 		{SQL: "DELETE FROM star WHERE dashboard_uid = ? AND org_id = ?", args: []any{uid, orgID}},
 	}
 	// dashboard_id=0 is used for org/API annotations; never delete by id 0 or we wipe that whole class for the org.
+	// The id comes from the deleted object and may be shared with another dashboard, so
+	// annotations are also matched on its uid, and legacy ACL rows are kept when the legacy
+	// dashboard that owns the id has a different uid.
 	if id != 0 {
 		sqlStatements = append(sqlStatements,
-			statement{SQL: "DELETE FROM dashboard_acl WHERE dashboard_id = ?", args: []any{id}},
-			statement{SQL: "DELETE FROM annotation WHERE dashboard_id = ? AND org_id = ?", args: []any{id, orgID}},
+			statement{
+				SQL:  "DELETE FROM dashboard_acl WHERE dashboard_id = ? AND org_id = ? AND NOT EXISTS (SELECT 1 FROM dashboard WHERE dashboard.id = ? AND dashboard.uid <> ?)",
+				args: []any{id, orgID, id, uid},
+			},
+			statement{SQL: "DELETE FROM annotation WHERE dashboard_id = ? AND org_id = ? AND dashboard_uid = ?", args: []any{id, orgID, uid}},
 		)
 	}
 

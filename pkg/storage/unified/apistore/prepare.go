@@ -228,12 +228,16 @@ func (s *Storage) prepareObjectForStorage(ctx context.Context, newObject runtime
 // concurrent (or rapid sequential, before the index catches up) writes with the
 // same ID can both pass. It catches the common accidental-duplicate case, not
 // races.
+//
+// The search runs as the service identity: under the caller's identity, objects
+// the caller cannot read are filtered out and their IDs would look free.
 func (s *Storage) ensureSingleDeprecatedInternalID(ctx context.Context, id int64, obj utils.GrafanaMetaAccessor) error {
 	if s.opts.Index == nil {
 		// The storage was not configured to verify uniqueness
 		return nil
 	}
-	rsp, err := s.opts.Index.Search(ctx, &resourcepb.ResourceSearchRequest{
+	searchCtx := identity.WithServiceIdentityForSingleNamespaceContext(ctx, obj.GetNamespace())
+	rsp, err := s.opts.Index.Search(searchCtx, &resourcepb.ResourceSearchRequest{
 		Limit: 1, // we only need to know if any match exists
 		// An empty projection returns every field; name keeps this key-only.
 		Fields:       []string{resource.SEARCH_FIELD_NAME},
