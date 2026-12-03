@@ -427,7 +427,7 @@ func (r *ResourcesManager) deleteOldResource(ctx context.Context, sourcePath, ol
 		return fmt.Errorf("wrote new resource %s but failed to delete old resource %s: %w", newName, oldName, err)
 	}
 
-	if err := client.Delete(ctx, oldName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	if err := client.Delete(ctx, oldName, metav1.DeleteOptions{Preconditions: DeletePreconditions(existing)}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("wrote new resource %s but failed to delete old resource %s: %w", newName, oldName, err)
 	}
 	return nil
