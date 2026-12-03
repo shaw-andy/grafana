@@ -296,8 +296,9 @@ func (b *FolderAPIBuilder) storageForVersion(
 		parents: b.parents,
 	}
 	storage[folders.StoragePath("counts")] = &subCountREST{
-		getter:   b.storage,
-		searcher: b.searcher,
+		getter:       b.storage,
+		searcher:     b.searcher,
+		accessClient: b.accessClient,
 	}
 	storage[folders.StoragePath("access")] = &subAccessREST{
 		getter:       b.storage,

@@ -11,9 +11,23 @@ import (
 	"google.golang.org/grpc"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	claims "github.com/grafana/authlib/types"
 	folders "github.com/grafana/grafana/apps/folder/pkg/apis/folder/v1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/storage/unified/resourcepb"
 )
+
+// newCountsCtx returns a context for a user who may list every counted kind in folderUID.
+func newCountsCtx(folderUID string) context.Context {
+	return identity.WithRequester(newChildrenCtx(), &identity.StaticRequester{
+		Type:   claims.TypeUser,
+		UserID: 1,
+		OrgID:  1,
+		Permissions: map[int64]map[string][]string{
+			1: {"folders:view": {"folders:uid:" + folderUID}},
+		},
+	})
+}
 
 type capturingStatsClient struct {
 	resp *resourcepb.ResourceStatsResponse
@@ -48,7 +62,7 @@ func TestSubCount_RequestIncludesRecordingRules(t *testing.T) {
 	rest := &subCountREST{getter: getter, searcher: search}
 
 	resp := &recordingResponder{}
-	handler, err := rest.Connect(newChildrenCtx(), "parent", nil, resp)
+	handler, err := rest.Connect(newCountsCtx("parent"), "parent", nil, resp)
 	require.NoError(t, err)
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/parent/counts", nil))
 
@@ -70,7 +84,7 @@ func TestSubCount_SurfacesBothAlertAndRecordingRuleCounts(t *testing.T) {
 	rest := &subCountREST{getter: getter, searcher: search}
 
 	resp := &recordingResponder{}
-	handler, err := rest.Connect(newChildrenCtx(), "parent", nil, resp)
+	handler, err := rest.Connect(newCountsCtx("parent"), "parent", nil, resp)
 	require.NoError(t, err)
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/parent/counts", nil))
 
@@ -94,7 +108,7 @@ func TestSubCount_OnlyAlertRulesStillWorks(t *testing.T) {
 	rest := &subCountREST{getter: getter, searcher: search}
 
 	resp := &recordingResponder{}
-	handler, err := rest.Connect(newChildrenCtx(), "parent", nil, resp)
+	handler, err := rest.Connect(newCountsCtx("parent"), "parent", nil, resp)
 	require.NoError(t, err)
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/parent/counts", nil))
 
@@ -120,7 +134,7 @@ func TestSubCount_StatsErrorSurfaces(t *testing.T) {
 	rest := &subCountREST{getter: getter, searcher: search}
 
 	resp := &recordingResponder{}
-	handler, err := rest.Connect(newChildrenCtx(), "parent", nil, resp)
+	handler, err := rest.Connect(newCountsCtx("parent"), "parent", nil, resp)
 	require.NoError(t, err)
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/parent/counts", nil))
 
