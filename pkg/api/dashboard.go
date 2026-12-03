@@ -600,6 +600,9 @@ func (hs *HTTPServer) resolveLegacyInternalID(ctx context.Context, client dynami
 	}
 	if name == "" {
 		obj, gerr := client.Get(ctx, ref.UID, metav1.GetOptions{})
+		if k8serrors.IsForbidden(gerr) {
+			return "", nil, apierrors.ToDashboardErrorResponse(ctx, hs.pluginStore, gerr)
+		}
 		if gerr != nil && !k8serrors.IsNotFound(gerr) {
 			return "", nil, response.Error(http.StatusInternalServerError, "Failed to read existing dashboard", gerr)
 		}
@@ -1036,6 +1039,10 @@ func (hs *HTTPServer) GetDashboardUIDs(c *contextmodel.ReqContext) {
 		q.ID = id
 		qResult, err := hs.DashboardService.GetDashboardUIDByID(c.Req.Context(), q)
 		if err != nil {
+			continue
+		}
+		evaluator := accesscontrol.EvalPermission(dashboards.ActionDashboardsRead, dashboards.ScopeDashboardsProvider.GetResourceScopeUID(qResult.UID))
+		if canRead, err := hs.AccessControl.Evaluate(c.Req.Context(), c.SignedInUser, evaluator); err != nil || !canRead {
 			continue
 		}
 		uids = append(uids, qResult.UID)
