@@ -307,6 +307,20 @@ func (s *Service) getDataSourceCommands(ctx context.Context, signedInUser *user.
 
 	result := make([]datasources.AddDataSourceCommand, 0, len(dataSources))
 	for _, dataSource := range dataSources {
+		// The migrate permission does not grant datasource read, so each datasource must be authorized
+		// before its secure json is decrypted into the snapshot.
+		hasAccess, err := s.accessControl.Evaluate(ctx, signedInUser, ac.EvalPermission(
+			datasources.ActionRead,
+			datasources.ScopeProvider.GetResourceScopeUID(dataSource.UID),
+		))
+		if err != nil {
+			return nil, fmt.Errorf("evaluating datasource read permission: %w", err)
+		}
+		if !hasAccess {
+			s.log.Info("user is not allowed to read datasource, skipping it", "userUID", signedInUser.UserUID, "datasourceUID", dataSource.UID)
+			continue
+		}
+
 		// Decrypt secure json to send raw credentials
 		decryptedData, err := s.secretsService.DecryptJsonData(ctx, dataSource.SecureJsonData)
 		if err != nil {
