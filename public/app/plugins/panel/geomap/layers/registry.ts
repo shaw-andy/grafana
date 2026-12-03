@@ -103,5 +103,6 @@ export function getLayersOptions(basemap: boolean, current?: string): RegistrySe
     return getLayersSelection([defaultBaseLayer, ...basemapLayers], current);
   }
 
-  return getLayersSelection([...dataLayers, ...basemapLayers], current);
+  const overlayBasemaps = config.geomapDisableCustomBaseLayer ? [] : basemapLayers;
+  return getLayersSelection([...dataLayers, ...overlayBasemaps], current);
 }

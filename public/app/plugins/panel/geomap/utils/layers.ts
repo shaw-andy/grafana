@@ -121,7 +121,14 @@ export async function initLayer(
     };
   }
 
-  const item = geomapLayerRegistry.getIfExists(options.type);
+  let item = geomapLayerRegistry.getIfExists(options.type);
+
+  // Basemap sources can be added as overlays too, so the server switch must apply to every layer
+  if (item?.isBaseMap && item.id !== DEFAULT_BASEMAP_CONFIG.type && config.geomapDisableCustomBaseLayer) {
+    options = { ...DEFAULT_BASEMAP_CONFIG, name: options.name };
+    item = geomapLayerRegistry.getIfExists(options.type);
+  }
+
   if (!item) {
     return Promise.reject('unknown layer: ' + options.type);
   }
