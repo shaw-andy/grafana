@@ -6,6 +6,7 @@ import { useQueryParams } from 'app/core/hooks/useQueryParams';
 
 import { ScopesDashboardsTreeFolderItem } from './ScopesDashboardsTreeFolderItem';
 import { ScopesNavigationTreeLink } from './ScopesNavigationTreeLink';
+import { getSameOriginNavigationPath } from './scopeNavgiationUtils';
 import { type OnFolderUpdate, type SuggestedNavigationsFoldersMap } from './types';
 
 export interface ScopesDashboardsTreeProps {
@@ -61,16 +62,23 @@ export function ScopesDashboardsTree({
           onFolderUpdate={onFolderUpdate}
         />
       ))}
-      {regularNavigations.map((navigation) => (
-        <ScopesNavigationTreeLink
-          subScope={subScope}
-          subScopePath={subScopePath}
-          key={navigation.id + navigation.title}
-          to={urlUtil.renderUrl(navigation.url, queryParams)}
-          title={navigation.title}
-          id={navigation.id}
-        />
-      ))}
+      {regularNavigations.map((navigation) => {
+        const path = getSameOriginNavigationPath(navigation.url);
+        if (!path) {
+          return null;
+        }
+
+        return (
+          <ScopesNavigationTreeLink
+            subScope={subScope}
+            subScopePath={subScopePath}
+            key={navigation.id + navigation.title}
+            to={urlUtil.renderUrl(path, queryParams)}
+            title={navigation.title}
+            id={navigation.id}
+          />
+        );
+      })}
 
       {/* Separator between regular and subScope sections */}
       {hasRegularContent && hasSubScopeContent && <hr className={styles.separator} />}
