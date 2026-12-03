@@ -44,18 +44,14 @@ func ResetForTesting() {
 	initOnce = sync.Once{}
 }
 
-// PreloadCache preloads the datasource and library element caches for the given namespaces.
+// PreloadCache preloads the datasource cache for the given namespaces.
+// Library elements are looked up individually on demand and are not preloaded.
 func PreloadCache(ctx context.Context, nsInfos []types.NamespaceInfo) {
 	// Wait for initialization to complete
 	<-migratorInstance.ready
 
 	// Try to preload datasource cache
 	if preloadable, ok := migratorInstance.dsIndexProvider.(schemaversion.PreloadableCache); ok {
-		preloadable.Preload(ctx, nsInfos)
-	}
-
-	// Try to preload library element cache
-	if preloadable, ok := migratorInstance.leIndexProvider.(schemaversion.PreloadableCache); ok {
 		preloadable.Preload(ctx, nsInfos)
 	}
 }

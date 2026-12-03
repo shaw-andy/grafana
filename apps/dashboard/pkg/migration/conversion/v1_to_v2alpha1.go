@@ -876,23 +876,13 @@ func getRepeatOptionsFromPanel(panelMap map[string]any) *dashv2alpha1.DashboardR
 
 // getRepeatOptionsFromLibraryPanel retrieves repeat options from a library panel by UID
 func getRepeatOptionsFromLibraryPanel(ctx context.Context, libraryPanelUID string, leIndexProvider schemaversion.LibraryElementIndexProvider) *dashv2alpha1.DashboardRepeatOptions {
-	libraryElements := leIndexProvider.GetLibraryElementInfo(ctx)
-
-	// Find the library panel by UID
-	var libraryPanelModel map[string]any
-	for _, elem := range libraryElements {
-		if elem.UID == libraryPanelUID {
-			libraryPanelModel = elem.Model.Object
-			break
-		}
-	}
-
-	if libraryPanelModel == nil {
+	libraryElement := leIndexProvider.GetLibraryElementInfo(ctx, libraryPanelUID)
+	if libraryElement == nil || libraryElement.Model.Object == nil {
 		return nil
 	}
 
 	// Extract repeat options from the library panel model
-	return getRepeatOptionsFromPanel(libraryPanelModel)
+	return getRepeatOptionsFromPanel(libraryElement.Model.Object)
 }
 
 func buildRowKind(rowPanelMap map[string]interface{}, elements []dashv2alpha1.DashboardGridLayoutItemKind) *dashv2alpha1.DashboardRowsLayoutRowKind {

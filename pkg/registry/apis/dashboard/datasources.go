@@ -11,7 +11,9 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
+	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/datasources"
+	"github.com/grafana/grafana/pkg/services/folder"
 	"github.com/grafana/grafana/pkg/services/libraryelements"
 	"github.com/grafana/grafana/pkg/services/libraryelements/model"
 )
@@ -97,80 +99,88 @@ type libraryElementIndexProvider struct {
 	libraryElementService libraryelements.Service
 }
 
-func (l *libraryElementIndexProvider) GetLibraryElementInfo(ctx context.Context) []schemaversion.LibraryElementInfo {
-	ctx, span := tracing.Start(ctx, "dashboard.library_element_index.build")
+// GetLibraryElementInfo reads a single library element by UID. The returned model only
+// contains the repeat options that dashboard conversion needs, so cached entries stay small.
+func (l *libraryElementIndexProvider) GetLibraryElementInfo(ctx context.Context, uid string) *schemaversion.LibraryElementInfo {
+	ctx, span := tracing.Start(ctx, "dashboard.library_element_index.get")
 	defer span.End()
 
 	if l.libraryElementService == nil {
 		span.SetAttributes(attribute.String("error", "service_nil"))
-		return []schemaversion.LibraryElementInfo{}
+		return nil
+	}
+
+	if uid == "" {
+		return nil
 	}
 
 	nsInfo, err := request.NamespaceInfoFrom(ctx, true)
 	if err != nil {
 		span.SetAttributes(attribute.String("error", "namespace_info_not_available"))
 		span.RecordError(err)
-		return []schemaversion.LibraryElementInfo{}
-	}
-
-	span.SetAttributes(attribute.Int64("org_id", nsInfo.OrgID))
-
-	user := &identity.StaticRequester{
-		OrgID:   nsInfo.OrgID,
-		OrgRole: identity.RoleAdmin,
-	}
-
-	const perPage = 1_000
-	info := make([]schemaversion.LibraryElementInfo, 0)
-	// For some reason the index starts at page 1 here:
-	// https://github.com/grafana/grafana/blob/main/pkg/services/libraryelements/database.go#L418
-	page := 1
-	for {
-		result, err := l.libraryElementService.GetAllElements(ctx, user, model.SearchLibraryElementsQuery{
-			PerPage:                perPage,
-			Page:                   page,
-			SkipFolderTreeForAdmin: true,
-		})
-		if err != nil {
-			span.SetAttributes(attribute.String("error", err.Error()))
-			span.RecordError(err)
-			return []schemaversion.LibraryElementInfo{}
-		}
-
-		for _, elem := range result.Elements {
-			var modelUnstructured v0alpha1.Unstructured
-			if len(elem.Model) > 0 {
-				var modelObj map[string]any
-				if err := json.Unmarshal(elem.Model, &modelObj); err == nil {
-					modelUnstructured.Object = modelObj
-				}
-			}
-			info = append(info, schemaversion.LibraryElementInfo{
-				UID:         elem.UID,
-				Name:        elem.Name,
-				Kind:        elem.Kind,
-				Type:        elem.Type,
-				Description: elem.Description,
-				FolderUID:   elem.FolderUID,
-				Model:       modelUnstructured,
-			})
-		}
-
-		if len(result.Elements) < perPage {
-			break
-		}
-		page++
-
-		// Bound pages to avoid inf loops
-		if page > 100 {
-			break
-		}
+		return nil
 	}
 
 	span.SetAttributes(
-		attribute.Int("library_elements.count", len(info)),
-		attribute.Int("library_elements.pages_fetched", page),
+		attribute.Int64("org_id", nsInfo.OrgID),
+		attribute.String("library_element.uid", uid),
 	)
 
-	return info
+	// Conversion has no access to the reader's identity, so read as the service, limited to
+	// viewing library panels and their folders rather than as an organization administrator.
+	ctx, user := identity.WithServiceIdentity(ctx, nsInfo.OrgID, func(r *identity.StaticRequester) {
+		r.OrgRole = identity.RoleViewer
+		r.IsGrafanaAdmin = false
+		r.Permissions = map[int64]map[string][]string{
+			nsInfo.OrgID: {
+				folder.ActionFoldersRead:                {folder.ScopeFoldersAll},
+				libraryelements.ActionLibraryPanelsRead: {folder.ScopeFoldersAll, libraryelements.ScopeLibraryPanelsAll},
+			},
+		}
+	})
+
+	elem, err := l.libraryElementService.GetElement(ctx, user, model.GetLibraryElementCommand{
+		UID:        uid,
+		FolderName: dashboards.RootFolderName,
+	})
+	if err != nil {
+		span.SetAttributes(attribute.String("error", err.Error()))
+		span.RecordError(err)
+		return nil
+	}
+
+	return &schemaversion.LibraryElementInfo{
+		UID:         elem.UID,
+		Name:        elem.Name,
+		Kind:        elem.Kind,
+		Type:        elem.Type,
+		Description: elem.Description,
+		FolderUID:   elem.FolderUID,
+		Model:       v0alpha1.Unstructured{Object: repeatOptionsFromModel(elem.Model)},
+	}
+}
+
+func repeatOptionsFromModel(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var opts struct {
+		Repeat          any `json:"repeat"`
+		RepeatDirection any `json:"repeatDirection"`
+		MaxPerRow       any `json:"maxPerRow"`
+	}
+	if err := json.Unmarshal(raw, &opts); err != nil {
+		return nil
+	}
+	out := make(map[string]any, 3)
+	if opts.Repeat != nil {
+		out["repeat"] = opts.Repeat
+	}
+	if opts.RepeatDirection != nil {
+		out["repeatDirection"] = opts.RepeatDirection
+	}
+	if opts.MaxPerRow != nil {
+		out["maxPerRow"] = opts.MaxPerRow
+	}
+	return out
 }
