@@ -10,6 +10,7 @@ import { type ScopesDashboardsService } from '../dashboards/ScopesDashboardsServ
 import { isCurrentPath } from '../dashboards/scopeNavgiationUtils';
 
 import { writeRecentScope } from './recentScopesStorage';
+import { isSafeScopeRedirectPath } from './redirectPath';
 import {
   closeNodes,
   expandNodes,
@@ -517,7 +518,8 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
       return;
     }
 
-    if (!scopeNode?.spec.redirectPath) {
+    const redirectPath = scopeNode?.spec.redirectPath;
+    if (!isSafeScopeRedirectPath(redirectPath)) {
       return;
     }
 
@@ -534,8 +536,8 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
 
     // Only redirect to redirectPath if we are not currently on an active scope navigation
     // and not already on the target path.
-    if (!activeScopeNavigation && !isCurrentPath(currentPath, scopeNode.spec.redirectPath)) {
-      locationService.push(scopeNode.spec.redirectPath);
+    if (!activeScopeNavigation && !isCurrentPath(currentPath, redirectPath)) {
+      locationService.push(redirectPath);
     }
   };
 

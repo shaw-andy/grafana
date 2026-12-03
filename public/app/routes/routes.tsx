@@ -714,12 +714,34 @@ function DataSourceEditRoute() {
   return <Navigate replace to={CONNECTIONS_ROUTES.DataSourcesEdit.replace(':uid', uid)} />;
 }
 
+const SHORT_LINK_PATH = /^\/goto\/[\w.-]+$/i;
+
+// The browser resolves "..", percent-encoded dots and backslashes when the location is assigned, so the
+// short link is checked and sent in its resolved form to keep the request on the short-link endpoint.
+function resolveShortLinkUrl(pathname: string, origin: string): string | undefined {
+  let resolved: URL;
+  try {
+    resolved = new URL(pathname, origin);
+  } catch {
+    return undefined;
+  }
+
+  if (resolved.origin !== origin || !SHORT_LINK_PATH.test(resolved.pathname)) {
+    return undefined;
+  }
+
+  return resolved.origin + resolved.pathname;
+}
+
 // Explicitly send "goto" URLs to server, bypassing client-side routing
 function HandleGoToRedirect() {
   const { pathname } = useLocation();
 
   useEffect(() => {
-    window.location.href = pathname;
+    const url = resolveShortLinkUrl(pathname, window.location.origin);
+    if (url) {
+      window.location.href = url;
+    }
   }, [pathname]);
 
   return null;
