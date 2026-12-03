@@ -247,6 +247,17 @@ describe('TableNG utils', () => {
       expect(colors.color).toBe('rgb(247, 248, 250)');
     });
 
+    it.each([TableCellBackgroundDisplayMode.Basic, TableCellBackgroundDisplayMode.Gradient])(
+      'does not set a display color that is not a plain CSS color in %s mode',
+      (mode) => {
+        const cellOptions = { type: TableCellDisplayMode.ColorBackground as const, mode };
+        const displayValue = { text: '100', numeric: 100, color: 'rgb(0, 0, 0) url(/logout)' };
+
+        const getCellColorInlineStyles = getCellColorInlineStylesFactory(theme);
+        expect(getCellColorInlineStyles(cellOptions, displayValue, false)).toEqual({});
+      }
+    );
+
     it('does not set CSSProperties for un-mapped cell types', () => {
       const cellOptions = { type: TableCellDisplayMode.JSONView as const };
 
@@ -3542,8 +3553,20 @@ describe('TableNG utils', () => {
       expect(console.error).toHaveBeenCalledTimes(1);
     });
 
-    it('returns an object with invalid style properties, because we do not validate the style properties', () => {
-      expect(parseStyleJson('{"notARealStyle": "someValue"}')).toEqual({ notARealStyle: 'someValue' });
+    it('drops properties outside the allowlist', () => {
+      expect(parseStyleJson('{"notARealStyle": "someValue", "marginLeft": 12}')).toEqual({});
+    });
+
+    it('accepts kebab-case names for allowed properties', () => {
+      expect(
+        parseStyleJson('{"background-color": "aquamarine", "textDecoration": "line-through", "font-weight": 700}')
+      ).toEqual({ backgroundColor: 'aquamarine', textDecoration: 'line-through', fontWeight: '700' });
+    });
+
+    it('drops allowed properties whose value is not a plain color or keyword', () => {
+      expect(
+        parseStyleJson('{"background-color": "url(/logout)", "fontWeight": "bold; background: url(/logout)"}')
+      ).toEqual({});
     });
   });
 
