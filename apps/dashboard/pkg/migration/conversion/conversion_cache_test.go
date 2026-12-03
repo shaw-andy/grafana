@@ -52,14 +52,22 @@ func newCountingLibraryElementProvider(elements []schemaversion.LibraryElementIn
 	}
 }
 
-func (p *countingLibraryElementProvider) GetLibraryElementInfo(_ context.Context) []schemaversion.LibraryElementInfo {
+func (p *countingLibraryElementProvider) GetLibraryElementInfo(_ context.Context, uid string) *schemaversion.LibraryElementInfo {
 	p.callCount.Add(1)
-	return p.elements
+	for i := range p.elements {
+		if p.elements[i].UID == uid {
+			return &p.elements[i]
+		}
+	}
+	return nil
 }
 
 func (p *countingLibraryElementProvider) getCallCount() int64 {
 	return p.callCount.Load()
 }
+
+// libraryPanelsPerDashboard is the number of distinct library panels referenced by the test dashboards
+const libraryPanelsPerDashboard = 2
 
 // createTestV0Dashboard creates a minimal v0 dashboard for testing
 // The dashboard has a datasource with UID only (no type) to force provider lookup
@@ -257,9 +265,9 @@ func TestConversionCaching_V0_to_V2alpha1(t *testing.T) {
 	// The test dashboard has datasources without type that require lookup
 	assert.Equal(t, int64(1), underlyingDS.getCallCount(),
 		"datasource provider should be called only once for %d conversions in same namespace", numDashboards)
-	// Library element provider should also be called only once per namespace due to caching
-	assert.Equal(t, int64(1), underlyingLE.getCallCount(),
-		"library element provider should be called only once for %d conversions in same namespace", numDashboards)
+	// Library element provider should be called once per referenced library panel per namespace due to caching
+	assert.Equal(t, int64(libraryPanelsPerDashboard), underlyingLE.getCallCount(),
+		"library element provider should be called once per library panel for %d conversions in same namespace", numDashboards)
 }
 
 // TestConversionCaching_V0_to_V2beta1 verifies caching works when converting V0 to V2beta1
@@ -295,8 +303,8 @@ func TestConversionCaching_V0_to_V2beta1(t *testing.T) {
 
 	assert.Equal(t, int64(1), underlyingDS.getCallCount(),
 		"datasource provider should be called only once for %d conversions in same namespace", numDashboards)
-	assert.Equal(t, int64(1), underlyingLE.getCallCount(),
-		"library element provider should be called only once for %d conversions in same namespace", numDashboards)
+	assert.Equal(t, int64(libraryPanelsPerDashboard), underlyingLE.getCallCount(),
+		"library element provider should be called once per library panel for %d conversions in same namespace", numDashboards)
 }
 
 // TestConversionCaching_V1beta1_to_V2alpha1 verifies caching works when converting V1beta1 to V2alpha1
@@ -332,8 +340,8 @@ func TestConversionCaching_V1beta1_to_V2alpha1(t *testing.T) {
 
 	assert.Equal(t, int64(1), underlyingDS.getCallCount(),
 		"datasource provider should be called only once for %d conversions in same namespace", numDashboards)
-	assert.Equal(t, int64(1), underlyingLE.getCallCount(),
-		"library element provider should be called only once for %d conversions in same namespace", numDashboards)
+	assert.Equal(t, int64(libraryPanelsPerDashboard), underlyingLE.getCallCount(),
+		"library element provider should be called once per library panel for %d conversions in same namespace", numDashboards)
 }
 
 // TestConversionCaching_V1beta1_to_V2beta1 verifies caching works when converting V1beta1 to V2beta1
@@ -369,8 +377,8 @@ func TestConversionCaching_V1beta1_to_V2beta1(t *testing.T) {
 
 	assert.Equal(t, int64(1), underlyingDS.getCallCount(),
 		"datasource provider should be called only once for %d conversions in same namespace", numDashboards)
-	assert.Equal(t, int64(1), underlyingLE.getCallCount(),
-		"library element provider should be called only once for %d conversions in same namespace", numDashboards)
+	assert.Equal(t, int64(libraryPanelsPerDashboard), underlyingLE.getCallCount(),
+		"library element provider should be called once per library panel for %d conversions in same namespace", numDashboards)
 }
 
 // TestConversionCaching_MultipleNamespaces verifies that different namespaces get separate cache entries
@@ -409,8 +417,8 @@ func TestConversionCaching_MultipleNamespaces(t *testing.T) {
 	expectedCalls := int64(len(namespaces))
 	assert.Equal(t, expectedCalls, underlyingDS.getCallCount(),
 		"datasource provider should be called once per namespace (%d namespaces)", len(namespaces))
-	assert.Equal(t, expectedCalls, underlyingLE.getCallCount(),
-		"library element provider should be called once per namespace (%d namespaces)", len(namespaces))
+	assert.Equal(t, expectedCalls*libraryPanelsPerDashboard, underlyingLE.getCallCount(),
+		"library element provider should be called once per library panel per namespace (%d namespaces)", len(namespaces))
 }
 
 // TestConversionCaching_CacheDisabled verifies that TTL=0 disables caching

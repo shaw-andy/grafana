@@ -15,9 +15,9 @@ func NewLibraryElementProvider() *EmptyLibraryElementProvider {
 	return &EmptyLibraryElementProvider{}
 }
 
-// GetLibraryElementInfo returns an empty list for tests
-func (p *EmptyLibraryElementProvider) GetLibraryElementInfo(_ context.Context) []schemaversion.LibraryElementInfo {
-	return []schemaversion.LibraryElementInfo{}
+// GetLibraryElementInfo finds no library elements in tests
+func (p *EmptyLibraryElementProvider) GetLibraryElementInfo(_ context.Context, _ string) *schemaversion.LibraryElementInfo {
+	return nil
 }
 
 // DataSourceConfig defines different test configurations
@@ -282,7 +282,12 @@ func NewTestLibraryElementProvider() *TestLibraryElementProvider {
 	}
 }
 
-// GetLibraryElementInfo returns the test library elements
-func (p *TestLibraryElementProvider) GetLibraryElementInfo(_ context.Context) []schemaversion.LibraryElementInfo {
-	return p.elements
+// GetLibraryElementInfo returns the test library element with the given UID
+func (p *TestLibraryElementProvider) GetLibraryElementInfo(_ context.Context, uid string) *schemaversion.LibraryElementInfo {
+	for i := range p.elements {
+		if p.elements[i].UID == uid {
+			return &p.elements[i]
+		}
+	}
+	return nil
 }

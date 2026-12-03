@@ -41,8 +41,9 @@ type LibraryElementInfo struct {
 
 type LibraryElementIndexProvider interface {
 
-	// GetLibraryElementInfo returns library element information for use in migrations.
-	GetLibraryElementInfo(ctx context.Context) []LibraryElementInfo
+	// GetLibraryElementInfo returns the library element with the given UID in the namespace of ctx,
+	// or nil if it does not exist or cannot be read.
+	GetLibraryElementInfo(ctx context.Context, uid string) *LibraryElementInfo
 }
 
 type PanelPluginInfo struct {

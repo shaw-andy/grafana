@@ -3,6 +3,8 @@ package schemaversion
 import (
 	"context"
 	"time"
+
+	"k8s.io/apiserver/pkg/endpoints/request"
 )
 
 // Shared utility functions for datasource migrations across different schema versions.
@@ -19,13 +21,22 @@ func (p *cachedIndexProvider) Index(ctx context.Context) *DatasourceIndex {
 	return p.Get(ctx)
 }
 
-// cachedLibraryElementProvider wraps a LibraryElementIndexProvider with time-based caching.
+// cachedLibraryElementProvider wraps a LibraryElementIndexProvider with time-based caching
+// of individual library elements, keyed by namespace and UID.
 type cachedLibraryElementProvider struct {
-	*cachedProvider[[]LibraryElementInfo]
+	provider LibraryElementIndexProvider
+	cache    *ttlCache[*LibraryElementInfo]
 }
 
-func (p *cachedLibraryElementProvider) GetLibraryElementInfo(ctx context.Context) []LibraryElementInfo {
-	return p.Get(ctx)
+func (p *cachedLibraryElementProvider) GetLibraryElementInfo(ctx context.Context, uid string) *LibraryElementInfo {
+	namespace, ok := request.NamespaceFrom(ctx)
+	if !ok {
+		return p.provider.GetLibraryElementInfo(ctx, uid)
+	}
+	// Namespaces cannot contain "/", so the key is unambiguous.
+	return p.cache.getOrFetch(ctx, namespace+"/"+uid, func(ctx context.Context) *LibraryElementInfo {
+		return p.provider.GetLibraryElementInfo(ctx, uid)
+	})
 }
 
 // WrapIndexProviderWithCache wraps a DataSourceIndexProvider to cache indexes with a configurable TTL.
@@ -44,7 +55,8 @@ func WrapLibraryElementProviderWithCache(provider LibraryElementIndexProvider, c
 		return provider
 	}
 	return &cachedLibraryElementProvider{
-		newCachedProvider[[]LibraryElementInfo](provider.GetLibraryElementInfo, defaultCacheSize, cacheTTL),
+		provider: provider,
+		cache:    newTTLCache[*LibraryElementInfo](defaultCacheSize, cacheTTL),
 	}
 }
 

@@ -647,9 +647,14 @@ func newCountingLibraryProvider(elements []schemaversion.LibraryElementInfo) *co
 	}
 }
 
-func (p *countingLibraryProvider) GetLibraryElementInfo(_ context.Context) []schemaversion.LibraryElementInfo {
+func (p *countingLibraryProvider) GetLibraryElementInfo(_ context.Context, uid string) *schemaversion.LibraryElementInfo {
 	p.callCount.Add(1)
-	return p.elements
+	for i := range p.elements {
+		if p.elements[i].UID == uid {
+			return &p.elements[i]
+		}
+	}
+	return nil
 }
 
 func (p *countingLibraryProvider) GetCallCount() int64 {
