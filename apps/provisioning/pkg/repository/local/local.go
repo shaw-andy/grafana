@@ -89,7 +89,10 @@ type localRepository struct {
 	metrics  *repository.OperationRecorder
 
 	// validated path that can be read if not empty
-	path     string
+	path string
+	// pathErr is the result of validating the configured path when the
+	// repository was built. When set, no file operation may run.
+	pathErr  error
 	maxBytes atomic.Int64
 }
 
@@ -100,18 +103,40 @@ func NewRepository(config *provisioning.Repository, resolver *LocalFolderResolve
 		metrics:  metrics.Recorder(config.Spec.Type),
 	}
 
-	if config.Spec.Local != nil {
-		r.path, _ = resolver.LocalPath(config.Spec.Local.Path)
-		if r.path != "" && !safepath.IsDir(r.path) {
-			r.path += "/"
-		}
+	if config.Spec.Local == nil {
+		r.pathErr = &InvalidLocalFolderError{"", "no local configuration was provided"}
+		return r
+	}
 
-		for i, permitted := range r.resolver.PermittedPrefixes {
-			r.resolver.PermittedPrefixes[i] = safepath.Clean(permitted)
-		}
+	r.path, r.pathErr = resolver.LocalPath(config.Spec.Local.Path)
+	if r.pathErr == nil && r.path == "" {
+		r.pathErr = &InvalidLocalFolderError{config.Spec.Local.Path, "the path resolves to no directory"}
+	}
+	if r.pathErr != nil {
+		r.path = ""
+	} else if !safepath.IsDir(r.path) {
+		r.path += "/"
+	}
+
+	for i, permitted := range r.resolver.PermittedPrefixes {
+		r.resolver.PermittedPrefixes[i] = safepath.Clean(permitted)
 	}
 
 	return r
+}
+
+// root returns the validated repository directory with a trailing slash.
+// An empty root would resolve every relative path against the process working
+// directory, so it is never usable.
+func (r *localRepository) root() (string, error) {
+	if r.pathErr != nil {
+		return "", r.pathErr
+	}
+	root := safepath.EnsureTrailingSlash(r.path)
+	if root == "" {
+		return "", &InvalidLocalFolderError{r.path, "the path resolves to no directory"}
+	}
+	return root, nil
 }
 
 func (r *localRepository) Config() *provisioning.Repository {
@@ -122,16 +147,15 @@ func (r *localRepository) Config() *provisioning.Repository {
 // NOTE: Validate has been called (and passed) before this function should be called
 func (r *localRepository) Test(ctx context.Context) (*provisioning.TestResults, error) {
 	path := field.NewPath("spec", "local", "path")
-	if r.config.Spec.Local.Path == "" {
+	if r.config.Spec.Local == nil || r.config.Spec.Local.Path == "" {
 		return repository.FromFieldError(field.Required(path, "no path is configured")), nil
 	}
 
-	_, err := r.resolver.LocalPath(r.config.Spec.Local.Path)
-	if err != nil {
+	if _, err := r.root(); err != nil {
 		return repository.FromFieldError(field.Invalid(path, r.config.Spec.Local.Path, err.Error())), nil
 	}
 
-	_, err = os.Stat(r.path)
+	_, err := os.Stat(r.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return repository.FromFieldError(field.NotFound(path, r.config.Spec.Local.Path)), nil
 	}
@@ -144,6 +168,9 @@ func (r *localRepository) Test(ctx context.Context) (*provisioning.TestResults, 
 
 // Test implements provisioning.Repository.
 func (r *localRepository) validateRequest(ref string) error {
+	if _, err := r.root(); err != nil {
+		return err
+	}
 	if ref != "" {
 		return apierrors.NewBadRequest("local repository does not support ref")
 	}
@@ -155,6 +182,11 @@ func (r *localRepository) validateRequest(ref string) error {
 // result stays within the root. It blocks path traversal (e.g. "../") that can
 // be introduced by unsanitized resource or folder titles during export.
 func (r *localRepository) resolvePath(p string) (string, error) {
+	root, err := r.root()
+	if err != nil {
+		return "", err
+	}
+
 	// Normalize OS-specific separators and collapse the path first, so a
 	// Windows-style traversal like "..\..\etc" is resolved here instead of
 	// surviving the join and being interpreted by the filesystem. safepath.Clean
@@ -165,8 +197,8 @@ func (r *localRepository) resolvePath(p string) (string, error) {
 		clean += "/"
 	}
 
-	full := safepath.Join(r.path, clean)
-	if !safepath.InDir(safepath.EnsureTrailingSlash(full), safepath.EnsureTrailingSlash(r.path)) {
+	full := safepath.Join(root, clean)
+	if !safepath.InDir(safepath.EnsureTrailingSlash(full), root) {
 		return "", apierrors.NewBadRequest(fmt.Sprintf("the path '%s' escapes the repository root", p))
 	}
 	return full, nil
@@ -181,7 +213,10 @@ func (r *localRepository) Read(ctx context.Context, filePath string, ref string)
 		return nil, err
 	}
 
-	actualPath := safepath.Join(r.path, filePath)
+	actualPath, err := r.resolvePath(filePath)
+	if err != nil {
+		return nil, err
+	}
 	info, err := os.Stat(actualPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, repository.ErrFileNotFound
@@ -277,7 +312,11 @@ func (r *localRepository) ReadTree(ctx context.Context, ref string) (tree []repo
 
 func (r *localRepository) calculateFileHash(path string) (string, int64, error) {
 	// Treats https://securego.io/docs/rules/g304.html
-	if !safepath.InDir(path, r.path) {
+	root, err := r.root()
+	if err != nil {
+		return "", 0, err
+	}
+	if !safepath.InDir(path, root) {
 		return "", 0, repository.ErrFileNotFound
 	}
 
