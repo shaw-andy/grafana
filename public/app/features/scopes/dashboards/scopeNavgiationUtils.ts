@@ -1,4 +1,38 @@
+import { locationUtil, textUtil } from '@grafana/data';
+
 import { type SuggestedNavigationsFoldersMap } from './types';
+
+/**
+ * Returns the in-app path for a scope navigation URL, or undefined when the URL points anywhere
+ * other than this Grafana server. The returned path is rebuilt from the parsed URL so the value
+ * that was checked is the value that gets rendered.
+ */
+export function getSameOriginNavigationPath(url: string): string | undefined {
+  const sanitized = textUtil.sanitizeUrl(url.trim());
+
+  let parsed: URL;
+  try {
+    parsed = new URL(sanitized, window.location.origin);
+  } catch {
+    return undefined;
+  }
+
+  if (parsed.origin !== window.location.origin) {
+    return undefined;
+  }
+
+  let path = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  if (/^[a-z][a-z\d+.-]*:/i.test(sanitized)) {
+    path = locationUtil.stripBaseFromUrl(path) || '/';
+  }
+
+  // A leading "//" or "/\" would be read by the browser as a protocol-relative address.
+  if (!path.startsWith('/') || path[1] === '/' || path[1] === '\\') {
+    return undefined;
+  }
+
+  return path;
+}
 
 // Helper function to get the base path for a dashboard URL for comparison purposes.
 // e.g., /d/dashboardId/slug -> /d/dashboardId
