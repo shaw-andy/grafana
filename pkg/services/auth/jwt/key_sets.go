@@ -1,7 +1,6 @@
 package jwt
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -49,6 +48,13 @@ type keySetHTTP struct {
 	cache           *remotecache.RemoteCache
 	cacheKey        string
 	cacheExpiration time.Duration
+}
+
+// cachedKeySet carries its own expiry because the remote cache backends do not
+// reliably honor short or non-positive TTLs (zero becomes 24h, negative never expires).
+type cachedKeySet struct {
+	ExpiresAt int64              `json:"expiresAt"`
+	KeySet    jose.JSONWebKeySet `json:"keySet"`
 }
 
 func (s *AuthService) checkKeySetConfiguration() error {
@@ -289,13 +295,8 @@ func (ks *keySetHTTP) getJWKS(ctx context.Context) (keySetJWKS, error) {
 	var jwks keySetJWKS
 
 	if ks.cacheExpiration > 0 {
-		if val, err := ks.cache.Get(ctx, ks.cacheKey); err == nil {
-			err := json.Unmarshal(val, &jwks)
-			if err != nil {
-				ks.log.Warn("Failed to unmarshal key set from cache", "err", err)
-			} else {
-				return jwks, err
-			}
+		if cached, ok := ks.getCachedJWKS(ctx); ok {
+			return cached, nil
 		}
 	}
 
@@ -327,19 +328,59 @@ func (ks *keySetHTTP) getJWKS(ctx context.Context) (keySetJWKS, error) {
 		}
 	}()
 
-	var jsonBuf bytes.Buffer
-	if err := json.NewDecoder(io.TeeReader(resp.Body, &jsonBuf)).Decode(&jwks); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
 		return jwks, err
 	}
 
 	if ks.cacheExpiration > 0 {
-		cacheExpiration := ks.getCacheExpiration(resp.Header.Get("cache-control"))
-
-		ks.log.Debug("Setting key set in cache", "url", ks.url,
-			"cacheExpiration", cacheExpiration, "cacheControl", resp.Header.Get("cache-control"))
-		err = ks.cache.Set(ctx, ks.cacheKey, jsonBuf.Bytes(), cacheExpiration)
+		err = ks.setCachedJWKS(ctx, jwks, resp)
 	}
 	return jwks, err
+}
+
+func (ks *keySetHTTP) getCachedJWKS(ctx context.Context) (keySetJWKS, bool) {
+	val, err := ks.cache.Get(ctx, ks.cacheKey)
+	if err != nil {
+		return keySetJWKS{}, false
+	}
+
+	var cached cachedKeySet
+	if err := json.Unmarshal(val, &cached); err != nil {
+		ks.log.Warn("Failed to unmarshal key set from cache", "err", err)
+		return keySetJWKS{}, false
+	}
+
+	if time.Now().Unix() >= cached.ExpiresAt {
+		return keySetJWKS{}, false
+	}
+
+	return keySetJWKS{cached.KeySet}, true
+}
+
+func (ks *keySetHTTP) setCachedJWKS(ctx context.Context, jwks keySetJWKS, resp *http.Response) error {
+	cacheControl := resp.Header.Get("cache-control")
+	if resp.StatusCode != http.StatusOK {
+		ks.log.Debug("Not caching key set from unsuccessful response", "url", ks.url, "status", resp.StatusCode)
+		return nil
+	}
+
+	cacheExpiration := ks.getCacheExpiration(cacheControl)
+	if cacheExpiration < time.Second {
+		ks.log.Debug("Not caching key set", "url", ks.url, "cacheExpiration", cacheExpiration, "cacheControl", cacheControl)
+		return nil
+	}
+
+	val, err := json.Marshal(cachedKeySet{
+		ExpiresAt: time.Now().Add(cacheExpiration).Unix(),
+		KeySet:    jwks.JSONWebKeySet,
+	})
+	if err != nil {
+		return err
+	}
+
+	ks.log.Debug("Setting key set in cache", "url", ks.url,
+		"cacheExpiration", cacheExpiration, "cacheControl", cacheControl)
+	return ks.cache.Set(ctx, ks.cacheKey, val, cacheExpiration)
 }
 
 func (ks *keySetHTTP) getCacheExpiration(cacheControl string) time.Duration {
@@ -348,11 +389,17 @@ func (ks *keySetHTTP) getCacheExpiration(cacheControl string) time.Duration {
 		return cacheDuration
 	}
 
+	for part := range strings.SplitSeq(cacheControl, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), "no-store") {
+			return 0
+		}
+	}
+
 	parts := strings.SplitSeq(cacheControl, ",")
 	for part := range parts {
-		part = strings.TrimSpace(part)
+		part = strings.ToLower(strings.TrimSpace(part))
 		if strings.HasPrefix(part, "max-age=") {
-			maxAge, err := strconv.Atoi(part[8:])
+			maxAge, err := strconv.Atoi(strings.Trim(part[8:], `"`))
 			if err != nil {
 				return cacheDuration
 			}

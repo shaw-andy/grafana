@@ -44,8 +44,9 @@ var (
 )
 
 type httpGetResponse struct {
-	Body    []byte
-	Headers http.Header
+	Body       []byte
+	Headers    http.Header
+	StatusCode int
 }
 
 func (s *SocialBase) IsEmailAllowed(email string) bool {
@@ -100,7 +101,7 @@ func (s *SocialBase) httpGet(ctx context.Context, client *http.Client, url strin
 		return nil, errRead
 	}
 
-	response := &httpGetResponse{body, r.Header}
+	response := &httpGetResponse{Body: body, Headers: r.Header, StatusCode: r.StatusCode}
 
 	if r.StatusCode >= 300 {
 		return nil, fmt.Errorf("unsuccessful response status code %d: %s", r.StatusCode, string(response.Body))
