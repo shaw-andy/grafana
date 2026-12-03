@@ -95,7 +95,9 @@ func (c *check) Name() string {
 }
 
 func (c *check) Init(ctx context.Context) error {
+	c.pluginExistsCacheMu.Lock()
 	c.pluginCanBeInstalledCache = make(map[string]bool)
+	c.pluginExistsCacheMu.Unlock()
 	return c.healthChecker.Init(ctx)
 }
 

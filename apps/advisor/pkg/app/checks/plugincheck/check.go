@@ -3,6 +3,7 @@ package plugincheck
 import (
 	"context"
 	sysruntime "runtime"
+	"sync"
 
 	"github.com/grafana/grafana/apps/advisor/pkg/app/checks"
 	"github.com/grafana/grafana/apps/advisor/pkg/translations"
@@ -38,7 +39,10 @@ type check struct {
 	updateChecker       pluginchecker.PluginUpdateChecker
 	pluginErrorResolver plugins.ErrorResolver
 	GrafanaVersion      string
-	pluginIndex         map[string]repo.PluginInfo
+	// pluginIndex is shared by every concurrent run of this check. It is only
+	// replaced as a whole under pluginIndexMu and never mutated after that.
+	pluginIndex   map[string]repo.PluginInfo
+	pluginIndexMu sync.RWMutex
 }
 
 func (c *check) ID() string {
@@ -111,27 +115,33 @@ func (c *check) Init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.pluginIndex = make(map[string]repo.PluginInfo)
+	pluginIndex := make(map[string]repo.PluginInfo, len(plugins))
 	for _, p := range plugins {
-		c.pluginIndex[p.Slug] = p
+		pluginIndex[p.Slug] = p
 	}
+	c.pluginIndexMu.Lock()
+	c.pluginIndex = pluginIndex
+	c.pluginIndexMu.Unlock()
 	return nil
 }
 
 func (c *check) Steps() []checks.Step {
+	c.pluginIndexMu.RLock()
+	pluginIndex := c.pluginIndex
+	c.pluginIndexMu.RUnlock()
 	return []checks.Step{
 		&deprecationStep{
 			GrafanaVersion: c.GrafanaVersion,
 			updateChecker:  c.updateChecker,
-			pluginIndex:    c.pluginIndex,
+			pluginIndex:    pluginIndex,
 		},
 		&updateStep{
 			GrafanaVersion: c.GrafanaVersion,
 			updateChecker:  c.updateChecker,
-			pluginIndex:    c.pluginIndex,
+			pluginIndex:    pluginIndex,
 		},
 		&unsignedStep{
-			pluginIndex: c.pluginIndex,
+			pluginIndex: pluginIndex,
 		},
 		&twinmakerSceneViewerStep{},
 	}
