@@ -17,6 +17,7 @@ import (
 	snapshot "github.com/grafana/grafana-cloud-migration-snapshot/src"
 	"github.com/grafana/grafana-cloud-migration-snapshot/src/contracts"
 	"github.com/grafana/grafana-cloud-migration-snapshot/src/infra/crypto"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	plugins "github.com/grafana/grafana/pkg/plugins"
 	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
@@ -50,6 +51,11 @@ var currentMigrationTypes = []cloudmigration.MigrateDataType{
 func (s *Service) getMigrationDataJSON(ctx context.Context, signedInUser *user.SignedInUser, resourceTypes cloudmigration.ResourceTypes) (*cloudmigration.MigrateDataRequest, error) {
 	ctx, span := s.tracer.Start(ctx, "CloudMigrationService.getMigrationDataJSON")
 	defer span.End()
+
+	// Snapshots are built on a background context. Without the caller as the
+	// requester, API server loopback requests are authorized as the privileged
+	// service identity and return resources the caller cannot read.
+	ctx = identity.WithRequester(ctx, signedInUser)
 
 	migrationDataSlice := make([]cloudmigration.MigrateDataRequestItem, 0)
 
@@ -305,8 +311,14 @@ func (s *Service) getDataSourceCommands(ctx context.Context, signedInUser *user.
 		return nil, err
 	}
 
+	permissions := signedInUser.GetPermissions()
 	result := make([]datasources.AddDataSourceCommand, 0, len(dataSources))
 	for _, dataSource := range dataSources {
+		canRead := ac.EvalPermission(datasources.ActionRead, datasources.ScopeProvider.GetResourceScopeUID(dataSource.UID)).Evaluate(permissions)
+		if !canRead {
+			continue
+		}
+
 		// Decrypt secure json to send raw credentials
 		decryptedData, err := s.secretsService.DecryptJsonData(ctx, dataSource.SecureJsonData)
 		if err != nil {
