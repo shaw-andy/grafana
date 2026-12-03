@@ -147,6 +147,10 @@ type ParsedResource struct {
 	// ?? do we need/want the whole thing??
 	Existing *unstructured.Unstructured
 
+	// existingLoaded is set once Existing has been looked up and checked, so
+	// Run acts on that object instead of fetching whatever holds the name later.
+	existingLoaded bool
+
 	// Create or Update
 	Action provisioning.ResourceAction
 
@@ -326,6 +330,63 @@ func (f *ParsedResource) ExistingFolder() string {
 	return meta.GetFolder()
 }
 
+func (f *ParsedResource) requestingManager() utils.ManagerProperties {
+	return utils.ManagerProperties{
+		Kind:     utils.ManagerKindRepo,
+		Identity: f.Repo.Name,
+	}
+}
+
+// LoadExisting fetches the live object with the same name, as the provisioning
+// identity, into Existing. Authorization and ownership checks use that object,
+// and Run acts on it, so it must be loaded before anything is written to the
+// repository whether or not a dry run is requested.
+func (f *ParsedResource) LoadExisting(ctx context.Context) error {
+	if f.Client == nil {
+		return fmt.Errorf("no client configured")
+	}
+
+	ctx, _, err := identity.WithProvisioningIdentity(ctx, f.Obj.GetNamespace())
+	if err != nil {
+		return err
+	}
+
+	existing, err := f.Client.Get(ctx, f.Obj.GetName(), metav1.GetOptions{})
+	switch {
+	case err == nil:
+		f.Existing = existing
+	case apierrors.IsNotFound(err):
+		f.Existing = nil
+	default:
+		return fmt.Errorf("get existing resource: %w", err)
+	}
+	f.existingLoaded = true
+	return nil
+}
+
+// CheckOwnership verifies that this repository may modify or delete Existing.
+func (f *ParsedResource) CheckOwnership(ctx context.Context) error {
+	return CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), f.requestingManager())
+}
+
+// DeletePreconditions pins a delete to the given object so that a different
+// object that took over the name after it was checked is not removed.
+func DeletePreconditions(obj *unstructured.Unstructured) *metav1.Preconditions {
+	uid := obj.GetUID()
+	rv := obj.GetResourceVersion()
+	if uid == "" && rv == "" {
+		return nil
+	}
+	p := &metav1.Preconditions{}
+	if uid != "" {
+		p.UID = &uid
+	}
+	if rv != "" {
+		p.ResourceVersion = &rv
+	}
+	return p
+}
+
 func (f *ParsedResource) DryRun(ctx context.Context) error {
 	if f.DryRunResponse != nil {
 		return nil // this already ran (and helpful for testing)
@@ -354,19 +415,17 @@ func (f *ParsedResource) DryRun(ctx context.Context) error {
 		if err != nil {
 			if apierrors.IsNotFound(err) {
 				// Resource doesn't exist, nothing to delete - this is fine for dry run
+				f.Existing = nil
+				f.existingLoaded = true
 				return nil
 			}
 			return fmt.Errorf("failed to get existing resource for delete dry run: %w", err)
 		}
 
-		// Check for ownership conflicts
-		requestingManager := utils.ManagerProperties{
-			Kind:     utils.ManagerKindRepo,
-			Identity: f.Repo.Name,
-		}
-		if err := CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), requestingManager); err != nil {
+		if err := f.CheckOwnership(ctx); err != nil {
 			return err
 		}
+		f.existingLoaded = true
 
 		// For delete dry run, we simulate the delete operation
 		// The dry run response will be the existing resource that would be deleted
@@ -379,15 +438,10 @@ func (f *ParsedResource) DryRun(ctx context.Context) error {
 	f.Existing, _ = f.Client.Get(ctx, f.Obj.GetName(), metav1.GetOptions{})
 
 	// Check for ownership conflicts after fetching existing resource
-	requestingManager := utils.ManagerProperties{
-		Kind:     utils.ManagerKindRepo,
-		Identity: f.Repo.Name,
-	}
-
-	// Check for ownership conflicts after fetching existing resource
-	if err := CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), requestingManager); err != nil {
+	if err := f.CheckOwnership(ctx); err != nil {
 		return err
 	}
+	f.existingLoaded = true
 
 	if f.Existing == nil {
 		f.Action = provisioning.ResourceActionCreate
@@ -434,11 +488,7 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		fieldValidation = "Ignore"
 	}
 
-	// Check for ownership conflicts
-	requestingManager := utils.ManagerProperties{
-		Kind:     utils.ManagerKindRepo,
-		Identity: f.Repo.Name,
-	}
+	existingLoaded := f.existingLoaded || f.DryRunResponse != nil
 
 	actionsCtx, actionsSpan := tracing.Start(ctx, "provisioning.resources.run_resource.actions")
 	defer actionsSpan.End()
@@ -449,7 +499,7 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		deleteSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
 
 		// If we don't have existing resource from DryRun, fetch it now
-		if f.DryRunResponse == nil {
+		if !existingLoaded {
 			f.Existing, err = f.Client.Get(deleteCtx, f.Obj.GetName(), metav1.GetOptions{})
 			if err != nil {
 				deleteSpan.RecordError(err)
@@ -463,15 +513,22 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 			}
 		}
 
+		// Nothing held the name when it was checked; whatever holds it now was not checked.
+		if f.Existing == nil {
+			deleteSpan.End()
+			return nil
+		}
+
 		// Check ownership with the existing resource
-		if err := CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), requestingManager); err != nil {
+		if err := f.CheckOwnership(ctx); err != nil {
 			deleteSpan.RecordError(err)
 			deleteSpan.End()
 			return err
 		}
 
-		// Perform the actual delete
-		err = f.Client.Delete(deleteCtx, f.Obj.GetName(), metav1.DeleteOptions{})
+		err = f.Client.Delete(deleteCtx, f.Obj.GetName(), metav1.DeleteOptions{
+			Preconditions: DeletePreconditions(f.Existing),
+		})
 		if apierrors.IsNotFound(err) {
 			err = nil // ignorable - resource was already deleted
 		}
@@ -489,17 +546,17 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 	}
 
 	// If we don't have existing resource from DryRun, fetch it now
-	if f.DryRunResponse == nil {
+	if !existingLoaded {
 		f.Existing, _ = f.Client.Get(actionsCtx, f.Obj.GetName(), metav1.GetOptions{})
 	}
 
 	// Check ownership with the existing resource (if any)
-	if err := CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), requestingManager); err != nil {
+	if err := f.CheckOwnership(ctx); err != nil {
 		return err
 	}
 
 	// If we have already tried loading existing, start with create
-	if f.DryRunResponse != nil && f.Existing == nil {
+	if existingLoaded && f.Existing == nil {
 		f.Action = provisioning.ResourceActionCreate
 		createCtx, createSpan := tracing.Start(actionsCtx, "provisioning.resources.run_resource.create")
 		createSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
@@ -535,6 +592,9 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		switch {
 		case getErr == nil:
 			f.Existing = existing
+			if err := f.CheckOwnership(ctx); err != nil {
+				return err
+			}
 		case apierrors.IsNotFound(getErr):
 			// Expected when the resource doesn't exist yet; the update→create
 			// fallback below handles it.

@@ -116,17 +116,17 @@ func (r *DualReadWriter) Delete(ctx context.Context, opts DualWriteOptions) (*Pa
 		return nil, fmt.Errorf("parse file: %w", err)
 	}
 
-	if err = r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbDelete); err != nil {
-		return nil, fmt.Errorf("authorize delete resource: %w", err)
-	}
-
 	parsed.Action = provisioning.ResourceActionDelete
 
-	// Use the parser's DryRun method like create/update operations
-	if !opts.SkipDryRun {
-		if err := parsed.DryRun(ctx); err != nil {
-			return nil, fmt.Errorf("error running dryRun for delete: %w", err)
-		}
+	// The delete dry run only loads the live object and checks its ownership, so
+	// it runs even with SkipDryRun: authorization must see the object's real
+	// folder, and the file must not be removed when the object is not ours.
+	if err := parsed.DryRun(ctx); err != nil {
+		return nil, fmt.Errorf("error running dryRun for delete: %w", err)
+	}
+
+	if err = r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbDelete); err != nil {
+		return nil, fmt.Errorf("authorize delete resource: %w", err)
 	}
 
 	// Always use the provisioning identity when writing
@@ -376,6 +376,8 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 
 			return nil, fmt.Errorf("error running dryRun: %w", err)
 		}
+	} else if err := loadAndCheckExisting(ctx, parsed); err != nil {
+		return nil, err
 	}
 
 	if len(parsed.Errors) > 0 {
@@ -457,6 +459,18 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 	}
 
 	return parsed, nil
+}
+
+// loadAndCheckExisting does the part of a dry run that guards ownership. It runs
+// when the dry run is skipped so that authorization sees the live object and a
+// file naming an object this repository does not own is never committed.
+func loadAndCheckExisting(ctx context.Context, parsed *ParsedResource) error {
+	if !parsed.existingLoaded && parsed.DryRunResponse == nil {
+		if err := parsed.LoadExisting(ctx); err != nil {
+			return fmt.Errorf("load existing resource: %w", err)
+		}
+	}
+	return parsed.CheckOwnership(ctx)
 }
 
 func (r *DualReadWriter) createResourceAndNewFolderMetadata(ctx context.Context, opts DualWriteOptions, data []byte) func(stagedRepo repository.Repository, _ bool) error {
@@ -638,6 +652,14 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 		return nil, fmt.Errorf("parse original file: %w", err)
 	}
 
+	// The live object behind the original name is what a rename deletes, so
+	// authorization must run against its real folder and the delete must act on it.
+	if parsed.Client != nil {
+		if err := parsed.LoadExisting(ctx); err != nil {
+			return nil, fmt.Errorf("load original resource: %w", err)
+		}
+	}
+
 	// Authorize delete on the original path
 	if err = r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbDelete); err != nil {
 		return nil, fmt.Errorf("authorize delete original file: %w", err)
@@ -671,6 +693,8 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 			logger.Warn("failed to dry run resource on move", "error", err)
 			return nil, fmt.Errorf("error running dryRun on moved resource: %w", err)
 		}
+	} else if err := loadAndCheckExisting(ctx, newParsed); err != nil {
+		return nil, err
 	}
 
 	if len(newParsed.Errors) > 0 {
@@ -684,6 +708,15 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 	}
 	if err = r.authorizer.AuthorizeResource(ctx, newParsed, verb); err != nil {
 		return nil, fmt.Errorf("authorize %s new file: %w", verb, err)
+	}
+
+	// A rename deletes the object behind the original name, so refuse the whole
+	// move before anything is committed when this repository does not own it.
+	deleteOriginal := r.shouldUpdateGrafanaDB(opts, newParsed) && newParsed.Obj.GetName() != parsed.Obj.GetName()
+	if deleteOriginal {
+		if err := parsed.CheckOwnership(ctx); err != nil {
+			return nil, fmt.Errorf("check ownership of original resource: %w", err)
+		}
 	}
 
 	data, err := newParsed.ToSaveBytes()
@@ -726,9 +759,12 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 			}
 		}
 
-		// Delete the old resource from grafana if name changed
-		if newParsed.Obj.GetName() != parsed.Obj.GetName() {
-			err = parsed.Client.Delete(ctx, parsed.Obj.GetName(), metav1.DeleteOptions{})
+		// Delete the old resource from grafana if name changed. Only the object that
+		// was authorized and ownership-checked above may be removed.
+		if deleteOriginal && parsed.Existing != nil {
+			err = parsed.Client.Delete(ctx, parsed.Obj.GetName(), metav1.DeleteOptions{
+				Preconditions: DeletePreconditions(parsed.Existing),
+			})
 			if err != nil && !apierrors.IsNotFound(err) {
 				return nil, fmt.Errorf("delete original resource from storage: %w", err)
 			}
