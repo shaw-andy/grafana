@@ -98,6 +98,7 @@ func New(cfg app.Config) (app.App, error) {
 							if req.Action == resource.AdmissionActionCreate {
 								go func() {
 									logger := log.WithContext(ctx).With("check", check.ID())
+									defer recoverCheckPanic(logger)
 									logger.Debug("Processing check", "namespace", req.Object.GetNamespace())
 									start := time.Now()
 									checkType := check.ID()
@@ -121,6 +122,7 @@ func New(cfg app.Config) (app.App, error) {
 							if req.Action == resource.AdmissionActionUpdate && retryAnnotationChanged(req.OldObject, req.Object) {
 								go func() {
 									logger := log.WithContext(ctx).With("check", check.ID())
+									defer recoverCheckPanic(logger)
 									logger.Debug("Updating check", "namespace", req.Object.GetNamespace(), "name", req.Object.GetName())
 									start := time.Now()
 									checkType := check.ID()

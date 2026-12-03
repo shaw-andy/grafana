@@ -190,6 +190,14 @@ func processCheckRetry(ctx context.Context, log logging.Logger, client resource.
 	return err
 }
 
+// recoverCheckPanic must be deferred directly by the goroutines that process
+// checks in the background, since an unrecovered panic there exits the process.
+func recoverCheckPanic(log logging.Logger) {
+	if r := recover(); r != nil {
+		log.Error("panic recovered while processing check", "error", r)
+	}
+}
+
 func runStepsInParallel(ctx context.Context, log logging.Logger, spec *advisorv0alpha1.CheckSpec, steps []checks.Step, items []any) ([]advisorv0alpha1.CheckReportFailure, error) {
 	reportFailures := []advisorv0alpha1.CheckReportFailure{}
 	var internalErr error
