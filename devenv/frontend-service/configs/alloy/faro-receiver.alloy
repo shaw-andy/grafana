@@ -1,17 +1,30 @@
 //
 // Faro Receiver - receives Grafana Faro (JavaScript Agent) data from frontend
 //
+// Tilt publishes this port on loopback only and sets FARO_API_KEY and
+// FARO_CORS_ALLOWED_ORIGINS. The frontend sends the key as X-API-Key.
+//
 faro.receiver "frontend" {
 	server {
-		listen_address = "0.0.0.0"
-		listen_port    = 12347
-		cors_allowed_origins = ["*"]
+		listen_address       = "0.0.0.0"
+		listen_port          = 12347
+		cors_allowed_origins = string.split(coalesce(sys.env("FARO_CORS_ALLOWED_ORIGINS"), "http://localhost:3000"), ",")
+		api_key              = coalesce(sys.env("FARO_API_KEY"), local.file.faro_unset_api_key.content)
 	}
 
 	output {
 		logs   = [loki.relabel.faro_logs.receiver]
 		traces  = [otelcol.processor.transform.publish_traces.input]
 	}
+}
+
+// An empty api_key turns authentication off, so without FARO_API_KEY the
+// receiver falls back to a random key that no client has.
+local.file "faro_unset_api_key" {
+	filename       = "/proc/sys/kernel/random/uuid"
+	is_secret      = true
+	detector       = "poll"
+	poll_frequency = "24h"
 }
 
 //
