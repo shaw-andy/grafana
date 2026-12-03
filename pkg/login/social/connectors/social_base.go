@@ -372,10 +372,10 @@ func getCacheExpiration(header string) time.Duration {
 	// Cache-Control: public, max-age=14400 (or "max-age = 14400" with spaces)
 	cacheControl := strings.SplitSeq(header, ",")
 	for v := range cacheControl {
-		if strings.Contains(v, "max-age") {
+		if strings.Contains(strings.ToLower(v), "max-age") {
 			parts := strings.Split(v, "=")
 			if len(parts) == 2 {
-				seconds, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+				seconds, err := strconv.Atoi(strings.Trim(strings.TrimSpace(parts[1]), `"`))
 				if err != nil {
 					return defaultCacheExpiration
 				}
@@ -405,7 +405,10 @@ func (s *SocialBase) retrieveJWKSFromURL(ctx context.Context, client *http.Clien
 		return nil, 0, err
 	}
 
-	cacheExpiration := getCacheExpiration(resp.Headers.Get("cache-control"))
+	var cacheExpiration time.Duration
+	if resp.StatusCode == http.StatusOK {
+		cacheExpiration = getCacheExpiration(resp.Headers.Get("cache-control"))
+	}
 	logger.Debug("Retrieved key set from URL", "url", jwkSetURL, "cacheExpiration", cacheExpiration)
 
 	return &jwks, cacheExpiration, nil
@@ -457,8 +460,9 @@ func (s *SocialBase) validateIDTokenSignatureWithURLs(ctx context.Context, clien
 			logger.Debug("Trying to verify token with key", "kid", key.KeyID)
 			var claims map[string]any
 			if err := parsedToken.Claims(key, &claims); err == nil {
-				// Successfully verified, cache the keyset if we got it from URL (expiry > 0)
-				if expiry != 0 {
+				// Successfully verified, cache the keyset if we got it from URL with a usable lifetime.
+				// The remote cache keeps a zero TTL for 24h and never expires a negative or sub-second one.
+				if expiry >= time.Second {
 					logger.Debug("Caching key set", "kid", key.KeyID, "expiry", expiry)
 					if err := s.cacheJWKS(ctx, cacheKey, keyset, expiry); err != nil {
 						logger.Warn("Failed to cache key set", "err", err)
