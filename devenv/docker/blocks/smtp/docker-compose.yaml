@@ -1,4 +1,7 @@
   snmpd:
     image: namshi/smtp
+    # The image relays unauthenticated mail for its container network, and Docker
+    # presents every connection to a published port as coming from that network,
+    # so the port must only be reachable from this machine.
     ports:
-      - "25:25"
+      - "127.0.0.1:25:25"
