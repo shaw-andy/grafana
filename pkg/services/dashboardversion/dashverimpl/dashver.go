@@ -173,8 +173,10 @@ func (s *Service) getDashboardVersionThroughK8s(
 			}
 		}
 
+		// A page can be empty and still have a continue token when none of its
+		// revisions are visible to the caller.
 		continueToken = out.GetContinue()
-		if continueToken == "" || len(out.Items) == 0 {
+		if continueToken == "" {
 			break
 		}
 	}
