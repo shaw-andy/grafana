@@ -88,6 +88,11 @@ const filteredBookmarkDelay = time.Minute
 // several times larger than intended.
 const maxKeysPageSize = 10000
 
+// maxHistoryPageSize caps a history or trash page by count. The backend reads
+// the requested page in a single statement, so the requested limit is what
+// bounds the work the database does for one request.
+const maxHistoryPageSize = 1000
+
 // ResourceServer implements all gRPC services
 type ResourceServer interface {
 	SearchServer
@@ -1671,6 +1676,9 @@ func (s *server) List(ctx context.Context, req *resourcepb.ListRequest) (*resour
 	if req.KeysOnly && req.Limit > maxKeysPageSize {
 		req.Limit = maxKeysPageSize
 	}
+	if req.Source != resourcepb.ListRequest_STORE && req.Limit > maxHistoryPageSize {
+		req.Limit = maxHistoryPageSize
+	}
 
 	// Must run before filterSelectors drops non-indexable selectors: clients
 	// re-apply those against the decoded object, which a keys-only response
@@ -1779,21 +1787,37 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 	)
 	maxPageBytes := s.maxPageSizeBytes
 
+	// A history page is the first req.Limit stored rows, whether or not each is
+	// authorized, so the backend never has to produce more than one page plus one row.
+	pageByRows := req.Source == resourcepb.ListRequest_HISTORY && req.Limit > 0
+
 	rv, err := backendList(ctx, req, func(iter ListIterator) error {
+		var (
+			examined          int64
+			lastExaminedToken string
+			moreRows          bool
+		)
 		// Convert ListIterator to iter.Seq for FilterAuthorized
 		candidates := func(yield func(candidateItem) bool) {
 			for iter.Next() {
 				if err := iter.Error(); err != nil {
 					return
 				}
-				if !yield(candidateItem{
+				if pageByRows && examined >= req.Limit {
+					moreRows = true
+					return
+				}
+				examined++
+				c := candidateItem{
 					namespace:       iter.Namespace(),
 					name:            iter.Name(),
 					folder:          iter.Folder(),
 					resourceVersion: iter.ResourceVersion(),
 					value:           iter.Value(),
 					continueToken:   iter.ContinueToken(),
-				}) {
+				}
+				lastExaminedToken = c.continueToken
+				if !yield(c) {
 					return
 				}
 			}
@@ -1817,7 +1841,10 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 			}
 		}
 
-		var lastContinueToken string
+		var (
+			lastContinueToken string
+			pageFull          bool
+		)
 		for item, err := range authz.FilterAuthorized(ctx, s.access, candidates, extractFn, authz.WithTracer(tracer)) {
 			if err != nil {
 				return err
@@ -1827,6 +1854,7 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 			// there are more results. Set the continue token and stop.
 			if (req.Limit > 0 && len(rsp.Items) >= int(req.Limit)) || pageBytes >= maxPageBytes {
 				nextToken = lastContinueToken
+				pageFull = true
 				break
 			}
 
@@ -1848,6 +1876,9 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 				pageBytes += len(item.value)
 			}
 			lastContinueToken = item.continueToken
+		}
+		if !pageFull && moreRows {
+			nextToken = lastExaminedToken
 		}
 
 		return iter.Error()
@@ -1889,10 +1920,22 @@ func (s *server) listFromTrash(ctx context.Context, req *resourcepb.ListRequest)
 	})
 
 	rv, err := s.backend.ListHistory(ctx, req, func(iter ListIterator) error {
+		// A page is the first req.Limit stored rows, whether or not they are shown,
+		// so the backend never has to produce more than one page plus one row.
+		var (
+			examined  int64
+			lastToken string
+		)
 		for iter.Next() {
 			if err := iter.Error(); err != nil {
 				return err
 			}
+			if (req.Limit > 0 && examined >= req.Limit) || pageBytes >= maxPageBytes {
+				nextToken = lastToken
+				break
+			}
+			examined++
+			lastToken = iter.ContinueToken()
 
 			// Parse item metadata — needed for both provisioned and authorization checks.
 			obj, err := parseTrashItem(iter.Value())
@@ -1917,13 +1960,6 @@ func (s *server) listFromTrash(ctx context.Context, req *resourcepb.ListRequest)
 
 			pageBytes += len(item.Value)
 			rsp.Items = append(rsp.Items, item)
-			if (req.Limit > 0 && len(rsp.Items) >= int(req.Limit)) || pageBytes >= maxPageBytes {
-				t := iter.ContinueToken()
-				if iter.Next() {
-					nextToken = t
-				}
-				return iter.Error()
-			}
 		}
 		return iter.Error()
 	})

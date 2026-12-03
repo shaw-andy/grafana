@@ -1438,6 +1438,10 @@ func (b *backend) getHistory(ctx context.Context, req *resourcepb.ListRequest, c
 		Key:         req.Options.Key,
 		Trash:       req.Source == resourcepb.ListRequest_TRASH,
 	}
+	// One row past the page tells the caller whether another page exists.
+	if req.Limit > 0 && req.Limit < math.MaxInt64 {
+		listReq.Limit = req.Limit + 1
+	}
 
 	// We are assuming that users want history in ascending order
 	// when they are using NotOlderThan matching, and descending order

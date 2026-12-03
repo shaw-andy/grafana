@@ -52,3 +52,6 @@ ORDER BY h.{{ .Ident "resource_version" }} ASC
 {{ else }}
 ORDER BY h.{{ .Ident "resource_version" }} DESC
 {{ end }}
+{{ if (gt .Limit 0) }}
+LIMIT {{ .Arg .Limit }}
+{{ end }}

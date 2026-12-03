@@ -249,14 +249,23 @@ func (dr *DashboardServiceImpl) cleanupOrganizationK8sDashboards(ctx context.Con
 			continue
 		}
 
+		meta, _ := data.Object["metadata"].(map[string]interface{})
+		nextContinueToken, _ := meta["continue"].(string)
+
 		// Skip the first item if it matches our last resource version (due to NotOlderThan behavior)
 		if len(data.Items) > 0 && data.Items[0].GetResourceVersion() == lastResourceVersion {
 			data.Items = data.Items[1:]
 		}
 
 		if len(data.Items) == 0 {
-			dr.log.Debug("No items to clean up in this batch", "orgID", orgID)
-			break
+			// Trash pages count deleted objects that are never returned, such as
+			// provisioned dashboards, so an empty page is not the end of the list.
+			if nextContinueToken == "" {
+				dr.log.Debug("No items to clean up in this batch", "orgID", orgID)
+				break
+			}
+			continueToken = nextContinueToken
+			continue
 		}
 
 		dr.log.Info("Processing dashboard cleanup batch", "orgID", orgID, "count", len(data.Items))
@@ -282,8 +291,7 @@ func (dr *DashboardServiceImpl) cleanupOrganizationK8sDashboards(ctx context.Con
 			}
 		}
 
-		meta, _ := data.Object["metadata"].(map[string]interface{})
-		continueToken, _ = meta["continue"].(string)
+		continueToken = nextContinueToken
 		if continueToken == "" {
 			break
 		}
