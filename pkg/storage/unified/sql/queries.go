@@ -405,6 +405,7 @@ type sqlGetHistoryRequest struct {
 	MinRV         int64 // minimum resource version for NotOlderThan
 	ExactRV       int64 // exact resource version for Exact
 	SortAscending bool  // if true, sort by resource_version ASC, otherwise DESC
+	Limit         int64 // maximum rows to return, 0 for no limit
 }
 
 func (r sqlGetHistoryRequest) Validate() error {

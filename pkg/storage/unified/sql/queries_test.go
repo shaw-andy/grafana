@@ -400,6 +400,20 @@ func TestUnifiedStorageQueries(t *testing.T) {
 						},
 					},
 				},
+				{
+					Name: "read object history page",
+					Data: &sqlGetHistoryRequest{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
+						Key: &resourcepb.ResourceKey{
+							Namespace: "nn",
+							Group:     "gg",
+							Resource:  "rr",
+							Name:      "name",
+						},
+						StartRV: 123456,
+						Limit:   51,
+					},
+				},
 			},
 
 			sqlResourceTrash: {
@@ -426,6 +440,20 @@ func TestUnifiedStorageQueries(t *testing.T) {
 						},
 						Trash:   true,
 						StartRV: 123456,
+					},
+				},
+				{
+					Name: "read trash page",
+					Data: &sqlGetHistoryRequest{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
+						Key: &resourcepb.ResourceKey{
+							Namespace: "nn",
+							Group:     "gg",
+							Resource:  "rr",
+						},
+						Trash:   true,
+						StartRV: 123456,
+						Limit:   51,
 					},
 				},
 			},
