@@ -833,6 +833,12 @@ func (s *UserK8sService) getByFieldSelectorRaw(ctx context.Context, logger log.L
 	if len(list.Items) == 0 {
 		return nil, user.ErrUserNotFound
 	}
+
+	if len(list.Items) > 1 {
+		logger.Error("multiple users found with same field value", "namespace", namespace, "field", field, "count", len(list.Items))
+		return nil, errors.New("multiple users found")
+	}
+
 	return &list.Items[0], nil
 }
 

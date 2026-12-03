@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apiserver/pkg/endpoints/request"
 
 	"github.com/grafana/authlib/types"
 	iamv0alpha1 "github.com/grafana/grafana/apps/iam/pkg/apis/iam/v0alpha1"
@@ -36,11 +38,13 @@ func ValidateOnCreate(ctx context.Context, userSearchClient resourcepb.ResourceI
 		return err
 	}
 
-	if err := validateEmail(ctx, userSearchClient, requester.GetNamespace(), obj.Name, obj.Spec.Email); err != nil {
+	namespace := userNamespace(ctx, requester, obj)
+
+	if err := validateEmail(ctx, userSearchClient, namespace, obj.Name, obj.Spec.Email); err != nil {
 		return err
 	}
 
-	if err := validateLogin(ctx, userSearchClient, requester.GetNamespace(), obj.Name, obj.Spec.Login); err != nil {
+	if err := validateLogin(ctx, userSearchClient, namespace, obj.Name, obj.Spec.Login); err != nil {
 		return err
 	}
 
@@ -111,14 +115,16 @@ func ValidateOnUpdate(ctx context.Context, userSearchClient resourcepb.ResourceI
 		return apierrors.NewBadRequest(fmt.Sprintf("invalid role '%s'", newObj.Spec.Role))
 	}
 
+	namespace := userNamespace(ctx, requester, newObj)
+
 	if newObj.Spec.Email != oldObj.Spec.Email {
-		if err := validateEmail(ctx, userSearchClient, requester.GetNamespace(), newObj.Name, newObj.Spec.Email); err != nil {
+		if err := validateEmail(ctx, userSearchClient, namespace, newObj.Name, newObj.Spec.Email); err != nil {
 			return err
 		}
 	}
 
 	if newObj.Spec.Login != oldObj.Spec.Login {
-		if err := validateLogin(ctx, userSearchClient, requester.GetNamespace(), newObj.Name, newObj.Spec.Login); err != nil {
+		if err := validateLogin(ctx, userSearchClient, namespace, newObj.Name, newObj.Spec.Login); err != nil {
 			return err
 		}
 	}
@@ -171,103 +177,96 @@ func validateRole(requester identity.Requester, obj *iamv0alpha1.User) error {
 }
 
 func validateEmail(ctx context.Context, searchClient resourcepb.ResourceIndexClient, namespace, name, email string) error {
-	req := createUserSearchRequest(namespace, []*resourcepb.Requirement{
-		{
-			Key:      fieldEmail,
-			Operator: string(selection.Equals),
-			Values:   []string{email},
-		},
-	})
-
-	resp, err := searchClient.Search(ctx, req)
-	if err != nil {
-		return err
-	}
-
-	// FIXME(mgyongyosi): Improve the exact match validation
-
-	if resp.TotalHits > 0 {
-		// If the found user is the same as the one being created/updated, it's not a conflict.
-		// This is required for Mode 2 when the resource is written to LegacyStorage and UnifiedStorage.
-		resultName, found, err := firstUserSearchResultName(resp)
-		if err != nil {
-			return err
-		}
-		if found && resultName == name {
-			return nil
-		}
-		return apierrors.NewConflict(iamv0alpha1.UserResourceInfo.GroupResource(),
-			name,
-			fmt.Errorf("email '%s' is already taken", email))
-	}
-
-	return nil
+	return validateUnique(ctx, searchClient, namespace, name, fieldEmail, email, "email")
 }
 
 func validateLogin(ctx context.Context, searchClient resourcepb.ResourceIndexClient, namespace, name, login string) error {
-	req := createUserSearchRequest(namespace, []*resourcepb.Requirement{
-		{
-			Key:      fieldLogin,
-			Operator: string(selection.Equals),
-			Values:   []string{login},
+	return validateUnique(ctx, searchClient, namespace, name, fieldLogin, login, "login")
+}
+
+// userNamespace returns the namespace the user is stored in. The object carries
+// it once the generic store has checked it against the request; the legacy store
+// validates before that, so fall back to the request namespace.
+func userNamespace(ctx context.Context, requester identity.Requester, obj *iamv0alpha1.User) string {
+	if ns := obj.GetNamespace(); ns != "" {
+		return ns
+	}
+	if ns := request.NamespaceValue(ctx); ns != "" {
+		return ns
+	}
+	return requester.GetNamespace()
+}
+
+// validateUnique rejects a user whose email or login is already used by another
+// user in the namespace. Legacy storage enforces this with unique columns, but
+// unified-only storage relies on this check alone.
+//
+// The lookup runs under the service identity rather than the requester: the
+// search drops users the requester cannot read, so a requester-scoped lookup
+// would report a value as free while another user holds it.
+func validateUnique(ctx context.Context, searchClient resourcepb.ResourceIndexClient, namespace, name, field, value, label string) error {
+	nsInfo, err := types.ParseNamespace(namespace)
+	if err != nil {
+		return apierrors.NewInternalError(fmt.Errorf("parse namespace: %w", err))
+	}
+	ctx = identity.WithServiceIdentityContext(ctx, nsInfo.OrgID)
+
+	gr := iamv0alpha1.UserResourceInfo.GroupResource()
+	req := &resourcepb.ResourceSearchRequest{
+		Options: &resourcepb.ListOptions{
+			Key: &resourcepb.ResourceKey{
+				Group:     gr.Group,
+				Resource:  gr.Resource,
+				Namespace: namespace,
+			},
+			Fields: []*resourcepb.Requirement{
+				{
+					Key:      field,
+					Operator: string(selection.Equals),
+					Values:   []string{value},
+				},
+			},
 		},
-	})
+		Fields:       []string{resource.SEARCH_FIELD_NAME},
+		Limit:        2,
+		Page:         1,
+		ResultFormat: resourcepb.ResourceSearchRequest_FIELD_VALUES,
+	}
+
 	resp, err := searchClient.Search(ctx, req)
 	if err != nil {
 		return err
 	}
 
-	// FIXME(mgyongyosi): Improve the exact match validation
+	resultNames, err := userSearchResultNames(resp)
+	if err != nil {
+		return err
+	}
 
-	if resp.TotalHits > 0 {
-		// If the found user is the same as the one being created/updated, it's not a conflict.
-		// This is required for Mode 2 when the resource is written to LegacyStorage and UnifiedStorage.
-		resultName, found, err := firstUserSearchResultName(resp)
-		if err != nil {
-			return err
-		}
-		if found && resultName == name {
-			return nil
-		}
-		return apierrors.NewConflict(iamv0alpha1.UserResourceInfo.GroupResource(),
-			name,
-			fmt.Errorf("login '%s' is already taken", login))
+	// A hit on the user itself isn't a conflict: in Mode 2 the user is written to
+	// legacy storage before unified storage validates it. Any other hit, including
+	// one beyond the returned page, means the value is taken.
+	otherHit := slices.ContainsFunc(resultNames, func(resultName string) bool { return resultName != name })
+	if otherHit || resp.GetTotalHits() > int64(len(resultNames)) {
+		return apierrors.NewConflict(gr, name, fmt.Errorf("%s '%s' is already taken", label, value))
 	}
 
 	return nil
 }
 
-func firstUserSearchResultName(resp *resourcepb.ResourceSearchResponse) (string, bool, error) {
+func userSearchResultNames(resp *resourcepb.ResourceSearchResponse) ([]string, error) {
+	var names []string
 	switch resp.GetResultFormat() {
 	case resourcepb.ResourceSearchRequest_UNSPECIFIED, resourcepb.ResourceSearchRequest_RESOURCE_TABLE:
-		rows := resp.GetResults().GetRows()
-		if len(rows) == 0 {
-			return "", false, nil
+		for _, row := range resp.GetResults().GetRows() {
+			names = append(names, row.GetKey().GetName())
 		}
-		return rows[0].GetKey().GetName(), true, nil
 	case resourcepb.ResourceSearchRequest_FIELD_VALUES:
-		rows := resp.GetRows()
-		if len(rows) == 0 {
-			return "", false, nil
+		for _, row := range resp.GetRows() {
+			names = append(names, row.GetKey().GetName())
 		}
-		return rows[0].GetKey().GetName(), true, nil
 	default:
-		return "", false, fmt.Errorf("unsupported search result format %d", resp.GetResultFormat())
+		return nil, fmt.Errorf("unsupported search result format %d", resp.GetResultFormat())
 	}
-}
-
-func createUserSearchRequest(namespace string, requirements []*resourcepb.Requirement) *resourcepb.ResourceSearchRequest {
-	userGvr := iamv0alpha1.UserResourceInfo.GroupResource()
-	return &resourcepb.ResourceSearchRequest{
-		Options: &resourcepb.ListOptions{
-			Key: &resourcepb.ResourceKey{
-				Group:     userGvr.Group,
-				Resource:  userGvr.Resource,
-				Namespace: namespace,
-			},
-			Fields: requirements,
-		},
-		Fields:       []string{resource.SEARCH_FIELD_NAME},
-		ResultFormat: resourcepb.ResourceSearchRequest_FIELD_VALUES,
-	}
+	return names, nil
 }
