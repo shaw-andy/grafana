@@ -32,8 +32,11 @@ export default function spanAncestorIds(span: TraceSpan | TNil): string[] {
   if (!span) {
     return ancestorIDs;
   }
+  // References from trace data can form cycles, so stop at the first span id seen twice.
+  const seen = new Set<string>([span.spanID]);
   let ref = getFirstAncestor(span);
-  while (ref) {
+  while (ref && !seen.has(ref.spanID)) {
+    seen.add(ref.spanID);
     ancestorIDs.push(ref.spanID);
     ref = getFirstAncestor(ref);
   }
