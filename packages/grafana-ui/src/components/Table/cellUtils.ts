@@ -2,6 +2,7 @@ import { type Property } from 'csstype';
 
 import {
   type ActionModel,
+  colorManipulator,
   type DisplayValue,
   type DisplayValueAlignmentFactors,
   type Field,
@@ -175,20 +176,25 @@ export function getCellColors(
   let bgColor: string | undefined = undefined;
   let bgHoverColor: string | undefined = undefined;
 
+  const color = displayValue.color;
+  if (!colorManipulator.isSingleColor(color)) {
+    return { textColor, bgColor, bgHoverColor };
+  }
+
   if (cellOptions.type === TableCellDisplayMode.ColorText) {
-    textColor = displayValue.color;
+    textColor = color;
   } else if (cellOptions.type === TableCellDisplayMode.ColorBackground) {
     const mode = cellOptions.mode ?? TableCellBackgroundDisplayMode.Gradient;
 
     if (mode === TableCellBackgroundDisplayMode.Basic) {
-      textColor = getTextColorForAlphaBackground(displayValue.color!, theme.isDark);
-      bgColor = displayValue.color;
-      bgHoverColor = `rgb(from ${displayValue.color} r g b / 1)`;
+      textColor = getTextColorForAlphaBackground(color, theme.isDark);
+      bgColor = color;
+      bgHoverColor = `rgb(from ${color} r g b / 1)`;
     } else if (mode === TableCellBackgroundDisplayMode.Gradient) {
-      const hoverColor = `rgb(from ${displayValue.color} r g b / 1)`;
-      const bgColor2 = `hsl(from ${displayValue.color} calc(h + 5) s calc(l - 10 * ${darkeningFactor}))`;
-      textColor = getTextColorForAlphaBackground(displayValue.color!, theme.isDark);
-      bgColor = `linear-gradient(120deg, ${bgColor2}, ${displayValue.color})`;
+      const hoverColor = `rgb(from ${color} r g b / 1)`;
+      const bgColor2 = `hsl(from ${color} calc(h + 5) s calc(l - 10 * ${darkeningFactor}))`;
+      textColor = getTextColorForAlphaBackground(color, theme.isDark);
+      bgColor = `linear-gradient(120deg, ${bgColor2}, ${color})`;
       bgHoverColor = `linear-gradient(120deg, rgb(from ${bgColor2} r g b / 1), ${hoverColor})`;
     }
   }

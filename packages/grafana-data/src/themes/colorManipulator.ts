@@ -74,13 +74,30 @@ export function rgbToHex(color: string) {
   return `#${values.map((n: number) => intToHex(n)).join('')}`;
 }
 
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+// Parentheses, quotes, backslashes, colons, semicolons and braces are excluded so the value
+// cannot hold a nested function such as url(), a CSS escape, or end the declaration.
+const FUNCTIONAL_COLOR = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|var)\([\w\s.,%/+-]*\)$/i;
+const KEYWORD_COLOR = /^[a-z][\w-]*$/i;
+
+/**
+ * Returns true when the value is exactly one CSS color (hex, a color function or a keyword)
+ * and nothing else, so it is safe to interpolate into a style declaration.
+ * @param color - The value to check
+ */
+export function isSingleColor(color: unknown): color is string {
+  return (
+    typeof color === 'string' && (HEX_COLOR.test(color) || FUNCTIONAL_COLOR.test(color) || KEYWORD_COLOR.test(color))
+  );
+}
+
 /**
  * Converts a color to hex6 format if there is no alpha, hex8 if there is.
  * @param color - Hex, RGB, HSL color
  * @returns A hex color string, i.e. #ff0000 or #ff0000ff
  */
 export function asHexString(color: string): string {
-  if (color[0] === '#') {
+  if (HEX_COLOR.test(color)) {
     return color;
   }
   const tColor = tinycolor(color);
@@ -402,6 +419,7 @@ export const colorManipulator = {
   clamp,
   hexToRgb,
   rgbToHex,
+  isSingleColor,
   asHexString,
   asRgbString,
   hslToRgb,

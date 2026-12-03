@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import { FALLBACK_COLOR } from '../types/fieldColor';
 
+import { isSingleColor } from './colorManipulator';
 import { type ThemeColors } from './createColors';
 
 /**
@@ -117,6 +118,10 @@ export function createVisualizationColors(
     const realColor = byNameIndex[colorName];
     if (realColor) {
       return realColor;
+    }
+
+    if (!isSingleColor(colorName)) {
+      return FALLBACK_COLOR;
     }
 
     if (colorName[0] === '#') {
