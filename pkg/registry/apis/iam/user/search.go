@@ -283,7 +283,11 @@ func (s *SearchHandler) DoSearch(w http.ResponseWriter, r *http.Request) {
 	// Escape characters that are used by bleve wildcard search to be literal strings.
 	rawQuery := escapeBleveQuery(queryParams.Get("query"))
 
-	searchQuery := fmt.Sprintf(`*%s*`, rawQuery)
+	searchQuery, err := resource.ContainsQuery(rawQuery)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("invalid query parameter: %s", err), http.StatusBadRequest)
+		return
+	}
 
 	userGvr := iamv0.UserResourceInfo.GroupResource()
 	request := &resourcepb.ResourceSearchRequest{
@@ -297,13 +301,13 @@ func (s *SearchHandler) DoSearch(w http.ResponseWriter, r *http.Request) {
 		Query:        searchQuery,
 		Fields:       []string{resource.SEARCH_FIELD_TITLE, fieldEmail, fieldLogin, fieldLastSeenAt, fieldRole, fieldDisabled, fieldExternalAuthModules, resource.SEARCH_FIELD_CREATED, legacyIDField},
 		ResultFormat: resourcepb.ResourceSearchRequest_FIELD_VALUES,
-		// The query is a wildcard (*...*), so only Name is used from each
-		// QueryField to specify which fields to search in (Boost is ignored
-		// for wildcard queries).
+		// The query is usually a wildcard (*...*), which uses only Name from each
+		// QueryField. A query too long to wrap runs as free text, where a zero
+		// Boost would zero-score every hit, so give each field a neutral 1.
 		QueryFields: []*resourcepb.ResourceSearchRequest_QueryField{
-			{Name: resource.SEARCH_FIELD_TITLE},
-			{Name: fieldEmail},
-			{Name: fieldLogin},
+			{Name: resource.SEARCH_FIELD_TITLE, Boost: 1},
+			{Name: fieldEmail, Boost: 1},
+			{Name: fieldLogin, Boost: 1},
 		},
 		Limit:  int64(limit),
 		Page:   int64(page),

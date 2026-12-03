@@ -295,6 +295,9 @@ func validateLeaf(n *searchv0.WhereNode, key string, fs *fieldSet, p *field.Path
 		if strings.TrimSpace(t.Value) == "" {
 			errs = append(errs, field.Required(tp.Child("value"), "text value is required"))
 		}
+		if err := resource.ValidateWildcardPattern(t.Value); err != nil {
+			errs = append(errs, field.Invalid(tp.Child("value"), t.Value, err.Error()))
+		}
 		if t.Boost != nil {
 			errs = append(errs, field.Forbidden(tp.Child("boost"), "boost is not supported in v1"))
 		}
