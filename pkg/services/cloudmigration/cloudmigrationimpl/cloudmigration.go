@@ -20,6 +20,7 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend/httpclient"
 	"github.com/grafana/grafana/pkg/api/routing"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/infra/kvstore"
 	"github.com/grafana/grafana/pkg/infra/log"
@@ -56,8 +57,8 @@ type Service struct {
 
 	buildSnapshotMutex sync.Mutex
 
-	cancelMutex sync.Mutex
-	cancelFunc  context.CancelFunc
+	snapshotJobsMutex sync.Mutex
+	snapshotJobs      map[snapshotJobKey]map[*snapshotJob]struct{}
 
 	isSyncSnapshotStatusFromGMSRunning atomic.Int32
 
@@ -82,6 +83,20 @@ type Service struct {
 	metrics *Metrics
 
 	grafanaVersion string
+}
+
+// snapshotJobKey identifies the snapshot an async job was started for. It must only be built from a session and
+// snapshot that were loaded for that organization, so that a cancel request can only reach jobs in its own org.
+type snapshotJobKey struct {
+	orgID       int64
+	sessionUID  string
+	snapshotUID string
+}
+
+type snapshotJob struct {
+	key    snapshotJobKey
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 var LogPrefix = "cloudmigration.service"
@@ -521,21 +536,20 @@ func (s *Service) CreateSnapshot(ctx context.Context, signedInUser *user.SignedI
 		return nil, err
 	}
 
+	// Create context out the span context to ensure the trace is propagated
+	asyncCtx := trace.ContextWithSpanContext(context.Background(), span.SpanContext())
+	asyncCtx, job := s.startSnapshotJob(asyncCtx, snapshotJobKey{
+		orgID:       session.OrgID,
+		sessionUID:  session.UID,
+		snapshotUID: snapshot.UID,
+	})
+
 	// start building the snapshot asynchronously while we return a success response to the client
 	go func() {
-		s.cancelMutex.Lock()
-		defer func() {
-			s.cancelFunc = nil
-			s.cancelMutex.Unlock()
-		}()
+		defer s.finishSnapshotJob(job)
 
-		// Create context out the span context to ensure the trace is propagated
-		asyncCtx := trace.ContextWithSpanContext(context.Background(), span.SpanContext())
 		asyncCtx, asyncSpan := s.tracer.Start(asyncCtx, "CloudMigrationService.CreateSnapshotAsync")
 		defer asyncSpan.End()
-
-		asyncCtx, cancelFunc := context.WithCancel(asyncCtx)
-		s.cancelFunc = cancelFunc
 
 		s.report(asyncCtx, session, gmsclient.EventStartBuildingSnapshot, 0, nil, signedInUser.UserUID)
 
@@ -658,13 +672,12 @@ func (s *Service) syncSnapshotStatusFromGMSUntilDone(ctx context.Context, sessio
 		return
 	}
 
-	s.cancelMutex.Lock()
-	defer func() {
-		s.cancelFunc = nil
-		s.cancelMutex.Unlock()
-	}()
-
-	ctx, s.cancelFunc = context.WithCancel(ctx)
+	ctx, job := s.startSnapshotJob(ctx, snapshotJobKey{
+		orgID:       session.OrgID,
+		sessionUID:  session.UID,
+		snapshotUID: snapshot.UID,
+	})
+	defer s.finishSnapshotJob(job)
 
 	updatedSnapshot, err := syncStatus(ctx, session, snapshot)
 	if err != nil {
@@ -751,20 +764,20 @@ func (s *Service) UploadSnapshot(ctx context.Context, orgID int64, signedInUser 
 		return err
 	}
 
+	// Create context out the span context to ensure the trace is propagated
+	asyncCtx := trace.ContextWithSpanContext(context.Background(), span.SpanContext())
+	asyncCtx, job := s.startSnapshotJob(asyncCtx, snapshotJobKey{
+		orgID:       session.OrgID,
+		sessionUID:  session.UID,
+		snapshotUID: snapshot.UID,
+	})
+
 	// start uploading the snapshot asynchronously while we return a success response to the client
 	go func() {
-		s.cancelMutex.Lock()
-		defer func() {
-			s.cancelFunc = nil
-			s.cancelMutex.Unlock()
-		}()
+		defer s.finishSnapshotJob(job)
 
-		// Create context out the span context to ensure the trace is propagated
-		asyncCtx := trace.ContextWithSpanContext(context.Background(), span.SpanContext())
 		asyncCtx, asyncSpan := s.tracer.Start(asyncCtx, "CloudMigrationService.UploadSnapshot")
 		defer asyncSpan.End()
-
-		asyncCtx, s.cancelFunc = context.WithCancel(asyncCtx)
 
 		s.report(asyncCtx, session, gmsclient.EventStartUploadingSnapshot, 0, nil, signedInUser.UserUID)
 
@@ -792,7 +805,7 @@ func (s *Service) UploadSnapshot(ctx context.Context, orgID int64, signedInUser 
 	return nil
 }
 
-func (s *Service) CancelSnapshot(ctx context.Context, sessionUid string, snapshotUid string) (err error) {
+func (s *Service) CancelSnapshot(ctx context.Context, sessionUid string, snapshotUid string) error {
 	ctx, span := s.tracer.Start(ctx, "CloudMigrationService.CancelSnapshot",
 		trace.WithAttributes(
 			attribute.String("sessionUid", sessionUid),
@@ -801,31 +814,89 @@ func (s *Service) CancelSnapshot(ctx context.Context, sessionUid string, snapsho
 	)
 	defer span.End()
 
-	// The cancel func itself is protected by a mutex in the async threads, so it may or may not be set by the time CancelSnapshot is called
-	// Attempt to cancel and recover from the panic if the cancel function is nil
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("nothing to cancel")
+	requester, err := identity.GetRequester(ctx)
+	if err != nil {
+		return fmt.Errorf("resolving requester: %w", err)
+	}
+
+	jobs := s.takeSnapshotJobs(snapshotJobKey{
+		orgID:       requester.GetOrgID(),
+		sessionUID:  sessionUid,
+		snapshotUID: snapshotUid,
+	})
+	if len(jobs) == 0 {
+		return fmt.Errorf("nothing to cancel")
+	}
+
+	for _, job := range jobs {
+		job.cancel()
+	}
+	// Wait for the jobs to stop so their own status updates cannot overwrite the canceled status.
+	for _, job := range jobs {
+		select {
+		case <-job.done:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-	}()
-	s.cancelFunc()
+	}
 
-	// Canceling will ensure that any goroutines holding the lock finish and release the lock
-	s.cancelMutex.Lock()
-	defer s.cancelMutex.Unlock()
-	s.cancelFunc = nil
-
+	key := jobs[0].key
 	if err := s.updateSnapshotWithRetries(ctx, cloudmigration.UpdateSnapshotCmd{
-		UID:       snapshotUid,
-		SessionID: sessionUid,
+		UID:       key.snapshotUID,
+		SessionID: key.sessionUID,
 		Status:    cloudmigration.SnapshotStatusCanceled,
 	}); err != nil {
 		s.log.Error("critical failure during snapshot cancelation - please report any error logs")
 	}
 
-	s.log.Info("canceled snapshot", "sessionUid", sessionUid, "snapshotUid", snapshotUid)
+	s.log.Info("canceled snapshot", "orgID", key.orgID, "sessionUid", key.sessionUID, "snapshotUid", key.snapshotUID)
 
 	return nil
+}
+
+func (s *Service) startSnapshotJob(ctx context.Context, key snapshotJobKey) (context.Context, *snapshotJob) {
+	ctx, cancel := context.WithCancel(ctx)
+	job := &snapshotJob{key: key, cancel: cancel, done: make(chan struct{})}
+
+	s.snapshotJobsMutex.Lock()
+	defer s.snapshotJobsMutex.Unlock()
+	if s.snapshotJobs == nil {
+		s.snapshotJobs = make(map[snapshotJobKey]map[*snapshotJob]struct{})
+	}
+	if s.snapshotJobs[key] == nil {
+		s.snapshotJobs[key] = make(map[*snapshotJob]struct{})
+	}
+	s.snapshotJobs[key][job] = struct{}{}
+
+	return ctx, job
+}
+
+func (s *Service) finishSnapshotJob(job *snapshotJob) {
+	s.snapshotJobsMutex.Lock()
+	if jobs, ok := s.snapshotJobs[job.key]; ok {
+		delete(jobs, job)
+		if len(jobs) == 0 {
+			delete(s.snapshotJobs, job.key)
+		}
+	}
+	s.snapshotJobsMutex.Unlock()
+
+	job.cancel()
+	close(job.done)
+}
+
+// takeSnapshotJobs removes and returns the running jobs for exactly this org, session and snapshot.
+func (s *Service) takeSnapshotJobs(key snapshotJobKey) []*snapshotJob {
+	s.snapshotJobsMutex.Lock()
+	defer s.snapshotJobsMutex.Unlock()
+
+	jobs := make([]*snapshotJob, 0, len(s.snapshotJobs[key]))
+	for job := range s.snapshotJobs[key] {
+		jobs = append(jobs, job)
+	}
+	delete(s.snapshotJobs, key)
+
+	return jobs
 }
 
 func (s *Service) report(
