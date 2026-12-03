@@ -7,6 +7,7 @@ import {
   toDataFrame,
   toDataFrameDTO,
 } from '@grafana/data';
+import { firstValueFrom, of } from 'rxjs';
 
 import { ModelType, getRegressionTransformer, type RegressionTransformerOptions } from './regression';
 
@@ -184,6 +185,115 @@ describe('Trendline transformation', () => {
     expect(result[1].fields[1].values[3]).toBe(3);
     expect(result[1].fields[1].values[4]).toBe(4);
     expect(result[1].name).toBe('Linear regression');
+  });
+});
+
+describe('polynomial degree bounds', () => {
+  const RegressionTransformer = getRegressionTransformer();
+  const ctx = {} as DataTransformContext;
+  const predictionCount = 4;
+
+  // y = x^2 at twelve points, so a degree-10 fit is determined and finite.
+  const xValues = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+  const yValues = xValues.map((x) => x * x);
+
+  function source(): DataFrame[] {
+    return [
+      toDataFrame({
+        name: 'data',
+        refId: 'A',
+        fields: [
+          { name: 'time', type: FieldType.time, values: xValues },
+          { name: 'value', type: FieldType.number, values: yValues },
+        ],
+      }),
+    ];
+  }
+
+  function options(degree: unknown): RegressionTransformerOptions {
+    return {
+      modelType: ModelType.polynomial,
+      degree: degree as number,
+      predictionCount,
+      xFieldName: 'time',
+      yFieldName: 'value',
+    };
+  }
+
+  function fit(degree: unknown): DataFrame[] {
+    return RegressionTransformer.transformer(options(degree), ctx)(source());
+  }
+
+  function expectUnchanged(result: DataFrame[]) {
+    expect(result).toHaveLength(1);
+    expect(result[0].name).toBe('data');
+    expect(result[0].fields[0].values).toEqual(xValues);
+    expect(result[0].fields[1].values).toEqual(yValues);
+  }
+
+  function expectPolynomialFit(result: DataFrame[]) {
+    expect(result).toHaveLength(2);
+    const predicted = result[1].fields[1].values;
+    expect(predicted).toHaveLength(predictionCount);
+    expect(predicted[0]).toBeCloseTo(0, 2);
+    expect(predicted[predicted.length - 1]).toBeCloseTo(121, 2);
+  }
+
+  it.each([2, 3, 4, 5, 6, 7, 8, 9, 10])('fits a polynomial when the saved degree is %s', (degree) => {
+    expectPolynomialFit(fit(degree));
+  });
+
+  it.each([
+    ['0', 0],
+    ['1', 1],
+    ['11', 11],
+    ['100', 100],
+    ['-1', -1],
+    ['2.5', 2.5],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['1e12', 1e12],
+    ['numeric string', '10'],
+    ['null', null],
+    ['boolean', true],
+    ['power list', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+  ])('does not fit a polynomial when the saved degree is %s', (_label, degree) => {
+    expectUnchanged(fit(degree));
+  });
+
+  it('does not fit when the degree read for the check is not the degree passed to the model', () => {
+    let reads = 0;
+    const crafted = {
+      modelType: ModelType.polynomial,
+      get degree() {
+        reads += 1;
+        // First read is inside the editor range. A later read is not.
+        return reads === 1 ? 5 : 100;
+      },
+      predictionCount,
+      xFieldName: 'time',
+      yFieldName: 'value',
+    };
+
+    const result = RegressionTransformer.transformer(crafted as RegressionTransformerOptions, ctx)(source());
+
+    expect(reads).toBeGreaterThan(0);
+    if (result.length === 1) {
+      expectUnchanged(result);
+      return;
+    }
+    expectPolynomialFit(result);
+    expect(result[1].name).toBe('Quintic polynomial regression');
+  });
+
+  it('does not fit an out of range degree through the operator used for dashboard data', async () => {
+    const frames = await firstValueFrom(RegressionTransformer.operator(options(11), ctx)(of(source())));
+    expectUnchanged(frames);
+  });
+
+  it('does not fit an absurd degree through the operator used for dashboard data', async () => {
+    const frames = await firstValueFrom(RegressionTransformer.operator(options(1e12), ctx)(of(source())));
+    expectUnchanged(frames);
   });
 });
 
