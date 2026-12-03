@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/client-go/dynamic"
 
@@ -94,6 +97,74 @@ func (c cascadeCollectionDeleter) DeleteCollection(ctx context.Context, deleteVa
 	return c.inner.DeleteCollection(ctx, deleteValidation, options, listOptions)
 }
 
+// folderParentLocks serialize, per namespace, every write that sets or changes a folder's parent,
+// from the ancestor check in admission through the stored write. Without this, two concurrent
+// moves (A under B, B under A) each pass the cycle check against the other's old parent and both
+// are stored. Package-level so the per-version storage instances, which write the same folders,
+// share them.
+var folderParentLocks [64]sync.Mutex
+
+func folderParentLock(ctx context.Context) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(genericapirequest.NamespaceValue(ctx)))
+	return &folderParentLocks[h.Sum32()%uint32(len(folderParentLocks))]
+}
+
+func folderParentUID(obj runtime.Object) string {
+	if obj == nil {
+		return ""
+	}
+	meta, err := utils.MetaAccessor(obj)
+	if err != nil {
+		return ""
+	}
+	return meta.GetFolder()
+}
+
+// Create holds the parent lock for folders created under a parent, so a create cannot race a
+// move or another create into a cycle through a dangling parent reference.
+func (s *cascadeDeleteStorage) Create(ctx context.Context, obj runtime.Object, createValidation rest.ValidateObjectFunc, options *metav1.CreateOptions) (runtime.Object, error) {
+	if !folder.IsRootFolderUID(folderParentUID(obj)) {
+		mu := folderParentLock(ctx)
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	return s.Storage.Create(ctx, obj, createValidation, options)
+}
+
+// Update holds the parent lock when the update changes the folder's parent. The lock is taken once
+// the new object is computed, which the store does before running admission and writing.
+func (s *cascadeDeleteStorage) Update(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo, createValidation rest.ValidateObjectFunc, updateValidation rest.ValidateObjectUpdateFunc, forceAllowCreate bool, options *metav1.UpdateOptions) (runtime.Object, bool, error) {
+	locking := &parentLockingObjInfo{UpdatedObjectInfo: objInfo, lock: folderParentLock(ctx)}
+	defer locking.release()
+	return s.Storage.Update(ctx, name, locking, createValidation, updateValidation, forceAllowCreate, options)
+}
+
+type parentLockingObjInfo struct {
+	rest.UpdatedObjectInfo
+	lock *sync.Mutex
+	held bool
+}
+
+func (i *parentLockingObjInfo) UpdatedObject(ctx context.Context, oldObj runtime.Object) (runtime.Object, error) {
+	newObj, err := i.UpdatedObjectInfo.UpdatedObject(ctx, oldObj)
+	if err != nil || i.held {
+		return newObj, err
+	}
+	if newParent := folderParentUID(newObj); !folder.IsRootFolderUID(newParent) && newParent != folderParentUID(oldObj) {
+		i.lock.Lock()
+		i.held = true
+	}
+	return newObj, nil
+}
+
+func (i *parentLockingObjInfo) release() {
+	if i.held {
+		i.held = false
+		i.lock.Unlock()
+	}
+}
+
 // Delete removes a folder and, when cascade delete is enabled, its entire subtree. The subtree is
 // walked depth-first: each folder is stamped with a terminating label on the way down, and folders
 // are deleted on the way back up once they have no remaining child folders (i.e. leaves first).
@@ -138,7 +209,7 @@ func (s *cascadeDeleteStorage) Delete(ctx context.Context, name string, deleteVa
 	// user authorized to force-delete the folder but not to see every contained resource would
 	// otherwise enumerate (and thus delete) only the visible subset, orphaning the rest.
 	cascadeCtx := identity.WithServiceIdentityContext(ctx, ns.OrgID)
-	return s.cascadeDelete(cascadeCtx, user, ns.Value, rootParent, name, cascadeDeleteOptions(options), true)
+	return s.cascadeDelete(cascadeCtx, user, ns.Value, rootParent, name, cascadeDeleteOptions(options), true, map[string]bool{})
 }
 
 // cascadeDeleteOptions returns the options reused for descendant deletes, carrying only the
@@ -179,7 +250,21 @@ func checkDeletePreconditions(obj runtime.Object, options *metav1.DeleteOptions)
 // requested param marks whether we are deleting the requested folder or not. We suppress
 // NotFound errors for children, since they might be already deleted or a stale search-index entry,
 // but we keep the error for the user-requested folder.
-func (s *cascadeDeleteStorage) cascadeDelete(ctx context.Context, user identity.Requester, namespace, parentUID, name string, options *metav1.DeleteOptions, requested bool) (runtime.Object, bool, error) {
+//
+// visited maps each folder UID reached so far to whether it is still on the current walk path.
+// Reaching a folder that is on the path means the parent annotations form a cycle, which would
+// otherwise recurse without bound; a folder already finished (e.g. listed twice by a stale index)
+// is skipped.
+func (s *cascadeDeleteStorage) cascadeDelete(ctx context.Context, user identity.Requester, namespace, parentUID, name string, options *metav1.DeleteOptions, requested bool, visited map[string]bool) (runtime.Object, bool, error) {
+	if onPath, seen := visited[name]; seen {
+		if onPath {
+			return nil, false, folder.ErrCircularReference.Errorf("circular reference detected at folder uid: %s", name)
+		}
+		return nil, false, nil
+	}
+	visited[name] = true
+	defer func() { visited[name] = false }()
+
 	if err := s.markTerminating(ctx, name, options); err != nil {
 		if apierrors.IsNotFound(err) && !requested {
 			return nil, false, nil
@@ -201,7 +286,7 @@ func (s *cascadeDeleteStorage) cascadeDelete(ctx context.Context, user identity.
 	}
 
 	for _, child := range children {
-		if _, _, err := s.cascadeDelete(ctx, user, namespace, name, child, options, false); err != nil {
+		if _, _, err := s.cascadeDelete(ctx, user, namespace, name, child, options, false, visited); err != nil {
 			return nil, false, err
 		}
 	}
