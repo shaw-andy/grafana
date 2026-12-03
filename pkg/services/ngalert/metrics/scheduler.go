@@ -183,7 +183,9 @@ func NewSchedulerMetrics(r prometheus.Registerer) *Scheduler {
 				Name:      "schedule_rule_evaluations_missed_total",
 				Help:      "The total number of rule evaluations missed, labelled by reason (e.g. a slow rule evaluation, or the state cache not yet being warmed).",
 			},
-			[]string{"org", "name", "reason"},
+			// Rule-controlled values such as the title must not be labels: series are never
+			// deleted, so each distinct value would be retained for the life of the process.
+			[]string{"org", "reason"},
 		),
 		SimplifiedEditorRules: promauto.With(r).NewGaugeVec(
 			prometheus.GaugeOpts{
