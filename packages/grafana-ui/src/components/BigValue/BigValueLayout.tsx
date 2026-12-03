@@ -3,6 +3,7 @@ import * as React from 'react';
 import tinycolor from 'tinycolor2';
 
 import {
+  colorManipulator,
   formattedValueToString,
   type DisplayValue,
   type FieldConfig,
@@ -40,7 +41,7 @@ export abstract class BigValueLayout {
   constructor(private props: Props) {
     const { width, height, value, text } = props;
 
-    this.valueColor = value.color ?? 'gray';
+    this.valueColor = colorManipulator.isSingleColor(value.color) ? value.color : 'gray';
     this.panelPadding = height > 100 ? 12 : 8;
     this.textValues = getTextValues(props);
     this.justifyCenter = shouldJustifyCenter(props.justifyMode, this.textValues.title);
