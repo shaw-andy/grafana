@@ -98,6 +98,19 @@ grafana_api_env = {
 if use_rspack:
   grafana_api_env['GF_FEATURE_TOGGLES_grafana.rspackBuild'] = 'true'
 
+# The Faro receiver rejects payloads without this key. It is generated once per
+# checkout into a git-ignored file and handed to both Alloy and the frontend.
+faro_api_key_file = '.faro-api-key'
+if not os.path.exists(faro_api_key_file):
+  local(
+    "umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > %s" % faro_api_key_file,
+    quiet=True,
+    echo_off=True,
+  )
+faro_api_key = str(read_file(faro_api_key_file)).strip()
+if not faro_api_key:
+  fail('%s is empty; delete it so Tilt can generate a new Faro API key' % faro_api_key_file)
+
 # Ports and port-dependent environment variables are set here rather than in
 # docker-compose.yaml so they can be derived from PORT.
 compose_overrides = {'services': {
@@ -115,14 +128,24 @@ compose_overrides = {'services': {
     'ports': ['%d:3000' % port_fs],
     'environment': {
       'GF_SERVER_CDN_URL': 'http://localhost:%d' % port_cdn,
-      'GF_LOG_FRONTEND_CUSTOM_ENDPOINT': 'http://localhost:%d/collect' % port_faro,
+      'GF_LOG_FRONTEND_CUSTOM_ENDPOINT': 'http://127.0.0.1:%d/collect' % port_faro,
+      'GF_LOG_FRONTEND_API_KEY': faro_api_key,
     },
   },
   'alloy': {
     'ports': [
       '%d:12345' % port_alloy,
-      '%d:12347' % port_faro,
+      '127.0.0.1:%d:12347' % port_faro,
     ],
+    'environment': {
+      'FARO_API_KEY': faro_api_key,
+      'FARO_CORS_ALLOWED_ORIGINS': ','.join([
+        'http://localhost:%d' % port_proxy,
+        'http://127.0.0.1:%d' % port_proxy,
+        'http://localhost:%d' % port_fs,
+        'http://127.0.0.1:%d' % port_fs,
+      ]),
+    },
   },
   'goff': {
     'ports': ['%d:1031/tcp' % port_goff],

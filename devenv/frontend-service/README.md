@@ -52,12 +52,15 @@ The Grafana API and frontend-service containers are configured in two places:
 The frontend-service setup includes Grafana Alloy configured to receive Faro (Grafana JavaScript Agent) data directly from the frontend. Faro is **enabled by default** and configured via environment variables in `docker-compose.yaml`:
 
 - `GF_LOG_FRONTEND_ENABLED=true` - Enables Faro data collection
-- `GF_LOG_FRONTEND_CUSTOM_ENDPOINT=http://localhost:12347/collect` - Sends data to Alloy's Faro receiver
+- `GF_LOG_FRONTEND_CUSTOM_ENDPOINT=http://127.0.0.1:3005/collect` - Sends data to Alloy's Faro receiver (set in the Tiltfile, `PORT + 5`)
+- `GF_LOG_FRONTEND_API_KEY` - Key the frontend sends to the receiver (set in the Tiltfile)
 
-Faro data (logs, measurements, exceptions) will be sent directly to Alloy's Faro receiver on port 12347, which forwards:
+Faro data (logs, measurements, exceptions) will be sent directly to Alloy's Faro receiver, which forwards:
 
 - **Logs** → Loki (queryable with `{job="faro"}`)
 - **Traces** → Tempo
+
+The receiver is published on `127.0.0.1` only, accepts cross-origin requests only from this stack's Grafana origins, and rejects any payload without the right `X-API-Key`. Tilt generates the key on first start into the git-ignored `devenv/frontend-service/.faro-api-key` and passes it to Alloy (`FARO_API_KEY`) and the frontend-service (`GF_LOG_FRONTEND_API_KEY`). Delete that file to rotate the key. If Alloy starts without `FARO_API_KEY`, the receiver rejects every payload.
 
 You can query Faro logs in Grafana using LogQL:
 
