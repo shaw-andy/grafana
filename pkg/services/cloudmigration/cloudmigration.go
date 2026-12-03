@@ -30,5 +30,6 @@ type Service interface {
 	GetSnapshot(ctx context.Context, query GetSnapshotsQuery) (*CloudMigrationSnapshot, error)
 	GetSnapshotList(ctx context.Context, query ListSnapshotsQuery) ([]CloudMigrationSnapshot, error)
 	UploadSnapshot(ctx context.Context, orgID int64, signedInUser *user.SignedInUser, sessionUid string, snapshotUid string) error
+	// CancelSnapshot only cancels work for the snapshot in the org of the requester stored in ctx.
 	CancelSnapshot(ctx context.Context, sessionUid string, snapshotUid string) error
 }
