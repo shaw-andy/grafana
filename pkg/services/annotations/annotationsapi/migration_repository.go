@@ -10,9 +10,13 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
+	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/annotations"
+	annotationsac "github.com/grafana/grafana/pkg/services/annotations/accesscontrol"
+	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/setting"
 )
@@ -41,6 +45,23 @@ type annotationProxy interface {
 	FindTags(ctx context.Context, orgID int64, query *annotations.TagsQuery) (annotations.FindTagsResult, error)
 }
 
+// readAuthorizer decides whether a caller may read annotations under an evaluator.
+// Implemented by accesscontrol.AccessControl.
+type readAuthorizer interface {
+	Evaluate(ctx context.Context, user identity.Requester, evaluator ac.Evaluator) (bool, error)
+}
+
+// permissionsAuthorizer evaluates against the caller's own permissions without scope
+// resolution, so a read permission granted on a dashboard's parent folder is not honoured.
+type permissionsAuthorizer struct{}
+
+func (permissionsAuthorizer) Evaluate(_ context.Context, user identity.Requester, evaluator ac.Evaluator) (bool, error) {
+	if user == nil || user.IsNil() {
+		return false, nil
+	}
+	return evaluator.Evaluate(user.GetPermissions()), nil
+}
+
 var _ annotations.Repository = (*migrationRepository)(nil)
 
 // migrationRepository is an annotations.Repository that wraps the legacy repository and
@@ -51,22 +72,39 @@ type migrationRepository struct {
 	proxy   annotationProxy
 	cfg     *setting.Cfg
 	userSvc user.Service
+	authz   readAuthorizer
 	logger  log.Logger
+}
+
+// MigrationRepositoryOption configures the repository returned by NewMigrationRepository.
+type MigrationRepositoryOption func(*migrationRepository)
+
+// WithAccessControl authorizes annotations read from the new store with accessControl,
+// which resolves dashboard scopes to their parent folders.
+func WithAccessControl(accessControl ac.AccessControl) MigrationRepositoryOption {
+	return func(r *migrationRepository) {
+		r.authz = accessControl
+	}
 }
 
 // NewMigrationRepository returns the wrapper when the migration is on, or the legacy
 // repository unchanged when it is off.
-func NewMigrationRepository(legacy annotations.Repository, proxy *MigrationProxy, cfg *setting.Cfg, userSvc user.Service) annotations.Repository {
+func NewMigrationRepository(legacy annotations.Repository, proxy *MigrationProxy, cfg *setting.Cfg, userSvc user.Service, opts ...MigrationRepositoryOption) annotations.Repository {
 	if !cfg.AnnotationAppPlatform.ProxyEnabled() {
 		return legacy
 	}
-	return &migrationRepository{
+	r := &migrationRepository{
 		legacy:  legacy,
 		proxy:   proxy,
 		cfg:     cfg,
 		userSvc: userSvc,
+		authz:   permissionsAuthorizer{},
 		logger:  log.New("annotations.migration-repository"),
 	}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 func (r *migrationRepository) Find(ctx context.Context, query *annotations.ItemQuery) ([]*annotations.ItemDTO, error) {
@@ -99,6 +137,10 @@ func (r *migrationRepository) search(ctx context.Context, query *annotations.Ite
 		}
 		r.logger.Warn("new store list failed, returning legacy results only", "err", err)
 		newItems = nil
+	}
+	newItems, err = r.filterReadable(ctx, query, newItems)
+	if err != nil {
+		return nil, err
 	}
 
 	legacyItems, err := r.legacyToMerge(ctx, query)
@@ -139,7 +181,7 @@ func (r *migrationRepository) findByID(ctx context.Context, query *annotations.I
 	dto, err := r.proxy.Get(ctx, query.OrgID, query.AnnotationID)
 	switch {
 	case err == nil:
-		return []*annotations.ItemDTO{dto}, nil
+		return r.filterReadable(ctx, query, []*annotations.ItemDTO{dto})
 	case errors.Is(err, ErrGone):
 		// deleted in new store, don't fall back to legacy
 		return nil, nil
@@ -148,6 +190,46 @@ func (r *migrationRepository) findByID(ctx context.Context, query *annotations.I
 	default:
 		return nil, err
 	}
+}
+
+// filterReadable drops new-store annotations the caller cannot read. The new store authorizes
+// the identity carried by the proxy credential, which is the service itself unless an
+// on-behalf-of token was issued for the caller, so its results are not scoped to the caller.
+func (r *migrationRepository) filterReadable(ctx context.Context, query *annotations.ItemQuery, items []*annotations.ItemDTO) ([]*annotations.ItemDTO, error) {
+	if len(items) == 0 {
+		return items, nil
+	}
+	caller := query.SignedInUser
+	if caller == nil || caller.IsNil() {
+		return nil, annotationsac.ErrReadForbidden.Errorf("missing user")
+	}
+
+	allowedByScope := make(map[string]bool)
+	readable := make([]*annotations.ItemDTO, 0, len(items))
+	for _, item := range items {
+		scope := ac.ScopeAnnotationsTypeOrganization
+		if item.DashboardUID != nil && *item.DashboardUID != "" {
+			scope = dashboards.ScopeDashboardsProvider.GetResourceScopeUID(*item.DashboardUID)
+		}
+		allowed, ok := allowedByScope[scope]
+		if !ok {
+			allowed = r.canRead(ctx, caller, scope)
+			allowedByScope[scope] = allowed
+		}
+		if allowed {
+			readable = append(readable, item)
+		}
+	}
+	return readable, nil
+}
+
+func (r *migrationRepository) canRead(ctx context.Context, caller identity.Requester, scope string) bool {
+	allowed, err := r.authz.Evaluate(ctx, caller, ac.EvalPermission(ac.ActionAnnotationsRead, scope))
+	if err != nil {
+		r.logger.Warn("failed to evaluate annotation read permission, hiding annotations in scope", "scope", scope, "err", err)
+		return false
+	}
+	return allowed
 }
 
 // resolveUserUID sets query.UserUID from query.UserID. The new store filters by UID, so
@@ -266,7 +348,7 @@ func (r *migrationRepository) FindTags(ctx context.Context, query *annotations.T
 	))
 	defer span.End()
 
-	newResult, err := r.proxy.FindTags(ctx, query.OrgID, query)
+	newResult, err := r.findNewStoreTags(ctx, query)
 	if err != nil {
 		if r.cfg.AnnotationAppPlatform.ProxyAll() {
 			// In proxy-all the new store is authoritative; a silent legacy fallback would
@@ -285,6 +367,19 @@ func (r *migrationRepository) FindTags(ctx context.Context, query *annotations.T
 	return annotations.FindTagsResult{
 		Tags: MergeTags(newResult.Tags, legacyTags, query.Limit),
 	}, nil
+}
+
+// findNewStoreTags returns the new store's org-wide tag counts, or nothing when the caller
+// lacks organization-level annotation read, which the new API requires for its tags aggregate.
+func (r *migrationRepository) findNewStoreTags(ctx context.Context, query *annotations.TagsQuery) (annotations.FindTagsResult, error) {
+	caller, err := identity.GetRequester(ctx)
+	if err != nil {
+		return annotations.FindTagsResult{}, annotationsac.ErrReadForbidden.Errorf("missing user: %w", err)
+	}
+	if !r.canRead(ctx, caller, ac.ScopeAnnotationsTypeOrganization) {
+		return annotations.FindTagsResult{}, nil
+	}
+	return r.proxy.FindTags(ctx, query.OrgID, query)
 }
 
 func (r *migrationRepository) legacyTagsToMerge(ctx context.Context, query *annotations.TagsQuery) ([]*annotations.TagsDTO, error) {

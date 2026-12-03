@@ -8,7 +8,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/log"
+	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/annotations"
 	"github.com/grafana/grafana/pkg/services/annotations/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/annotations/annotationsimpl"
@@ -139,6 +141,17 @@ func (fakeAuthorizer) Authorize(context.Context, annotations.ItemQuery) (*access
 	return &accesscontrol.AccessResources{Dashboards: map[string]int64{}}, nil
 }
 
+var annotationReader = &user.SignedInUser{
+	UserID: 1, OrgID: 1,
+	Permissions: map[int64]map[string][]string{
+		1: {ac.ActionAnnotationsRead: {"*"}},
+	},
+}
+
+func annotationReaderContext() context.Context {
+	return identity.WithRequester(context.Background(), annotationReader)
+}
+
 func newTestRepo(t *testing.T, phase string, legacy *fakeLegacy, proxy *fakeProxy, userSvc user.Service) *migrationRepository {
 	t.Helper()
 	return &migrationRepository{
@@ -146,6 +159,7 @@ func newTestRepo(t *testing.T, phase string, legacy *fakeLegacy, proxy *fakeProx
 		proxy:   proxy,
 		cfg:     &setting.Cfg{AnnotationAppPlatform: setting.AnnotationAppPlatformSettings{APIMigrationPhase: phase}},
 		userSvc: userSvc,
+		authz:   permissionsAuthorizer{},
 		logger:  log.New("test"),
 	}
 }
@@ -201,7 +215,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{getResult: item(5, 10)}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		got, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5})
+		got, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5, SignedInUser: annotationReader})
 		require.NoError(t, err)
 		assert.Equal(t, []*annotations.ItemDTO{item(5, 10)}, got)
 		assert.Equal(t, 1, proxy.getCalls)
@@ -215,7 +229,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{getResult: &annotations.ItemDTO{ID: 5, DashboardUID: &uid}}
 		repo := newTestRepo(t, "proxy-all", &fakeLegacy{}, proxy, usertest.NewUserServiceFake())
 
-		got, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5})
+		got, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5, SignedInUser: annotationReader})
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		require.NotNil(t, got[0].DashboardUID)
@@ -227,7 +241,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{getErr: ErrNotFound}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		got, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5})
+		got, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5, SignedInUser: annotationReader})
 		require.NoError(t, err)
 		assert.Equal(t, []*annotations.ItemDTO{item(5, 10)}, got)
 		assert.Equal(t, 1, proxy.getCalls)
@@ -239,7 +253,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{getErr: ErrGone}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		got, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5})
+		got, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5, SignedInUser: annotationReader})
 		require.NoError(t, err)
 		assert.Empty(t, got)
 		assert.Equal(t, 1, proxy.getCalls)
@@ -251,7 +265,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{getErr: assert.AnError}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		_, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5})
+		_, err := repo.Find(context.Background(), &annotations.ItemQuery{AnnotationID: 5, SignedInUser: annotationReader})
 		require.ErrorIs(t, err, assert.AnError)
 		assert.Empty(t, legacy.findCalls)
 	})
@@ -261,7 +275,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{listResult: []*annotations.ItemDTO{item(1, 10)}}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		got, err := repo.Find(context.Background(), &annotations.ItemQuery{Limit: 10})
+		got, err := repo.Find(context.Background(), &annotations.ItemQuery{Limit: 10, SignedInUser: annotationReader})
 		require.NoError(t, err)
 		assert.Equal(t, []*annotations.ItemDTO{item(2, 20), item(1, 10)}, got)
 		assert.Len(t, proxy.listCalls, 1)
@@ -283,10 +297,11 @@ func TestMigrationRepository_Find(t *testing.T) {
 			proxy:   proxy,
 			cfg:     &setting.Cfg{AnnotationAppPlatform: setting.AnnotationAppPlatformSettings{APIMigrationPhase: "proxy-writes"}},
 			userSvc: usertest.NewUserServiceFake(),
+			authz:   permissionsAuthorizer{},
 			logger:  log.New("test"),
 		}
 
-		query := &annotations.ItemQuery{Limit: 3}
+		query := &annotations.ItemQuery{Limit: 3, SignedInUser: annotationReader}
 		got, err := repo.Find(context.Background(), query)
 		require.NoError(t, err)
 
@@ -300,7 +315,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{listErr: errors.New("new store down")}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		got, err := repo.Find(context.Background(), &annotations.ItemQuery{Limit: 10})
+		got, err := repo.Find(context.Background(), &annotations.ItemQuery{Limit: 10, SignedInUser: annotationReader})
 		require.NoError(t, err)
 		assert.Equal(t, []*annotations.ItemDTO{item(2, 20)}, got)
 	})
@@ -310,7 +325,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{listErr: errors.New("new store down")}
 		repo := newTestRepo(t, "proxy-all", legacy, proxy, usertest.NewUserServiceFake())
 
-		_, err := repo.Find(context.Background(), &annotations.ItemQuery{Limit: 10})
+		_, err := repo.Find(context.Background(), &annotations.ItemQuery{Limit: 10, SignedInUser: annotationReader})
 		require.Error(t, err)
 		assert.Empty(t, legacy.findCalls)
 	})
@@ -320,7 +335,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{listResult: []*annotations.ItemDTO{item(1, 10)}}
 		repo := newTestRepo(t, "proxy-all", legacy, proxy, usertest.NewUserServiceFake())
 
-		got, err := repo.Find(context.Background(), &annotations.ItemQuery{Type: "annotation", Limit: 10})
+		got, err := repo.Find(context.Background(), &annotations.ItemQuery{Type: "annotation", Limit: 10, SignedInUser: annotationReader})
 		require.NoError(t, err)
 		assert.Equal(t, []*annotations.ItemDTO{item(1, 10)}, got)
 		assert.Empty(t, legacy.findCalls)
@@ -331,7 +346,7 @@ func TestMigrationRepository_Find(t *testing.T) {
 		proxy := &fakeProxy{listResult: []*annotations.ItemDTO{item(1, 10)}}
 		repo := newTestRepo(t, "proxy-all", legacy, proxy, usertest.NewUserServiceFake())
 
-		got, err := repo.Find(context.Background(), &annotations.ItemQuery{Limit: 10})
+		got, err := repo.Find(context.Background(), &annotations.ItemQuery{Limit: 10, SignedInUser: annotationReader})
 		require.NoError(t, err)
 		assert.Equal(t, []*annotations.ItemDTO{item(2, 20), item(1, 10)}, got)
 		require.Len(t, legacy.findCalls, 1)
@@ -585,7 +600,7 @@ func TestMigrationRepository_FindTags(t *testing.T) {
 		proxy := &fakeProxy{findTagsResult: tags("shared", 2, "new", 4)}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		result, err := repo.FindTags(context.Background(), &annotations.TagsQuery{OrgID: 1})
+		result, err := repo.FindTags(annotationReaderContext(), &annotations.TagsQuery{OrgID: 1})
 		require.NoError(t, err)
 		assert.Equal(t, tags("alert", 3, "new", 4, "shared", 3).Tags, result.Tags,
 			"legacy still holds pre-migration annotations, so every legacy tag is merged in")
@@ -603,7 +618,7 @@ func TestMigrationRepository_FindTags(t *testing.T) {
 		proxy := &fakeProxy{findTagsResult: tags("shared", 2, "new", 4)}
 		repo := newTestRepo(t, "proxy-all", legacy, proxy, usertest.NewUserServiceFake())
 
-		result, err := repo.FindTags(context.Background(), &annotations.TagsQuery{OrgID: 1})
+		result, err := repo.FindTags(annotationReaderContext(), &annotations.TagsQuery{OrgID: 1})
 		require.NoError(t, err)
 		assert.Equal(t, tags("alert", 3, "new", 4, "shared", 2).Tags, result.Tags,
 			"the shared tag keeps the new store's count only")
@@ -618,7 +633,7 @@ func TestMigrationRepository_FindTags(t *testing.T) {
 		proxy := &fakeProxy{findTagsResult: tags("a", 1, "b", 1)}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		result, err := repo.FindTags(context.Background(), &annotations.TagsQuery{OrgID: 1, Limit: 2})
+		result, err := repo.FindTags(annotationReaderContext(), &annotations.TagsQuery{OrgID: 1, Limit: 2})
 		require.NoError(t, err)
 		assert.Equal(t, tags("a", 1, "b", 1).Tags, result.Tags)
 	})
@@ -628,7 +643,7 @@ func TestMigrationRepository_FindTags(t *testing.T) {
 		proxy := &fakeProxy{findTagsErr: assert.AnError}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		result, err := repo.FindTags(context.Background(), &annotations.TagsQuery{OrgID: 1})
+		result, err := repo.FindTags(annotationReaderContext(), &annotations.TagsQuery{OrgID: 1})
 		require.NoError(t, err)
 		assert.Equal(t, tags("legacy", 1).Tags, result.Tags)
 	})
@@ -638,7 +653,7 @@ func TestMigrationRepository_FindTags(t *testing.T) {
 		proxy := &fakeProxy{findTagsErr: assert.AnError}
 		repo := newTestRepo(t, "proxy-all", legacy, proxy, usertest.NewUserServiceFake())
 
-		_, err := repo.FindTags(context.Background(), &annotations.TagsQuery{OrgID: 1})
+		_, err := repo.FindTags(annotationReaderContext(), &annotations.TagsQuery{OrgID: 1})
 		require.ErrorIs(t, err, assert.AnError)
 		assert.Empty(t, legacy.findTagsCalls, "the new store is authoritative, so we do not mask the failure")
 	})
@@ -648,7 +663,7 @@ func TestMigrationRepository_FindTags(t *testing.T) {
 		proxy := &fakeProxy{findTagsResult: tags("new", 1)}
 		repo := newTestRepo(t, "proxy-writes", legacy, proxy, usertest.NewUserServiceFake())
 
-		_, err := repo.FindTags(context.Background(), &annotations.TagsQuery{OrgID: 1})
+		_, err := repo.FindTags(annotationReaderContext(), &annotations.TagsQuery{OrgID: 1})
 		require.ErrorIs(t, err, assert.AnError)
 	})
 }
