@@ -18,6 +18,7 @@ import {
   type CanvasElementOptions,
   type CanvasElementProps,
   defaultLightTextColor,
+  getFiniteNumber,
 } from '../element';
 import { Align, type TextConfig, type TextData } from '../types';
 
@@ -156,7 +157,7 @@ export const buttonItem: CanvasElementItem<ButtonConfig, ButtonData> = {
     const data: ButtonData = {
       text: buttonConfig?.text ? dimensionContext.getText(buttonConfig.text).value() : '',
       align: buttonConfig?.align ?? Align.Center,
-      size: buttonConfig?.size ?? 14,
+      size: getFiniteNumber(buttonConfig?.size) ?? 14,
       api: getAPIConfig(),
       style: buttonConfig?.style ?? defaultStyleConfig,
     };

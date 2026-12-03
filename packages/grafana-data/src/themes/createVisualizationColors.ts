@@ -110,30 +110,29 @@ export function createVisualizationColors(
   byNameIndex['text'] = colors.text.primary;
 
   const getColorByName = (colorName: string) => {
-    if (!colorName) {
+    if (!colorName || typeof colorName !== 'string') {
       return FALLBACK_COLOR;
     }
 
     const realColor = byNameIndex[colorName];
-    if (realColor) {
+    if (typeof realColor === 'string') {
       return realColor;
     }
 
-    if (colorName[0] === '#') {
-      return colorName;
-    }
-
-    if (colorName.indexOf('rgb') > -1) {
-      return colorName;
-    }
-
     const nativeColor = nativeColorNames[colorName.toLowerCase()];
-    if (nativeColor) {
+    if (typeof nativeColor === 'string') {
       byNameIndex[colorName] = nativeColor;
       return nativeColor;
     }
 
-    return colorName;
+    // Saved colors are written into generated stylesheets, so anything that is not a single
+    // color token (e.g. a value carrying `;`, braces or url()) must not be passed through.
+    const trimmed = colorName.trim();
+    if (SINGLE_COLOR_TOKEN.test(trimmed)) {
+      return trimmed;
+    }
+
+    return FALLBACK_COLOR;
   };
 
   return {
@@ -429,6 +428,9 @@ function getClassicPalette() {
 //       },
 //     ];
 //   }
+
+const SINGLE_COLOR_TOKEN =
+  /^(?:#[0-9a-f]{3,8}|[a-z][a-z0-9-]*|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([\w\s.,%+\-/]*\))$/i;
 
 const nativeColorNames: Record<string, string> = {
   aliceblue: '#f0f8ff',

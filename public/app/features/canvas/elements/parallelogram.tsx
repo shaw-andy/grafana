@@ -14,6 +14,7 @@ import {
   type CanvasElementOptions,
   defaultBgColor,
   defaultTextColor,
+  getFiniteNumber,
 } from '../element';
 import { Align, type CanvasElementConfig, type CanvasElementData, VAlign } from '../types';
 
@@ -112,7 +113,7 @@ export const parallelogramItem: CanvasElementItem = {
       field: textConfig?.text?.field,
       align: textConfig?.align ?? Align.Center,
       valign: textConfig?.valign ?? VAlign.Middle,
-      size: textConfig?.size,
+      size: getFiniteNumber(textConfig?.size),
     };
 
     if (textConfig?.color) {
@@ -122,7 +123,7 @@ export const parallelogramItem: CanvasElementItem = {
     const { background, border } = elementOptions;
     data.backgroundColor = background?.color ? dimensionContext.getColor(background.color).value() : defaultBgColor;
     data.borderColor = border?.color ? dimensionContext.getColor(border.color).value() : defaultBgColor;
-    data.borderWidth = border?.width ?? 0;
+    data.borderWidth = getFiniteNumber(border?.width) ?? 0;
 
     data.backgroundImage = background?.image ? dimensionContext.getResource(background.image).value() : undefined;
 

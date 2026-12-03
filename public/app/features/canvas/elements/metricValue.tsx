@@ -23,6 +23,7 @@ import {
   type CanvasElementProps,
   defaultBgColor,
   defaultTextColor,
+  getFiniteNumber,
 } from '../element';
 import { type ElementState } from '../runtime/element';
 import { Align, type TextConfig, type TextData, VAlign } from '../types';
@@ -191,7 +192,7 @@ export const metricValueItem: CanvasElementItem<TextConfig, TextData> = {
       field: textConfig?.text?.field,
       align: textConfig?.align ?? Align.Center,
       valign: textConfig?.valign ?? VAlign.Middle,
-      size: textConfig?.size,
+      size: getFiniteNumber(textConfig?.size),
     };
 
     if (textConfig?.color) {
