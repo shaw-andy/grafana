@@ -58,6 +58,8 @@ function isSpanHidden(span: TraceSpan, childrenAreHidden: Set<string>, spansMap:
   const parentIDs = new Set<string>();
   let { references }: { references: TraceSpanReference[] | TNil } = span;
   let parentID: undefined | string;
+  // References from trace data can form cycles, so never visit the same span twice.
+  const visitedIDs = new Set<string>([span.spanID]);
   const checkRef = (ref: TraceSpanReference) => {
     if (ref.refType === 'CHILD_OF' || ref.refType === 'FOLLOWS_FROM') {
       parentID = ref.spanID;
@@ -71,9 +73,10 @@ function isSpanHidden(span: TraceSpan, childrenAreHidden: Set<string>, spansMap:
     if (isHidden) {
       return { isHidden, parentIDs };
     }
-    if (!parentID) {
+    if (!parentID || visitedIDs.has(parentID)) {
       break;
     }
+    visitedIDs.add(parentID);
     const parent = spansMap.get(parentID);
     parentID = undefined;
     references = parent && parent.references;
