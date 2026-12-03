@@ -57,6 +57,21 @@ import SpanExceptionDetails from './exceptions/SpanExceptionDetails';
 import { getSpanException } from './exceptions/span-exception';
 import { useAttributePluginPromoGetter } from './pluginPromo/attributePluginPromos';
 
+// Tag keys come from trace data and can match Object.prototype members (e.g. "constructor", "__proto__"),
+// so values are grouped in a Map and every key becomes an own property of the result.
+function groupTagValuesByKey(tags: TraceKeyValuePair[] | undefined): Record<string, string[]> {
+  const grouped = new Map<string, string[]>();
+  for (const tag of tags ?? []) {
+    const values = grouped.get(tag.key);
+    if (values) {
+      values.push(tag.value);
+    } else {
+      grouped.set(tag.key, [tag.value]);
+    }
+  }
+  return Object.fromEntries(grouped);
+}
+
 const useResourceAttributesExtensionLinks = ({
   process,
   spanTags,
@@ -78,23 +93,8 @@ const useResourceAttributesExtensionLinks = ({
 }) => {
   // Stable context for useMemo inside usePluginLinks
   const context: PluginExtensionResourceAttributesContext = useMemo(() => {
-    const attributes = (process.tags ?? []).reduce<Record<string, string[]>>((acc, tag) => {
-      if (acc[tag.key]) {
-        acc[tag.key].push(tag.value);
-      } else {
-        acc[tag.key] = [tag.value];
-      }
-      return acc;
-    }, {});
-
-    const spanAttributes = (spanTags ?? []).reduce<Record<string, string[]>>((acc, tag) => {
-      if (acc[tag.key]) {
-        acc[tag.key].push(tag.value);
-      } else {
-        acc[tag.key] = [tag.value];
-      }
-      return acc;
-    }, {});
+    const attributes = groupTagValuesByKey(process.tags);
+    const spanAttributes = groupTagValuesByKey(spanTags);
 
     return {
       attributes,
