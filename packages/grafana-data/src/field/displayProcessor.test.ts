@@ -626,3 +626,20 @@ describe('getRawDisplayProcessor', () => {
     expect(result).toEqual({ text: expected, numeric: null });
   });
 });
+
+describe('enum field colors', () => {
+  const enumConfig = (color: string[]): FieldConfig => ({
+    type: { enum: { text: ['up', 'down'], color } },
+  });
+
+  it('uses a plain enum color', () => {
+    const processor = getDisplayProcessorFromConfig(enumConfig(['#00ff00', 'red']), FieldType.enum);
+    expect(processor(0).color).toBe('#00ff00');
+    expect(processor(1).color).toBe('red');
+  });
+
+  it('ignores an enum color that is not a single CSS color', () => {
+    const processor = getDisplayProcessorFromConfig(enumConfig(['rgb(0, 0, 0) url(/logout)']), FieldType.enum);
+    expect(processor(0).color).not.toMatch(/url/);
+  });
+});

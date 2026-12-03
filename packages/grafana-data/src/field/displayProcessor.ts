@@ -5,6 +5,7 @@ import { toString, toNumber as _toNumber, isEmpty, isBoolean, isArray, join } fr
 import { getFieldTypeFromValue } from '../dataframe/guessFieldType';
 import { toUtc } from '../datetime/moment_wrapper';
 import { dateTimeParse } from '../datetime/parser';
+import { isPlainCssColor } from '../themes/createVisualizationColors';
 import { type GrafanaTheme2 } from '../themes/types';
 import { type KeyValue } from '../types/data';
 import { type Field, FieldType } from '../types/dataFrame';
@@ -134,7 +135,8 @@ export function getDisplayProcessor(options?: DisplayProcessorOptions): DisplayP
 
         text = enumText ? enumText[enumIndex] : `${value}`;
         // If no color specified in enum field config we will fallback to iterating through the theme palette
-        color = enumColor ? enumColor[enumIndex] : undefined;
+        const enumColorValue = enumColor?.[enumIndex];
+        color = isPlainCssColor(enumColorValue) ? enumColorValue : undefined;
 
         if (color == null) {
           const namedColor = palette[enumIndex % palette.length];

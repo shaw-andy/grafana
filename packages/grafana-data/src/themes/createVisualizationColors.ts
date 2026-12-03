@@ -4,6 +4,24 @@ import { FALLBACK_COLOR } from '../types/fieldColor';
 
 import { type ThemeColors } from './createColors';
 
+const CSS_HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const CSS_FUNCTIONAL_COLOR = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\((?:[\d.,%/\s+-]|deg|g?rad|turn)+\)$/i;
+const CSS_NAMED_COLOR = /^[a-z][a-z0-9-]*$/i;
+
+/**
+ * @internal
+ * True when the value is a single hex, functional (rgb, hsl, ...), or named CSS color.
+ * Colors come from dashboards and query responses and end up in inline styles such as the `background` shorthand,
+ * where any other value (url(), image-set(), CSS escapes) can make a viewer's browser request an arbitrary address.
+ */
+export function isPlainCssColor(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const color = value.trim();
+  return CSS_HEX_COLOR.test(color) || CSS_FUNCTIONAL_COLOR.test(color) || CSS_NAMED_COLOR.test(color);
+}
+
 /**
  * @alpha
  */
@@ -119,12 +137,8 @@ export function createVisualizationColors(
       return realColor;
     }
 
-    if (colorName[0] === '#') {
-      return colorName;
-    }
-
-    if (colorName.indexOf('rgb') > -1) {
-      return colorName;
+    if (!isPlainCssColor(colorName)) {
+      return FALLBACK_COLOR;
     }
 
     const nativeColor = nativeColorNames[colorName.toLowerCase()];

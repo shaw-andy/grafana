@@ -1,3 +1,5 @@
+import { FALLBACK_COLOR } from '../types/fieldColor';
+
 import { createColors } from './createColors';
 import { createVisualizationColors } from './createVisualizationColors';
 
@@ -28,5 +30,21 @@ describe('createVizColors', () => {
 
   it('returns hex for named color that is not a part of named colors palette', () => {
     expect(vizColors.getColorByName('lime')).toBe('#00ff00');
+  });
+
+  it('returns other single CSS colors unchanged', () => {
+    expect(vizColors.getColorByName('hsl(120, 100%, 50%)')).toBe('hsl(120, 100%, 50%)');
+    expect(vizColors.getColorByName('rgb(0 0 0 / 50%)')).toBe('rgb(0 0 0 / 50%)');
+    expect(vizColors.getColorByName('currentColor')).toBe('currentColor');
+  });
+
+  it.each([
+    'rgb(0, 0, 0) url(/logout)',
+    '#000 url(/logout)',
+    'url(/logout)',
+    'red; background: url(/logout)',
+    'var(--x)',
+  ])('returns the fallback color for %s', (value) => {
+    expect(vizColors.getColorByName(value)).toBe(FALLBACK_COLOR);
   });
 });
