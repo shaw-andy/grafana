@@ -115,3 +115,12 @@ export const defaultBgColor = '#D9D9D9';
 export const defaultTextColor = '#000000';
 export const defaultLightTextColor = '#F0F4FD';
 export const defaultThemeTextColor = config.theme2.colors.text.primary;
+
+/**
+ * Saved element options are not type checked, and numeric ones such as text size and border width
+ * are written into generated stylesheets, so only a finite number may come out of here.
+ */
+export function getFiniteNumber(value: unknown): number | undefined {
+  const num = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return typeof num === 'number' && Number.isFinite(num) ? num : undefined;
+}
