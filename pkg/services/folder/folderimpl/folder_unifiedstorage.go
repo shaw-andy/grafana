@@ -203,11 +203,15 @@ func (s *Service) SearchFolders(ctx context.Context, query folder.SearchFoldersQ
 	}
 
 	if query.Title != "" {
-		// allow wildcard search
-		request.Query = "*" + strings.ToLower(query.Title) + "*"
-		// or perform exact match if requested
 		if query.TitleExactMatch {
 			request.Query = query.Title
+		} else {
+			// allow wildcard search
+			q, err := resource.ContainsQuery(strings.ToLower(query.Title))
+			if err != nil {
+				return nil, folder.ErrBadRequest.Errorf("invalid title query: %s", err)
+			}
+			request.Query = q
 		}
 
 		// if using query, you need to specify the fields you want. This request asks for

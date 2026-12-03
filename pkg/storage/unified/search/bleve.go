@@ -2677,7 +2677,10 @@ func (b *bleveIndex) toBleveSearchRequest(ctx context.Context, req *resourcepb.R
 	if errResult != nil {
 		return nil, errResult
 	}
-	textQuery := b.buildTextQuery(searchrequest, req)
+	textQuery, errResult := b.buildTextQuery(searchrequest, req)
+	if errResult != nil {
+		return nil, errResult
+	}
 	expirationThreshold := int64(0)
 	if req.IsDeleted {
 		// An index that does not keep deleted documents cannot distinguish an empty
@@ -3192,7 +3195,7 @@ func (b *bleveIndex) filterQueries(req *resourcepb.ResourceSearchRequest) ([]que
 // buildTextQuery builds the free-text (or wildcard) query clause from req.Query,
 // returning nil when the query is too short to search. It may append
 // SEARCH_FIELD_SCORE to searchrequest.Fields for free-text relevance scoring.
-func (b *bleveIndex) buildTextQuery(searchrequest *bleve.SearchRequest, req *resourcepb.ResourceSearchRequest) query.Query {
+func (b *bleveIndex) buildTextQuery(searchrequest *bleve.SearchRequest, req *resourcepb.ResourceSearchRequest) (query.Query, *resourcepb.ErrorResult) {
 	// Queries shorter than NGRAM_MIN_TOKEN can't hit the title_ngram index. Without this
 	// rewrite, 1-char queries fell through to MatchAllQuery and 2-char queries usually returned
 	// nothing. Treat them as a prefix wildcard ("f" → "f*") so search-as-you-type matches by
@@ -3203,7 +3206,7 @@ func (b *bleveIndex) buildTextQuery(searchrequest *bleve.SearchRequest, req *res
 	}
 
 	if len(req.Query) <= 1 {
-		return nil
+		return nil, nil
 	}
 
 	disjoin := bleve.NewDisjunctionQuery()
@@ -3215,12 +3218,14 @@ func (b *bleveIndex) buildTextQuery(searchrequest *bleve.SearchRequest, req *res
 		// When QueryFields is empty, default to title.
 		if len(req.QueryFields) > 0 {
 			for _, field := range req.QueryFields {
-				addWildcardQueries(disjoin, req.Query, resolveFieldName(b.fields, field.Name))
+				if errResult := addWildcardQueries(disjoin, req.Query, resolveFieldName(b.fields, field.Name)); errResult != nil {
+					return nil, errResult
+				}
 			}
-		} else {
-			addWildcardQueries(disjoin, req.Query, resource.SEARCH_FIELD_TITLE)
+		} else if errResult := addWildcardQueries(disjoin, req.Query, resource.SEARCH_FIELD_TITLE); errResult != nil {
+			return nil, errResult
 		}
-		return disjoin
+		return disjoin, nil
 	}
 
 	// Free-text search uses explicit query fields so each title field can use the query type that matches its analyzer.
@@ -3259,7 +3264,7 @@ func (b *bleveIndex) buildTextQuery(searchrequest *bleve.SearchRequest, req *res
 			disjoin.AddQuery(q)
 		}
 	}
-	return disjoin
+	return disjoin, nil
 }
 
 // textQueryKindFor reports how a physical index field has to be queried.
@@ -3658,23 +3663,23 @@ func (b *bleveIndex) requirementQuery(req *resourcepb.Requirement) (query.Query,
 		}
 
 	case selection.Equals:
-		return allRequirementValuesQuery(req.Values, func(v string) query.Query {
+		return allRequirementValuesQuery(req.Values, func(v string) (query.Query, *resourcepb.ErrorResult) {
 			if useExactTermQuery {
-				return b.exactFieldValueQuery(req.Key, v)
+				return b.exactFieldValueQuery(req.Key, v), nil
 			}
 			return fieldFilterQuery(req.Key, filterValue(req.Key, v))
-		}), nil
+		})
 
 	case selection.In:
 		// "in" is set membership: exact for keyword-analyzed fields and for title
 		// (via its populated title_phrase variant); other fields use the analyzed
 		// path, matching legacy behavior.
-		return anyRequirementValueQuery(req.Values, func(v string) query.Query {
+		return anyRequirementValueQuery(req.Values, func(v string) (query.Query, *resourcepb.ErrorResult) {
 			if useExactTermQuery || req.Key == resource.SEARCH_FIELD_TITLE {
-				return b.exactFieldValueQuery(req.Key, v)
+				return b.exactFieldValueQuery(req.Key, v), nil
 			}
 			return fieldFilterQuery(req.Key, filterValue(req.Key, v))
-		}), nil
+		})
 
 	case selection.NotIn:
 		boolQuery := bleve.NewBooleanQuery()
@@ -3690,7 +3695,11 @@ func (b *bleveIndex) requirementQuery(req *resourcepb.Requirement) (query.Query,
 			if req.Key == resource.SEARCH_FIELD_TITLE {
 				q = b.exactFieldValueQuery(req.Key, value)
 			} else {
-				q = fieldFilterQuery(req.Key, filterValue(req.Key, value))
+				var errResult *resourcepb.ErrorResult
+				q, errResult = fieldFilterQuery(req.Key, filterValue(req.Key, value))
+				if errResult != nil {
+					return nil, errResult
+				}
 			}
 			mustNotQueries = append(mustNotQueries, q)
 		}
@@ -3856,57 +3865,87 @@ func parseNumericFilterValue(nb numberOrBoolField, key, value string) (float64, 
 }
 
 // allRequirementValuesQuery preserves selector semantics where multiple "=" values are combined with AND.
-func allRequirementValuesQuery(values []string, valueQuery func(string) query.Query) query.Query {
+func allRequirementValuesQuery(values []string, valueQuery requirementValueQuery) (query.Query, *resourcepb.ErrorResult) {
 	if len(values) == 0 {
-		return query.NewMatchAllQuery()
+		return query.NewMatchAllQuery(), nil
 	}
 	if len(values) == 1 {
 		return valueQuery(values[0])
 	}
 
-	queries := make([]query.Query, 0, len(values))
-	for _, v := range values {
-		queries = append(queries, valueQuery(v))
+	queries, errResult := requirementValueQueries(values, valueQuery)
+	if errResult != nil {
+		return nil, errResult
 	}
-	return query.NewConjunctionQuery(queries)
+	return query.NewConjunctionQuery(queries), nil
 }
 
 // anyRequirementValueQuery preserves selector semantics where multiple "in" values are combined with OR.
-func anyRequirementValueQuery(values []string, valueQuery func(string) query.Query) query.Query {
+func anyRequirementValueQuery(values []string, valueQuery requirementValueQuery) (query.Query, *resourcepb.ErrorResult) {
 	if len(values) == 0 {
-		return query.NewMatchAllQuery()
+		return query.NewMatchAllQuery(), nil
 	}
 	if len(values) == 1 {
 		return valueQuery(values[0])
 	}
 
+	queries, errResult := requirementValueQueries(values, valueQuery)
+	if errResult != nil {
+		return nil, errResult
+	}
+	return query.NewDisjunctionQuery(queries), nil
+}
+
+type requirementValueQuery func(string) (query.Query, *resourcepb.ErrorResult)
+
+func requirementValueQueries(values []string, valueQuery requirementValueQuery) ([]query.Query, *resourcepb.ErrorResult) {
 	queries := make([]query.Query, 0, len(values))
 	for _, v := range values {
-		queries = append(queries, valueQuery(v))
+		q, errResult := valueQuery(v)
+		if errResult != nil {
+			return nil, errResult
+		}
+		queries = append(queries, q)
 	}
-	return query.NewDisjunctionQuery(queries)
+	return queries, nil
 }
 
 // addWildcardQueries adds wildcard queries for the given field to the disjunction.
 // When the field is "title", it adds queries for both "title" (standard-analyzed,
 // matches word-level wildcards like "hell*") and "title_phrase" (keyword-analyzed,
 // matches full-phrase wildcards like "*grafana dev overview*").
-func addWildcardQueries(disjoin *query.DisjunctionQuery, pattern string, field string) {
+func addWildcardQueries(disjoin *query.DisjunctionQuery, pattern string, field string) *resourcepb.ErrorResult {
 	if field == resource.SEARCH_FIELD_TITLE {
 		// Bleve does not analyze wildcard patterns. The title field is lowercased by the standard analyzer,
 		// and title_phrase is lowercased when the document is prepared.
 		pattern = strings.ToLower(pattern)
 	}
 
-	wq := bleve.NewWildcardQuery(pattern)
-	wq.SetField(field)
+	wq, errResult := newWildcardQuery(field, pattern)
+	if errResult != nil {
+		return errResult
+	}
 	disjoin.AddQuery(wq)
 
 	if field == resource.SEARCH_FIELD_TITLE {
-		wPhrase := bleve.NewWildcardQuery(pattern)
-		wPhrase.SetField(resource.SEARCH_FIELD_TITLE_PHRASE)
+		wPhrase, errResult := newWildcardQuery(resource.SEARCH_FIELD_TITLE_PHRASE, pattern)
+		if errResult != nil {
+			return errResult
+		}
 		disjoin.AddQuery(wPhrase)
 	}
+	return nil
+}
+
+// newWildcardQuery is the only place the index builds a wildcard query, so the
+// pattern limits hold for every caller, whichever API built the request.
+func newWildcardQuery(field string, pattern string) (query.Query, *resourcepb.ErrorResult) {
+	if err := resource.ValidateWildcardPattern(pattern); err != nil {
+		return nil, resource.NewBadRequestError(fmt.Sprintf("invalid wildcard for field %s: %v", field, err))
+	}
+	q := bleve.NewWildcardQuery(pattern)
+	q.SetField(field)
+	return q, nil
 }
 
 // exactFieldValueQuery builds an exact term query for one filter value, against
@@ -3922,47 +3961,51 @@ func (b *bleveIndex) exactFieldValueQuery(key, value string) query.Query {
 
 // fieldFilterQuery builds the query for one field-filter value after requirementQuery has handled the selector operator.
 // It applies public field semantics, so a title filter can expand to multiple internal title fields.
-func fieldFilterQuery(key string, value string) query.Query {
+func fieldFilterQuery(key string, value string) (query.Query, *resourcepb.ErrorResult) {
 	if key == resource.SEARCH_FIELD_TITLE {
 		return titleFieldFilterQuery(value)
 	}
 	if value == "*" {
-		return bleve.NewMatchAllQuery()
+		return bleve.NewMatchAllQuery(), nil
 	}
 	if strings.Contains(value, "*") {
-		return fieldWildcardQuery(key, value)
+		return newWildcardQuery(key, value)
 	}
-	return fieldMatchQuery(key, value)
+	return fieldMatchQuery(key, value), nil
 }
 
 // titleFieldFilterQuery expands the public title filter across the internal title fields.
-func titleFieldFilterQuery(value string) query.Query {
+func titleFieldFilterQuery(value string) (query.Query, *resourcepb.ErrorResult) {
+	tokenQuery, errResult := titleFieldTokenQuery(value)
+	if errResult != nil {
+		return nil, errResult
+	}
 	// Title exact matching and partial matching live in separate index fields,
 	// but the title filter API predates those internal fields.
 	queries := []query.Query{
 		exactFieldTermQuery(resource.SEARCH_FIELD_TITLE_PHRASE, strings.ToLower(value)),
-		titleFieldTokenQuery(value),
+		tokenQuery,
 	}
 	// Only use title_ngram for single-token title filters. Multi-word filters are handled by title_phrase/title;
 	// adding title_ngram can broaden them after removeSmallTerms drops short words, for example "what\"s up" becomes "what".
 	if !strings.ContainsAny(value, whitespaceCharacters) {
 		queries = append(queries, titleFieldNgramQuery(value))
 	}
-	return bleve.NewDisjunctionQuery(queries...)
+	return bleve.NewDisjunctionQuery(queries...), nil
 }
 
 // titleFieldTokenQuery builds the part of title filtering that targets the standard-analyzed title field.
-func titleFieldTokenQuery(value string) query.Query {
+func titleFieldTokenQuery(value string) (query.Query, *resourcepb.ErrorResult) {
 	if value == "*" {
-		return bleve.NewMatchAllQuery()
+		return bleve.NewMatchAllQuery(), nil
 	}
 	if strings.Contains(value, "*") {
-		return fieldWildcardQuery(resource.SEARCH_FIELD_TITLE, value)
+		return newWildcardQuery(resource.SEARCH_FIELD_TITLE, value)
 	}
 	if delimiter, ok := firstTermSeparator(value); ok {
-		return fieldAllTokensQuery(resource.SEARCH_FIELD_TITLE, strings.Split(value, delimiter))
+		return fieldAllTokensQuery(resource.SEARCH_FIELD_TITLE, strings.Split(value, delimiter)), nil
 	}
-	return fieldMatchQuery(resource.SEARCH_FIELD_TITLE, value)
+	return fieldMatchQuery(resource.SEARCH_FIELD_TITLE, value), nil
 }
 
 // titleFieldNgramQuery builds the partial-match part of title filtering against title_ngram.
@@ -3980,14 +4023,6 @@ func splitTermCharacters(value string) string {
 		value = strings.ReplaceAll(value, c, " ")
 	}
 	return value
-}
-
-// fieldWildcardQuery builds a wildcard query against one concrete Bleve field.
-func fieldWildcardQuery(key string, value string) query.Query {
-	// wildcard query is expensive - should be used with caution
-	q := bleve.NewWildcardQuery(value)
-	q.SetField(key)
-	return q
 }
 
 // fieldMatchQuery builds an analyzed match query against one concrete Bleve field.

@@ -2057,7 +2057,11 @@ func (dr *DashboardServiceImpl) buildDashboardSearchRequest(query *dashboards.Fi
 
 	if query.Title != "" {
 		// allow wildcard search
-		request.Query = "*" + strings.ToLower(query.Title) + "*"
+		q, err := resource.ContainsQuery(strings.ToLower(query.Title))
+		if err != nil {
+			return nil, fmt.Errorf("invalid title query: %w", err)
+		}
+		request.Query = q
 	}
 
 	if len(query.Tags) > 0 {
