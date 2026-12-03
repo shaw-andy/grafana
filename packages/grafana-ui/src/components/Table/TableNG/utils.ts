@@ -761,7 +761,8 @@ export function getCellColorInlineStylesFactory(theme: GrafanaTheme2) {
 
   return (cellOptions: TableCellOptions, displayValue: DisplayValue, hasApplyToRow: boolean): CSSProperties => {
     const result: CSSProperties = {};
-    const displayValueColor = displayValue.color;
+    // getColorByName passes unknown strings through, and Basic mode writes this into the `background` shorthand.
+    const displayValueColor = getSafeCssColor(displayValue.color);
 
     if (!displayValueColor) {
       return result;
@@ -2071,16 +2072,88 @@ export function getSummaryCellTextAlign(textAlign: TextAlign, cellType: TableCel
   return textAlign;
 }
 
+const CSS_HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const CSS_FUNCTIONAL_COLOR = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\((?:[\d.,%/\s+-]|deg|g?rad|turn)+\)$/i;
+const CSS_NAMED_COLOR = /^[a-z][a-z0-9-]*$/i;
+
+/**
+ * @internal
+ * Returns the trimmed value if it is a single hex, functional, or named CSS color, otherwise undefined.
+ * Inline styles are built from dashboard and query data, and any other value (url(), image-set(), CSS escapes,
+ * extra declarations) can make a viewer's browser request an arbitrary address with their cookies.
+ */
+export function getSafeCssColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const color = value.trim();
+  return CSS_HEX_COLOR.test(color) || CSS_FUNCTIONAL_COLOR.test(color) || CSS_NAMED_COLOR.test(color)
+    ? color
+    : undefined;
+}
+
+const TEXT_ALIGN_VALUES = ['left', 'right', 'center', 'justify', 'start', 'end', 'match-parent'] as const;
+const TEXT_DECORATION = /^(?:none|(?:underline|overline|line-through)(?:\s+(?:underline|overline|line-through))*)$/i;
+const FONT_STYLE = /^(?:normal|italic|oblique)$/i;
+const FONT_WEIGHT = /^(?:normal|bold|bolder|lighter|[1-9]00)$/i;
+
+function getCssKeyword(pattern: RegExp, value: unknown): string | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    return undefined;
+  }
+  const keyword = String(value).trim();
+  return pattern.test(keyword) ? keyword : undefined;
+}
+
+function getStyleJsonProperty(key: string, value: unknown): CSSProperties | undefined {
+  switch (key.replace(/-([a-z])/g, (_, char: string) => char.toUpperCase())) {
+    case 'color': {
+      const color = getSafeCssColor(value);
+      return color ? { color } : undefined;
+    }
+    case 'backgroundColor': {
+      const backgroundColor = getSafeCssColor(value);
+      return backgroundColor ? { backgroundColor } : undefined;
+    }
+    case 'textAlign': {
+      const keyword = typeof value === 'string' ? value.trim().toLowerCase() : undefined;
+      const textAlign = TEXT_ALIGN_VALUES.find((align) => align === keyword);
+      return textAlign ? { textAlign } : undefined;
+    }
+    case 'textDecoration': {
+      const textDecoration = getCssKeyword(TEXT_DECORATION, value);
+      return textDecoration ? { textDecoration } : undefined;
+    }
+    case 'fontStyle': {
+      const fontStyle = getCssKeyword(FONT_STYLE, value);
+      return fontStyle ? { fontStyle } : undefined;
+    }
+    case 'fontWeight': {
+      const fontWeight = getCssKeyword(FONT_WEIGHT, value);
+      return fontWeight ? { fontWeight } : undefined;
+    }
+  }
+  return undefined;
+}
+
 // we keep this set to avoid spamming the heck out of the console, since it's quite likely that if we fail to parse
 // a value once, it'll happen again and again for many rows in a table, and spamming the console is slow.
 let warnedAboutStyleJsonSet = new Set<string>();
+/**
+ * Parses a "Styling from field" value. Only the properties handled by getStyleJsonProperty are kept, and only when
+ * their value is a plain color or keyword; every other key is dropped so the JSON cannot load resources into the cell.
+ */
 export function parseStyleJson(rawValue: unknown): CSSProperties | void {
   // confirms existence of value and serves as a type guard
   if (typeof rawValue === 'string') {
     try {
-      const parsedJsonValue = JSON.parse(rawValue);
+      const parsedJsonValue: unknown = JSON.parse(rawValue);
       if (parsedJsonValue != null && typeof parsedJsonValue === 'object' && !Array.isArray(parsedJsonValue)) {
-        return parsedJsonValue;
+        const style: CSSProperties = {};
+        for (const [key, value] of Object.entries(parsedJsonValue)) {
+          Object.assign(style, getStyleJsonProperty(key, value));
+        }
+        return style;
       }
     } catch (e) {
       if (!warnedAboutStyleJsonSet.has(rawValue)) {

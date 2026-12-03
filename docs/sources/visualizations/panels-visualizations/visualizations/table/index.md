@@ -344,7 +344,7 @@ The colored background cell type has the following options:
 | Apply to entire row | Toggle the switch on to apply the background color that's configured for the cell to the whole row. When more than one field has this option enabled (for example, when it's set through the panel-level cell type or through overrides that target multiple fields), the row uses the color from the first (leftmost) matching column. |
 | Cell value inspect | <p>Enables value inspection from table cells. When the switch is toggled on, clicking the inspect icon in a cell opens the **Inspect value** drawer which contains two tabs: **Plain text** and **Code editor**.</p><p>Grafana attempts to automatically detect the type of data in the cell and opens the drawer with the associated tab showing. However, you can switch back and forth between tabs.</p> |
 | Tooltip from field | Toggle on the **Tooltip from field** switch to use the values from another field (or column) in a tooltip. For more information, refer to the [Tooltip from field](#tooltip-from-field). |
-| Styling from field | Toggle on the **Styling from field** switch to apply the styling from another field (or column). The referenced field must contain CSS properties formatted in JSON object syntax (for example, `{"name":"John"}`). For more information, refer to the [Styling from field](#styling-from-field). |
+| Styling from field | Toggle on the **Styling from field** switch to apply the styling from another field (or column). The referenced field must contain a JSON object with supported style properties (for example, `{"color":"red"}`). For more information, refer to the [Styling from field](#styling-from-field). |
 <!-- prettier-ignore-end -->
 
 <!-- The cell value inspect, tooltip from field, and styling from field descriptions above should be copied from docs/sources/shared/visualizations/cell-options.md -->
@@ -366,7 +366,7 @@ The gauge cell type has the following options:
 | Gauge display mode | Controls the type of gauge used. For more information, refer to the [Gauge display mode](#gauge-display-mode). |
 | Value display      | Controls how the value is displayed. For more information, refer to the [Value display](#value-display). |
 | Tooltip from field | Toggle on the **Tooltip from field** switch to use the values from another field (or column) in a tooltip. For more information, refer to [Tooltip from field](#tooltip-from-field). |
-| Styling from field | Toggle on the **Styling from field** switch to apply the styling from another field (or column). The referenced field must contain CSS properties formatted in JSON object syntax (for example, `{"name":"John"}`). For more information, refer to the [Styling from field](#styling-from-field). |
+| Styling from field | Toggle on the **Styling from field** switch to apply the styling from another field (or column). The referenced field must contain a JSON object with supported style properties (for example, `{"color":"red"}`). For more information, refer to the [Styling from field](#styling-from-field). |
 <!-- prettier-ignore-end -->
 
 {{< admonition type="note" >}}
@@ -425,7 +425,7 @@ For more detailed information about all of the sparkline styling options (except
 | Point size          | Set the size of the points, from 1 to 40 pixels in diameter. |
 | Bar alignment       | Set the position of the bar relative to a data point. |
 | Tooltip from field | Toggle on the **Tooltip from field** switch to use the values from another field (or column) in a tooltip. For more information, refer to [Tooltip from field](#tooltip-from-field). |
-| Styling from field | Toggle on the **Styling from field** switch to apply the styling from another field (or column). The referenced field must contain CSS properties formatted in JSON object syntax (for example, `{"name":"John"}`). For more information, refer to the [Styling from field](#styling-from-field). |
+| Styling from field | Toggle on the **Styling from field** switch to apply the styling from another field (or column). The referenced field must contain a JSON object with supported style properties (for example, `{"color":"red"}`). For more information, refer to the [Styling from field](#styling-from-field). |
 <!-- prettier-ignore-end -->
 
 #### JSON View
@@ -566,11 +566,20 @@ For example, the **Table > Column width** or **Cell options > Cell type** overri
 #### Styling from field
 
 Toggle on the **Styling from field** switch to apply the styling from another field (or column).
-The referenced field must contain [CSS properties](https://developer.mozilla.org/en-US/docs/Web/API/CSSStyleProperties) formatted in JSON object syntax. For example:
+The referenced field must contain a JSON object with one or more of the following style properties. For example:
 
 ```JSON
-{"marginLeft":12, "text-decoration": "underline"}
+{"backgroundColor": "#ffd700", "text-decoration": "underline"}
 ```
+
+- **`color` and `backgroundColor`:** A single hex, `rgb()`, `rgba()`, `hsl()`, `hsla()`, or named color.
+- **`textAlign`:** `left`, `right`, `center`, `justify`, `start`, or `end`.
+- **`textDecoration`:** `none`, or one or more of `underline`, `overline`, and `line-through`.
+- **`fontWeight`:** `normal`, `bold`, `bolder`, `lighter`, or a multiple of 100 from `100` to `900`.
+- **`fontStyle`:** `normal`, `italic`, or `oblique`.
+
+You can write property names in camel case or kebab case, for example `backgroundColor` or `background-color`.
+Grafana ignores any other property, and any value that doesn't match the list, such as a `url()`.
 
 While you can turn on this option under **Cell options** and have it applied to all cells in the table, it's typically used as an override on a sub-set of cells instead.
 This is demonstrated in the following example.
