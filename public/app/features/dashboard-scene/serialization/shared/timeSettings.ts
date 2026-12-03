@@ -1,3 +1,4 @@
+import { dateMath, rangeUtil } from '@grafana/data';
 import {
   type SceneRefreshPicker,
   type SceneTimePicker,
@@ -11,16 +12,35 @@ import { defaultTimeSettingsSpec, type TimeSettingsSpec } from '@grafana/schema/
  * and sibling resources that render through the scene runtime with their own root.
  */
 
+/**
+ * SceneTimeRange evaluates a fallback for an unparseable time but keeps the original string in its
+ * state, which is then re-parsed on every refresh and written back on save.
+ */
+export function getValidTime(time: string | undefined, fallback: string): string {
+  if (!time || (dateMath.isMathString(time) && !dateMath.isValid(time))) {
+    return fallback;
+  }
+  return time;
+}
+
+/**
+ * The scene prefixes the delay with `now-` and parses it on every refresh, so only the single span
+ * the settings field accepts is kept.
+ */
+export function getValidNowDelay(nowDelay: string | undefined): string | undefined {
+  return !nowDelay || rangeUtil.isValidTimeSpan(nowDelay) ? nowDelay : undefined;
+}
+
 /** spec → scene. Extracted verbatim from transformSaveModelSchemaV2ToScene. */
 export function buildSceneTimeRange(timeSettings: TimeSettingsSpec): SceneTimeRange {
   return new SceneTimeRange({
     // Use defaults when time is empty to match DashboardModel behavior
-    from: timeSettings.from || defaultTimeSettingsSpec().from,
-    to: timeSettings.to || defaultTimeSettingsSpec().to,
+    from: getValidTime(timeSettings.from, defaultTimeSettingsSpec().from),
+    to: getValidTime(timeSettings.to, defaultTimeSettingsSpec().to),
     fiscalYearStartMonth: timeSettings.fiscalYearStartMonth,
     timeZone: timeSettings.timezone,
     weekStart: timeSettings.weekStart,
-    UNSAFE_nowDelay: timeSettings.nowDelay,
+    UNSAFE_nowDelay: getValidNowDelay(timeSettings.nowDelay),
   });
 }
 
