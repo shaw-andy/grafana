@@ -40,6 +40,12 @@ export const DEGREES = [
   { label: () => t('transformers.regression-transformer-editor.label.decic', 'Decic'), value: 10 },
 ];
 
+// The degree comes from saved dashboard JSON, so it can hold any value; the polynomial library
+// allocates per degree and must only ever receive one of the degrees the editor offers.
+function isSupportedDegree(degree: unknown): degree is number {
+  return DEGREES.some((deg) => deg.value === degree);
+}
+
 export const getRegressionTransformer: () => SynchronousDataTransformerInfo<RegressionTransformerOptions> = () => ({
   id: DataTransformerID.regression,
   name: t('transformers.regression.name.trendline', 'Trendline'),
@@ -116,6 +122,9 @@ export const getRegressionTransformer: () => SynchronousDataTransformerInfo<Regr
           result = new SimpleLinearRegression(xValues, yValues);
           break;
         case ModelType.polynomial:
+          if (!isSupportedDegree(degree)) {
+            return frames;
+          }
           result = new PolynomialRegression(xValues, yValues, degree);
           break;
         default:
