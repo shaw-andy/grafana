@@ -902,6 +902,11 @@ func TestGetPlugins(t *testing.T) {
 type configOverrides func(c *setting.Cfg)
 
 func setUpServiceTest(t *testing.T, cfgOverrides ...configOverrides) cloudmigration.Service {
+	svc, _ := setUpServiceTestWithRoutes(t, cfgOverrides...)
+	return svc
+}
+
+func setUpServiceTestWithRoutes(t *testing.T, cfgOverrides ...configOverrides) (*Service, routing.RouteRegister) {
 	secretsService := secretsfakes.NewFakeSecretsService()
 	rr := routing.NewRouteRegister()
 	tracer := tracing.InitializeTracerForTest()
@@ -1025,7 +1030,7 @@ func setUpServiceTest(t *testing.T, cfgOverrides ...configOverrides) cloudmigrat
 	)
 	require.NoError(t, err)
 
-	return s
+	return s.(*Service), rr
 }
 
 type gmsClientMock struct {
