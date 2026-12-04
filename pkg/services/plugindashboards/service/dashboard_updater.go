@@ -175,13 +175,21 @@ func (du *DashboardUpdater) autoUpdateAppDashboard(ctx context.Context, requeste
 	}
 	du.logger.Info("Auto updating App dashboard", "dashboard", resp.Dashboard.Title, "newRev",
 		pluginDashInfo.Revision, "oldRev", pluginDashInfo.ImportedRevision)
+
+	// An imported dashboard was matched against the dashboards this plugin already manages, so
+	// update that row rather than whatever uid the plugin file names.
+	var boundUID string
+	if pluginDashInfo.Imported {
+		boundUID = pluginDashInfo.UID
+	}
 	_, err = du.dashboardImportService.ImportDashboard(ctx, &dashboardimport.ImportDashboardRequest{
-		PluginId:  pluginDashInfo.PluginId,
-		User:      requester,
-		Path:      pluginDashInfo.Reference,
-		Dashboard: resp.Dashboard.Data,
-		Overwrite: true,
-		Inputs:    nil,
+		PluginId:     pluginDashInfo.PluginId,
+		User:         requester,
+		Path:         pluginDashInfo.Reference,
+		Dashboard:    resp.Dashboard.Data,
+		Overwrite:    true,
+		Inputs:       nil,
+		DashboardUID: boundUID,
 	})
 	return err
 }

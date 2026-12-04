@@ -26,6 +26,10 @@ type ImportDashboardRequest struct {
 	FolderId  int64  `json:"folderId"`
 	FolderUid string `json:"folderUid"`
 
+	// DashboardUID binds a plugin dashboard import to the existing dashboard with this uid,
+	// replacing the uid in the plugin file. Only set by internal callers.
+	DashboardUID string `json:"-"`
+
 	User identity.Requester `json:"-"`
 }
 
