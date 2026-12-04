@@ -32,8 +32,18 @@ import {
 import { ResponseParser } from '../ResponseParser';
 import { SqlQueryEditorLazy } from '../components/QueryEditorLazy';
 import { MACRO_NAMES } from '../constants';
-import { type DB, type SQLQuery, type SQLOptions, type SqlQueryModel, QueryFormat, type SQLDialect } from '../types';
+import {
+  type DB,
+  type SQLExpression,
+  type SQLQuery,
+  type SQLOptions,
+  type SqlQueryModel,
+  QueryFormat,
+  type SQLDialect,
+} from '../types';
+import { interpolateSql, type SqlInterpolationDialect } from '../utils/interpolateSql';
 import migrateAnnotation from '../utils/migration';
+import { getColumnAliasPlaceholders } from '../utils/sql.utils';
 
 export abstract class SqlDatasource extends DataSourceWithBackend<SQLQuery, SQLOptions> {
   uid: string;
@@ -95,6 +105,33 @@ export abstract class SqlDatasource extends DataSourceWithBackend<SQLQuery, SQLO
     return value;
   };
 
+  protected getInterpolationDialect(): SqlInterpolationDialect {
+    switch (this.type) {
+      case 'mysql':
+        return 'mysql';
+      case 'mssql':
+        return 'mssql';
+      default:
+        return 'standard';
+    }
+  }
+
+  protected interpolateRawSql(
+    rawSql: string | undefined,
+    scopedVars: ScopedVars | undefined,
+    columns?: SQLExpression['columns']
+  ): string {
+    if (!rawSql) {
+      return this.templateSrv.replace(rawSql, scopedVars, this.interpolateVariable);
+    }
+    return interpolateSql(rawSql, {
+      dialect: this.getInterpolationDialect(),
+      replace: (text, format) => this.templateSrv.replace(text, scopedVars, format),
+      interpolateVariable: this.interpolateVariable,
+      aliasPlaceholders: getColumnAliasPlaceholders(columns),
+    });
+  }
+
   interpolateVariablesInQueries(queries: SQLQuery[], scopedVars: ScopedVars): SQLQuery[] {
     let expandedQueries = queries;
     if (queries && queries.length > 0) {
@@ -102,7 +139,7 @@ export abstract class SqlDatasource extends DataSourceWithBackend<SQLQuery, SQLO
         const expandedQuery = {
           ...query,
           datasource: this.getRef(),
-          rawSql: this.templateSrv.replace(query.rawSql, scopedVars, this.interpolateVariable),
+          rawSql: this.interpolateRawSql(query.rawSql, scopedVars, query.sql?.columns),
           rawQuery: true,
         };
         return expandedQuery;
@@ -119,7 +156,7 @@ export abstract class SqlDatasource extends DataSourceWithBackend<SQLQuery, SQLO
     return {
       refId: target.refId,
       datasource: this.getRef(),
-      rawSql: this.templateSrv.replace(target.rawSql, scopedVars, this.interpolateVariable),
+      rawSql: this.interpolateRawSql(target.rawSql, scopedVars, target.sql?.columns),
       format: target.format,
     };
   }
@@ -200,7 +237,7 @@ export abstract class SqlDatasource extends DataSourceWithBackend<SQLQuery, SQLO
       ...getSearchFilterScopedVar({ query, wildcardChar: '%', options }),
     };
 
-    const rawSql = this.templateSrv.replace(query, scopedVars, this.interpolateVariable);
+    const rawSql = this.interpolateRawSql(query, scopedVars);
 
     const interpolatedQuery: SQLQuery = {
       refId: refId,
