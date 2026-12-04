@@ -12,6 +12,9 @@ interface ValuePointer {
   index: number;
 }
 
+type Row = Record<string, unknown>;
+type FieldIndexByName = Map<string, Map<number, number>>;
+
 export interface MergeTransformerOptions {}
 
 export const mergeTransformer: DataTransformerInfo<MergeTransformerOptions> = {
@@ -36,7 +39,7 @@ export const mergeTransformer: DataTransformerInfo<MergeTransformerOptions> = {
         }
 
         const fieldNames = new Set<string>();
-        const fieldIndexByName: Record<string, Record<number, number>> = {};
+        const fieldIndexByName: FieldIndexByName = new Map();
         const fieldNamesForKey: string[] = [];
         const dataFrame = new MutableDataFrame({
           refId: `${DataTransformerID.merge}-${data.map((frame) => frame.refId).join('-')}`,
@@ -54,14 +57,18 @@ export const mergeTransformer: DataTransformerInfo<MergeTransformerOptions> = {
               fieldNames.add(field.name);
             }
 
-            fieldIndexByName[field.name] = fieldIndexByName[field.name] || {};
-            fieldIndexByName[field.name][frameIndex] = fieldIndex;
+            let fieldIndexByFrameIndex = fieldIndexByName.get(field.name);
+            if (!fieldIndexByFrameIndex) {
+              fieldIndexByFrameIndex = new Map();
+              fieldIndexByName.set(field.name, fieldIndexByFrameIndex);
+            }
+            fieldIndexByFrameIndex.set(frameIndex, fieldIndex);
 
             if (data.length - 1 !== frameIndex) {
               continue;
             }
 
-            if (fieldExistsInAllFrames(fieldIndexByName, field, data)) {
+            if (fieldIndexByFrameIndex.size === data.length) {
               fieldNamesForKey.push(field.name);
             }
           }
@@ -71,7 +78,7 @@ export const mergeTransformer: DataTransformerInfo<MergeTransformerOptions> = {
           return dataFrames;
         }
 
-        const valuesByKey: Record<string, Array<Record<string, unknown>>> = {};
+        const valuesByKey = new Map<string, Row[]>();
         const valuesInOrder: ValuePointer[] = [];
         const keyFactory = createKeyFactory(data, fieldIndexByName, fieldNamesForKey);
         const valueMapper = createValueMapper(data, fieldNames, fieldIndexByName);
@@ -83,31 +90,32 @@ export const mergeTransformer: DataTransformerInfo<MergeTransformerOptions> = {
             const key = keyFactory(frameIndex, valueIndex);
             const value = valueMapper(frameIndex, valueIndex);
 
-            if (!Array.isArray(valuesByKey[key])) {
-              valuesByKey[key] = [value];
-              valuesInOrder.push(createPointer(key, valuesByKey));
+            const existingValues = valuesByKey.get(key);
+
+            if (!existingValues) {
+              valuesByKey.set(key, [value]);
+              valuesInOrder.push({ key, index: 0 });
               continue;
             }
 
             let valueWasMerged = false;
 
-            valuesByKey[key] = valuesByKey[key].map((existing) => {
-              if (!isMergable(existing, value)) {
-                return existing;
+            for (let index = 0; index < existingValues.length; index++) {
+              if (isMergable(existingValues[index], value)) {
+                valueWasMerged = true;
+                existingValues[index] = Object.assign(createRow(), existingValues[index], value);
               }
-              valueWasMerged = true;
-              return { ...existing, ...value };
-            });
+            }
 
             if (!valueWasMerged) {
-              valuesByKey[key].push(value);
-              valuesInOrder.push(createPointer(key, valuesByKey));
+              existingValues.push(value);
+              valuesInOrder.push({ key, index: existingValues.length - 1 });
             }
           }
         }
 
         for (const pointer of valuesInOrder) {
-          const value = valuesByKey[pointer.key][pointer.index];
+          const value = valuesByKey.get(pointer.key)?.[pointer.index];
 
           if (value) {
             dataFrame.add(value);
@@ -129,42 +137,43 @@ const copyFieldStructure = (field: Field): Field => {
   };
 };
 
-const createKeyFactory = (
-  data: DataFrame[],
-  fieldPointerByName: Record<string, Record<string, number>>,
-  keyFieldNames: string[]
-) => {
-  const factoryIndex = keyFieldNames.reduce((index: Record<string, number[]>, fieldName) => {
-    return Object.keys(fieldPointerByName[fieldName]).reduce((index: Record<string, number[]>, frameIndex) => {
-      index[frameIndex] = index[frameIndex] || [];
-      index[frameIndex].push(fieldPointerByName[fieldName][frameIndex]);
-      return index;
-    }, index);
-  }, {});
+const createKeyFactory = (data: DataFrame[], fieldIndexByName: FieldIndexByName, keyFieldNames: string[]) => {
+  const factoryIndex = new Map<number, number[]>();
+
+  for (const fieldName of keyFieldNames) {
+    for (const [frameIndex, fieldIndex] of fieldIndexByName.get(fieldName) ?? []) {
+      let fieldIndexes = factoryIndex.get(frameIndex);
+      if (!fieldIndexes) {
+        fieldIndexes = [];
+        factoryIndex.set(frameIndex, fieldIndexes);
+      }
+      fieldIndexes.push(fieldIndex);
+    }
+  }
 
   return (frameIndex: number, valueIndex: number): string => {
-    return factoryIndex[frameIndex].reduce((key: string, fieldIndex: number) => {
+    return (factoryIndex.get(frameIndex) ?? []).reduce((key: string, fieldIndex: number) => {
       return key + data[frameIndex].fields[fieldIndex].values[valueIndex];
     }, '');
   };
 };
 
-const createValueMapper = (
-  data: DataFrame[],
-  fieldByName: Set<string>,
-  fieldIndexByName: Record<string, Record<number, number>>
-) => {
+// Rows are keyed by field name, so they must not inherit from Object.prototype: a field named
+// __proto__ would hit the prototype setter, and names like constructor would read inherited values.
+const createRow = (): Row => Object.create(null);
+
+const createValueMapper = (data: DataFrame[], fieldByName: Set<string>, fieldIndexByName: FieldIndexByName) => {
   return (frameIndex: number, valueIndex: number) => {
-    const value: Record<string, unknown> = {};
+    const value = createRow();
     const fieldNames = Array.from(fieldByName);
 
     for (const fieldName of fieldNames) {
-      const fieldIndexByFrameIndex = fieldIndexByName[fieldName];
+      const fieldIndexByFrameIndex = fieldIndexByName.get(fieldName);
       if (!fieldIndexByFrameIndex) {
         continue;
       }
 
-      const fieldIndex = fieldIndexByFrameIndex[frameIndex];
+      const fieldIndex = fieldIndexByFrameIndex.get(frameIndex);
       if (typeof fieldIndex !== 'number') {
         continue;
       }
@@ -186,7 +195,7 @@ const createValueMapper = (
   };
 };
 
-const isMergable = (existing: Record<string, unknown>, value: Record<string, unknown>): boolean => {
+const isMergable = (existing: Row, value: Row): boolean => {
   let mergable = true;
 
   for (const prop in value) {
@@ -205,19 +214,4 @@ const isMergable = (existing: Record<string, unknown>, value: Record<string, unk
   }
 
   return mergable;
-};
-
-const fieldExistsInAllFrames = (
-  fieldIndexByName: Record<string, Record<number, number>>,
-  field: Field,
-  data: DataFrame[]
-) => {
-  return Object.keys(fieldIndexByName[field.name]).length === data.length;
-};
-
-const createPointer = (key: string, valuesByKey: Record<string, Array<Record<string, unknown>>>): ValuePointer => {
-  return {
-    key,
-    index: valuesByKey[key].length - 1,
-  };
 };
