@@ -9,6 +9,7 @@ import (
 
 	iamv0alpha1 "github.com/grafana/grafana/apps/iam/pkg/apis/iam/v0alpha1"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
+	"github.com/grafana/grafana/pkg/registry/apis/iam/common"
 )
 
 func ValidateOnCreate(ctx context.Context, obj *iamv0alpha1.TeamBinding, teamGetter, userGetter rest.Getter) error {
@@ -31,6 +32,10 @@ func ValidateOnCreate(ctx context.Context, obj *iamv0alpha1.TeamBinding, teamGet
 
 	if obj.Spec.TeamRef.Name == "" {
 		return apierrors.NewBadRequest("teamRef is required")
+	}
+
+	if !common.CanSetExternalTeamMember(ctx) {
+		obj.Spec.External = false
 	}
 
 	// Skip existence validation for service identities (e.g. TeamSync) to avoid

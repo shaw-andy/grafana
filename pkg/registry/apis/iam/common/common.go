@@ -25,6 +25,19 @@ func OptionalFormatInt(num int64) string {
 	return ""
 }
 
+// CanSetExternalTeamMember reports whether the caller may mark a team
+// membership as external. External means team sync owns the membership, and
+// the team permission API refuses to change or remove such members, so only
+// the in-process service identity team sync runs as may set it. The
+// provisioning identity is excluded: its objects come from repository content.
+func CanSetExternalTeamMember(ctx context.Context) bool {
+	if !identity.IsServiceIdentity(ctx) {
+		return false
+	}
+	auth, ok := authlib.AuthInfoFrom(ctx)
+	return ok && !identity.IsProvisioningServiceIdentity(auth)
+}
+
 func MapTeamPermission(p team.PermissionType) iamv0alpha1.TeamBindingTeamPermission {
 	if p == team.PermissionTypeAdmin {
 		return iamv0alpha1.TeamBindingTeamPermissionAdmin

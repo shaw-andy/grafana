@@ -12,6 +12,7 @@ import (
 	"github.com/grafana/authlib/types"
 	iamv0alpha1 "github.com/grafana/grafana/apps/iam/pkg/apis/iam/v0alpha1"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
+	"github.com/grafana/grafana/pkg/registry/apis/iam/common"
 	"github.com/grafana/grafana/pkg/registry/apis/iam/legacy"
 	"github.com/grafana/grafana/pkg/services/team/folderownership"
 	"github.com/grafana/grafana/pkg/storage/unified/resource"
@@ -39,6 +40,7 @@ func ValidateOnCreate(ctx context.Context, teamSearchClient resourcepb.ResourceI
 	if err := validateNoDuplicateMembers(obj.Spec.Members); err != nil {
 		return err
 	}
+	clearClientExternalFlag(ctx, nil, obj.Spec.Members)
 
 	if err := validateExternalGroups(obj.Spec.ExternalGroups, egr); err != nil {
 		return err
@@ -79,6 +81,7 @@ func ValidateOnUpdate(ctx context.Context, teamSearchClient resourcepb.ResourceI
 	if err := validateMemberExternalImmutable(old.Spec.Members, obj.Spec.Members); err != nil {
 		return err
 	}
+	clearClientExternalFlag(ctx, old.Spec.Members, obj.Spec.Members)
 
 	if err := validateExternalGroups(obj.Spec.ExternalGroups, egr); err != nil {
 		return err
@@ -213,6 +216,25 @@ func validateNoDuplicateMembers(members []iamv0alpha1.TeamTeamMember) error {
 		seen[m.Name] = struct{}{}
 	}
 	return nil
+}
+
+// clearClientExternalFlag forces external off on members that are not already
+// in old unless the caller is team sync. It runs during validation because it
+// needs the old object to tell new members from existing ones; existing
+// members keep their flag, which validateMemberExternalImmutable enforces.
+func clearClientExternalFlag(ctx context.Context, old, new []iamv0alpha1.TeamTeamMember) {
+	if common.CanSetExternalTeamMember(ctx) {
+		return
+	}
+	existing := make(map[string]struct{}, len(old))
+	for _, m := range old {
+		existing[m.Name] = struct{}{}
+	}
+	for i := range new {
+		if _, ok := existing[new[i].Name]; !ok {
+			new[i].External = false
+		}
+	}
 }
 
 func validateMemberExternalImmutable(old, new []iamv0alpha1.TeamTeamMember) error {

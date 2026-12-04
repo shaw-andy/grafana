@@ -226,7 +226,7 @@ func (l *LegacyBindingStore) Create(ctx context.Context, obj runtime.Object, cre
 		UserID:     userObj.ID,
 		UserUID:    teamMemberObj.Spec.Subject.Name,
 		Permission: permission,
-		External:   teamMemberObj.Spec.External,
+		External:   teamMemberObj.Spec.External && common.CanSetExternalTeamMember(ctx),
 	}
 
 	result, err := l.store.CreateTeamMember(ctx, ns, createCmd)

@@ -1035,6 +1035,13 @@ func (s *Service) setTeamMembers(ctx context.Context, dynamicClient dynamic.Inte
 
 	hasAdds := slices.ContainsFunc(changes, func(mc memberChange) bool { return !mc.remove })
 
+	// The Team API keeps external on new members only when the write comes from
+	// the service identity, so team-sync writes have to be made as that identity.
+	// external is never set from an HTTP request.
+	if external {
+		ctx = identity.WithServiceIdentityForSingleNamespaceContext(ctx, namespace)
+	}
+
 	teamResource := dynamicClient.Resource(iamv0.TeamResourceInfo.GroupVersionResource()).Namespace(namespace)
 
 	var removedAny bool
