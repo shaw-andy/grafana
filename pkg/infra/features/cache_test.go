@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,7 +29,7 @@ func (f *fakeTransport) RoundTrip(*http.Request) (*http.Response, error) {
 func newTestRoundTripper(ttl time.Duration, next http.RoundTripper) *cachedRoundTripper {
 	return &cachedRoundTripper{
 		next:  next,
-		cache: xsync.NewMap[uint64, *cachedEntry](),
+		cache: newResponseCache(ttl, maxCachedResponses),
 		ttl:   ttl,
 	}
 }
