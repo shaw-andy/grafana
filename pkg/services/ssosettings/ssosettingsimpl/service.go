@@ -366,6 +366,22 @@ func (s *Service) Upsert(ctx context.Context, settings *models.SSOSettings, requ
 	return nil
 }
 
+// ValidateProviderSettings runs the checks Upsert runs before it writes: the
+// provider must be configurable and its connector must accept the settings for
+// the requester. Stores that write SSO settings without Upsert call it.
+func (s *Service) ValidateProviderSettings(ctx context.Context, settings models.SSOSettings, oldSettings models.SSOSettings, requester identity.Requester) error {
+	if !s.isProviderConfigurable(settings.Provider) {
+		return ssosettings.ErrNotConfigurable
+	}
+
+	reloadable, ok := s.reloadables[settings.Provider]
+	if !ok {
+		return ssosettings.ErrInvalidProvider.Errorf("provider %s not found in reloadables", settings.Provider)
+	}
+
+	return reloadable.Validate(ctx, settings, oldSettings, requester)
+}
+
 func (s *Service) Patch(ctx context.Context, provider string, data map[string]any, requester identity.Requester) error {
 	if !s.isProviderConfigurable(provider) {
 		return ssosettings.ErrNotConfigurable
