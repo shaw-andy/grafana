@@ -15,6 +15,8 @@ var ErrConcurrentLimitReached = errors.New("rendering concurrent limit reached")
 var ErrRenderUnavailable = errors.New("rendering plugin not available")
 var ErrServerTimeout = errutil.NewBase(errutil.StatusUnknown, "rendering.serverTimeout", errutil.WithPublicMessage("error trying to connect to image-renderer service"))
 var ErrTooManyRequests = errutil.NewBase(errutil.StatusTooManyRequests, "rendering.tooManyRequests", errutil.WithPublicMessage("trying to send too many requests to image-renderer service"))
+var ErrResponseTooLarge = errors.New("image-renderer response exceeded the maximum allowed size")
+var ErrRetentionQuotaExceeded = errutil.NewBase(errutil.StatusTooManyRequests, "rendering.retentionQuotaExceeded", errutil.WithPublicMessage("too many rendered files are stored for this user, try again later"))
 
 type RenderType string
 
@@ -50,6 +52,10 @@ type CommonOpts struct {
 	Timezone        string
 	ConcurrentLimit int
 	Headers         map[string][]string
+	// SkipRetentionQuota exempts a render from the per-user limit on rendered
+	// files kept on disk. Only set it for renders Grafana starts on its own,
+	// never for renders a user can request directly.
+	SkipRetentionQuota bool
 }
 
 type CSVOpts struct {

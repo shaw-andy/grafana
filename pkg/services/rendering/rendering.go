@@ -42,6 +42,8 @@ type RenderingService struct {
 	capabilities        []Capability
 	rendererCallbackURL string
 	netClient           *http.Client
+	maxResponseSize     int64
+	retention           *retentionQuota
 
 	perRequestRenderKeyProvider renderKeyProvider
 	Cfg                         *setting.Cfg
@@ -160,6 +162,19 @@ func ProvideService(cfg *setting.Cfg, features featuremgmt.FeatureToggles, remot
 		Transport: otelhttp.NewTransport(netTransport),
 	}
 
+	maxResponseSize := cfg.RendererMaxResponseSize
+	if maxResponseSize <= 0 {
+		maxResponseSize = setting.DefaultRendererMaxResponseSize
+	}
+	maxRetainedSize := cfg.RendererMaxRetainedSizePerUser
+	if maxRetainedSize <= 0 {
+		maxRetainedSize = setting.DefaultRendererMaxRetainedSizePerUser
+	}
+	maxRetainedFiles := cfg.RendererMaxRetainedFilesPerUser
+	if maxRetainedFiles <= 0 {
+		maxRetainedFiles = setting.DefaultRendererMaxRetainedFilesPerUser
+	}
+
 	s := &RenderingService{
 		perRequestRenderKeyProvider: renderKeyProvider,
 		capabilities: []Capability{
@@ -183,6 +198,8 @@ func ProvideService(cfg *setting.Cfg, features featuremgmt.FeatureToggles, remot
 		domain:              domain,
 		rendererCallbackURL: rendererCallbackURL,
 		netClient:           netClient,
+		maxResponseSize:     maxResponseSize,
+		retention:           newRetentionQuota(maxRetainedSize, maxRetainedFiles),
 	}
 
 	gob.Register(&RenderUser{})
