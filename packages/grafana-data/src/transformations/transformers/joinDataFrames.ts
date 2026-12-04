@@ -316,7 +316,8 @@ function joinTabular(tables: AlignedData[], outer = false) {
      * where the keys are unique values and the arrays are indices where these values were found
      */
     // console.time('index right');
-    let index: Record<string | number, number[]> = {};
+    // Keys are arbitrary cell values, so the index must not inherit anything (e.g. "constructor", "__proto__")
+    let index: Record<string | number, number[]> = Object.create(null);
 
     for (let i = 0; i < rfield.length; i++) {
       let val = rfield[i];
