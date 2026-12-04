@@ -59,6 +59,7 @@ type Service struct {
 	ac                        accesscontrol.AccessControl
 	logger                    log.Logger
 	db                        db.DB
+	quotaService              quota.Service
 	pluginStore               pluginstore.Store
 	pluginClient              plugins.Client
 	basePluginContextProvider plugincontext.BasePluginContextProvider
@@ -100,6 +101,7 @@ func ProvideService(
 		ac:                        ac,
 		logger:                    dslogger,
 		db:                        db,
+		quotaService:              quotaService,
 		pluginStore:               pluginStore,
 		pluginClient:              pluginClient,
 		basePluginContextProvider: basePluginContextProvider,
@@ -381,6 +383,12 @@ func (s *Service) AddDataSource(ctx context.Context, cmd *datasources.AddDataSou
 
 	var dataSource *datasources.DataSource
 	err = s.db.InTransaction(ctx, func(ctx context.Context) error {
+		if !cmd.SkipQuota {
+			if err := s.quotaService.ReserveQuota(ctx, datasources.QuotaTargetSrv, &quota.ScopeParameters{OrgID: cmd.OrgID}); err != nil {
+				return err
+			}
+		}
+
 		var err error
 
 		cmd.EncryptedSecureJsonData = make(map[string][]byte)

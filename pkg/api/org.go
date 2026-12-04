@@ -12,6 +12,7 @@ import (
 	"github.com/grafana/grafana/pkg/infra/metrics"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
 	"github.com/grafana/grafana/pkg/services/org"
+	"github.com/grafana/grafana/pkg/services/quota"
 	"github.com/grafana/grafana/pkg/util"
 	"github.com/grafana/grafana/pkg/web"
 )
@@ -146,6 +147,9 @@ func (hs *HTTPServer) CreateOrg(c *contextmodel.ReqContext) response.Response {
 	if err != nil {
 		if errors.Is(err, org.ErrOrgNameTaken) {
 			return response.Error(http.StatusConflict, "Organization name taken", err)
+		}
+		if errors.Is(err, quota.ErrQuotaReached) {
+			return response.Error(http.StatusForbidden, "Quota reached", err)
 		}
 		return response.Error(http.StatusInternalServerError, "Failed to create organization", err)
 	}

@@ -2,6 +2,7 @@ package correlations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -46,16 +47,24 @@ type CorrelationsService struct {
 }
 
 func (s CorrelationsService) CreateCorrelation(ctx context.Context, cmd CreateCorrelationCommand) (Correlation, error) {
-	quotaReached, err := s.QuotaService.CheckQuotaReached(ctx, QuotaTargetSrv, nil)
-	if err != nil {
-		logger.Warn("Error getting correlation quota.", "error", err)
-		return Correlation{}, ErrCorrelationsQuotaFailed
-	}
-	if quotaReached {
-		return Correlation{}, ErrCorrelationsQuotaReached
-	}
+	var correlation Correlation
+	err := s.SQLStore.InTransaction(ctx, func(ctx context.Context) error {
+		if err := s.QuotaService.ReserveQuota(ctx, QuotaTargetSrv, nil); err != nil {
+			if errors.Is(err, quota.ErrQuotaReached) {
+				return ErrCorrelationsQuotaReached
+			}
+			logger.Warn("Error getting correlation quota.", "error", err)
+			return fmt.Errorf("%w: %w", ErrCorrelationsQuotaFailed, err)
+		}
 
-	return s.createCorrelation(ctx, cmd)
+		var err error
+		correlation, err = s.createCorrelation(ctx, cmd)
+		return err
+	})
+	if err != nil {
+		return Correlation{}, err
+	}
+	return correlation, nil
 }
 
 func (s CorrelationsService) DeleteCorrelation(ctx context.Context, cmd DeleteCorrelationCommand) error {

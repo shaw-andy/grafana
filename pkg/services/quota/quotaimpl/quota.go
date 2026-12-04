@@ -2,6 +2,7 @@ package quotaimpl
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"go.opentelemetry.io/otel"
@@ -34,6 +35,10 @@ func (s *serviceDisabled) Update(ctx context.Context, cmd *quota.UpdateQuotaCmd)
 
 func (s *serviceDisabled) CheckQuotaReached(ctx context.Context, targetSrv quota.TargetSrv, scopeParams *quota.ScopeParameters) (bool, error) {
 	return false, nil
+}
+
+func (s *serviceDisabled) ReserveQuota(ctx context.Context, targetSrv quota.TargetSrv, scopeParams *quota.ScopeParameters, targets ...quota.Target) error {
+	return nil
 }
 
 func (s *serviceDisabled) DeleteQuotaForUser(ctx context.Context, userID int64) error {
@@ -194,6 +199,31 @@ func (s *service) Update(ctx context.Context, cmd *quota.UpdateQuotaCmd) error {
 func (s *service) CheckQuotaReached(ctx context.Context, targetSrv quota.TargetSrv, scopeParams *quota.ScopeParameters) (bool, error) {
 	ctx, span := tracer.Start(ctx, "quota-service.CheckQuotaReached")
 	defer span.End()
+	return s.checkQuotaReached(ctx, targetSrv, scopeParams, nil)
+}
+
+func (s *service) ReserveQuota(ctx context.Context, targetSrv quota.TargetSrv, scopeParams *quota.ScopeParameters, targets ...quota.Target) error {
+	ctx, span := tracer.Start(ctx, "quota-service.ReserveQuota")
+	defer span.End()
+
+	if _, ok := s.getReporter(targetSrv); !ok {
+		return quota.ErrInvalidTargetSrv
+	}
+	if err := s.store.Lock(ctx, targetSrv); err != nil {
+		return err
+	}
+
+	reached, err := s.checkQuotaReached(ctx, targetSrv, scopeParams, targets)
+	if err != nil {
+		return err
+	}
+	if reached {
+		return quota.ErrQuotaReached.Errorf("%s quota reached", targetSrv)
+	}
+	return nil
+}
+
+func (s *service) checkQuotaReached(ctx context.Context, targetSrv quota.TargetSrv, scopeParams *quota.ScopeParameters, targets []quota.Target) (bool, error) {
 	targetSrvLimits, err := s.getOverriddenLimits(ctx, targetSrv, scopeParams)
 	if err != nil {
 		return false, err
@@ -209,6 +239,16 @@ func (s *service) CheckQuotaReached(ctx context.Context, targetSrv quota.TargetS
 	}
 
 	for t, limit := range targetSrvLimits {
+		if len(targets) > 0 {
+			target, err := t.GetTarget()
+			if err != nil {
+				return false, err
+			}
+			if !slices.Contains(targets, target) {
+				continue
+			}
+		}
+
 		switch {
 		case limit < 0:
 			continue

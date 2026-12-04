@@ -19,6 +19,13 @@ type Service interface {
 	QuotaReached(c *contextmodel.ReqContext, targetSrv TargetSrv) (bool, error)
 	// CheckQuotaReached checks if the quota limitations have been reached for a specific service
 	CheckQuotaReached(ctx context.Context, targetSrv TargetSrv, scopeParams *ScopeParameters) (bool, error)
+	// ReserveQuota must be called inside the transaction (sqlstore.InTransaction) that inserts the
+	// counted row, before that transaction reads anything else. It locks targetSrv until the
+	// transaction ends and then checks usage the way CheckQuotaReached does, returning
+	// ErrQuotaReached when a limit has been reached. Because concurrent reservations for the same
+	// targetSrv wait for each other, each one counts the rows committed by those before it.
+	// When targets is not empty, only the limits of those targets are checked.
+	ReserveQuota(ctx context.Context, targetSrv TargetSrv, scopeParams *ScopeParameters, targets ...Target) error
 	// DeleteQuotaForUser deletes custom quota limitations for the user
 	DeleteQuotaForUser(ctx context.Context, userID int64) error
 	// DeleteByOrg(ctx context.Context, orgID int64) error

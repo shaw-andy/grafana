@@ -32,6 +32,16 @@ func (f *FakeQuotaService) CheckQuotaReached(c context.Context, target quota.Tar
 	return f.reached, f.err
 }
 
+func (f *FakeQuotaService) ReserveQuota(c context.Context, target quota.TargetSrv, params *quota.ScopeParameters, targets ...quota.Target) error {
+	if f.err != nil {
+		return f.err
+	}
+	if f.reached {
+		return quota.ErrQuotaReached.Errorf("%s quota reached", target)
+	}
+	return nil
+}
+
 func (f *FakeQuotaService) DeleteQuotaForUser(c context.Context, userID int64) error {
 	return f.err
 }
@@ -53,5 +63,9 @@ func (f *FakeQuotaStore) Get(ctx quota.Context, scopeParams *quota.ScopeParamete
 }
 
 func (f *FakeQuotaStore) Update(ctx quota.Context, cmd *quota.UpdateQuotaCmd) error {
+	return f.ExpectedError
+}
+
+func (f *FakeQuotaStore) Lock(ctx context.Context, targetSrv quota.TargetSrv) error {
 	return f.ExpectedError
 }

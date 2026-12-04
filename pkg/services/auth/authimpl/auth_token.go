@@ -49,6 +49,7 @@ func ProvideUserAuthTokenService(ctx context.Context, sql legacysql.LegacyDataba
 	s := &UserAuthTokenService{
 		sql:               sql,
 		serverLockService: serverLockService,
+		quotaService:      quotaService,
 		cfgProvider:       cfgProvider,
 		log:               log.New("auth"),
 		singleflight:      new(singleflight.Group),
@@ -82,6 +83,7 @@ type UserAuthTokenService struct {
 	// sql resolves qualified table names and the shared database.
 	sql                  legacysql.LegacyDatabaseProvider
 	serverLockService    *serverlock.ServerLockService
+	quotaService         quota.Service
 	cfgProvider          configprovider.ConfigProvider
 	log                  log.Logger
 	externalSessionStore auth.ExternalSessionStore
@@ -130,6 +132,10 @@ func (s *UserAuthTokenService) CreateToken(ctx context.Context, cmd *auth.Create
 	}
 
 	err = dbHelper.DB.InTransaction(ctx, func(ctx context.Context) error {
+		if err := s.quotaService.ReserveQuota(ctx, auth.QuotaTargetSrv, nil); err != nil {
+			return err
+		}
+
 		if cmd.ExternalSession != nil {
 			inErr := s.externalSessionStore.Create(ctx, cmd.ExternalSession)
 			if inErr != nil {

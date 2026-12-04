@@ -17,6 +17,7 @@ var ErrUsageFoundForTarget = errutil.NotFound("quota.missing-target-usage")
 var ErrTargetSrvConflict = errutil.BadRequest("quota.target-srv-conflict")
 var ErrDisabled = errutil.Forbidden("quota.disabled", errutil.WithPublicMessage("Quotas not enabled"))
 var ErrInvalidTagFormat = errutil.Internal("quota.invalid-invalid-tag-format")
+var ErrQuotaReached = errutil.Forbidden("quota.reached", errutil.WithPublicMessage("Quota reached"))
 
 type ScopeParameters struct {
 	OrgID  int64
