@@ -39,11 +39,36 @@ export function getSpanTags(span: TraceSpan) {
   ];
 }
 
+const PROM_STRING_ESCAPES: Record<string, string> = {
+  '\\': '\\\\',
+  '"': '\\"',
+  '\n': '\\n',
+  '\r': '\\r',
+  // Built queries are passed through template interpolation, so a value must not contain `$...` or `[[...]]`.
+  $: '\\x24',
+  '[': '\\x5b',
+};
+
+/**
+ * Escapes a value for a double-quoted string in LogQL, PromQL or Pyroscope label selectors,
+ * which follow Go string literal rules.
+ */
+export function escapePromStringValue(value: string): string {
+  return value.replace(/[\\"\n\r$[]/g, (char) => PROM_STRING_ESCAPES[char]);
+}
+
+/** Escapes a value for a double-quoted string in query languages where `\` escapes the next character. */
+export function escapeQuotedValue(value: string): string {
+  return value.replace(/[\\"]/g, '\\$&');
+}
+
 type TagFormatOptions = {
   labelValueSign?: string;
   joinBy?: string;
   /** Transform the label name written into the query (e.g. dots → underscores for Loki). */
   normalizeLabelName?: (name: string) => string;
+  /** Escape the tag value written between double quotes. */
+  escapeValue?: (value: string) => string;
 };
 
 /**
@@ -63,7 +88,7 @@ export function getFormattedTags(
 export function getFilteredTags(
   allTags: TraceToLogsTag[],
   tagsToUse: TraceToLogsTag[],
-  { labelValueSign = '=', normalizeLabelName }: Omit<TagFormatOptions, 'joinBy'> = {}
+  { labelValueSign = '=', normalizeLabelName, escapeValue = escapeQuotedValue }: Omit<TagFormatOptions, 'joinBy'> = {}
 ) {
   return allTags
     .map((tag) => {
@@ -73,7 +98,7 @@ export function getFilteredTags(
         if (normalizeLabelName) {
           labelName = normalizeLabelName(labelName);
         }
-        return `${labelName}${labelValueSign}"${tag.value}"`;
+        return `${labelName}${labelValueSign}"${escapeValue(String(tag.value))}"`;
       }
       return undefined;
     })

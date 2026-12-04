@@ -10,6 +10,7 @@ import { FlagKeys, getFeatureFlagClient } from '@grafana/runtime/internal';
 import { type LokiQuery } from 'app/features/loki-helpers/types';
 
 import {
+  escapePromStringValue,
   getDefaultLogsTags,
   getFilteredTags,
   getFormattedTags,
@@ -117,8 +118,9 @@ export function getTraceToLogsQuery(
   switch (logsDataSourceSettings?.type) {
     case 'loki':
       // Trace/OTel attributes use dots; Loki label names require underscores.
-      tags = getFormattedTags(allTags, tagsToUse, { normalizeLabelName: toLokiLabelName });
-      const tagMatchers = getFilteredTags(allTags, tagsToUse, { normalizeLabelName: toLokiLabelName });
+      const lokiTagOptions = { normalizeLabelName: toLokiLabelName, escapeValue: escapePromStringValue };
+      tags = getFormattedTags(allTags, tagsToUse, lokiTagOptions);
+      const tagMatchers = getFilteredTags(allTags, tagsToUse, lokiTagOptions);
       query = getQueryForLoki(
         traceID,
         spanID,
@@ -213,15 +215,17 @@ function getQueryForLoki(
   }
 
   const tagSelector = `{${tags.join(', ')}}`;
-  const jobSelector =
-    serviceNames.length > 0 ? `{job=~"(.*/)?(${serviceNames.map(escapeRegExp).join('|')})"}` : undefined;
+  const jobRegex = `(.*/)?(${serviceNames.map(escapeRegExp).join('|')})`;
+  const jobSelector = serviceNames.length > 0 ? `{job=~"${escapePromStringValue(jobRegex)}"}` : undefined;
+  const traceIDValue = escapePromStringValue(traceID);
+  const spanIDValue = spanID ? escapePromStringValue(spanID) : undefined;
 
   const queries: LokiQuery[] = [];
 
   for (const { trace: traceField, span: spanField } of TRACE_SPAN_ID_FIELD_VARIANTS) {
-    const structuredIdFilters = [`${traceField}="${traceID}"`];
-    if (spanID) {
-      structuredIdFilters.push(`${spanField}="${spanID}"`);
+    const structuredIdFilters = [`${traceField}="${traceIDValue}"`];
+    if (spanIDValue) {
+      structuredIdFilters.push(`${spanField}="${spanIDValue}"`);
     }
     const structuredPipeline = `| logfmt | json | drop __error__ | ${structuredIdFilters.join(' | ')}`;
     const fieldRef = traceField;
@@ -239,9 +243,9 @@ function getQueryForLoki(
     }
   }
 
-  const lineContainsFilters = [`|= "${traceID}"`];
-  if (spanID) {
-    lineContainsFilters.push(`|= "${spanID}"`);
+  const lineContainsFilters = [`|= "${traceIDValue}"`];
+  if (spanIDValue) {
+    lineContainsFilters.push(`|= "${spanIDValue}"`);
   }
   queries.push({
     expr: `${tagSelector} ${lineContainsFilters.join(' ')}`,
