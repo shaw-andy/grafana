@@ -28,6 +28,11 @@ const (
 	QuotaTarget    quota.Target    = "correlations"
 )
 
+// MaxPageSize bounds how many correlations, saved queries included, a single
+// response may load. The correlation quota is unlimited by default, so every
+// read path needs this cap.
+const MaxPageSize int64 = 1000
+
 // the type of correlation, either query for containing query information, or external for containing an external URL
 // +enum
 type CorrelationType string
