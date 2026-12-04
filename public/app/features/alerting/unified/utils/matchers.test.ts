@@ -27,9 +27,20 @@ describe('Unified Alerting matchers', () => {
       const matcherParams = params.getAll('matcher');
 
       expect(matcherParams).toHaveLength(3);
-      expect(matcherParams).toContain('foo=bar');
-      expect(matcherParams).toContain('alertname=TestData - No data');
-      expect(matcherParams).toContain('rule_uid=YNZBpGJnk');
+      expect(matcherParams).toContain('foo="bar"');
+      expect(matcherParams).toContain('alertname="TestData - No data"');
+      expect(matcherParams).toContain('rule_uid="YNZBpGJnk"');
+    });
+
+    it('Should quote label values so they round-trip as a single matcher', () => {
+      const labels = { severity: 'critical,alertname=~.*', team: 'a",alertname=~.*,b="c', 'odd=name': '~.*' };
+      const params = getMatcherQueryParams(labels);
+
+      expect(parseQueryParamMatchers(params.getAll('matcher'))).toEqual<Matcher[]>([
+        { name: 'severity', value: 'critical,alertname=~.*', isRegex: false, isEqual: true },
+        { name: 'team', value: 'a",alertname=~.*,b="c', isRegex: false, isEqual: true },
+        { name: 'odd=name', value: '~.*', isRegex: false, isEqual: true },
+      ]);
     });
   });
 
@@ -50,6 +61,13 @@ describe('Unified Alerting matchers', () => {
       expect(matchers).toHaveLength(1);
       expect(matchers[0].name).toBe('alertname');
       expect(matchers[0].value).toBe('TestData 1');
+    });
+
+    it('Should read each entry as exactly one matcher, even when its value is unquoted', () => {
+      expect(parseQueryParamMatchers(['severity=critical,alertname=~.*', 'alertname=DiskFull'])).toEqual<Matcher[]>([
+        { name: 'severity', value: 'critical,alertname=~.*', isRegex: false, isEqual: true },
+        { name: 'alertname', value: 'DiskFull', isRegex: false, isEqual: true },
+      ]);
     });
 
     it('should not crash when matcher is not valid', () => {
@@ -104,6 +122,9 @@ describe('parseMatcher', () => {
   it('should throw when parsing PromQL-style matcher', () => {
     expect(() => parseMatcher('{ foo=bar }')).toThrow();
   });
+  it('should not look for the operator inside a quoted label name', () => {
+    expect(parseMatcher('"a=~b"!="c"')).toStrictEqual({ name: '"a=~b"', value: '"c"', isRegex: false, isEqual: false });
+  });
 });
 
 describe('quoteWithEscape', () => {
@@ -127,6 +148,8 @@ describe('unquoteWithUnescape', () => {
     ['"b\\"ar\\""', 'b"ar"'],
     ['"b\\\\ar\\\\"', 'b\\ar\\'],
     ['"wa{r}ni$ng!"', 'wa{r}ni$ng!'],
+    ['"line1\nline2"', 'line1\nline2'],
+    ['"a\\\\\\"b"', 'a\\"b'],
   ];
 
   it.each(samples)('should unquote and unescape %s to %s', (quoted, raw) => {

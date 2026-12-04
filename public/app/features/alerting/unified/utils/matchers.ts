@@ -40,8 +40,11 @@ export function parseMatcher(matcher: string): Matcher {
     );
   }
 
+  // A quoted label name may itself contain operator characters, so only look for the operator after it
+  const searchFrom = quotedPrefixLength(matcher);
+
   const operatorsFound = matcherOperators
-    .map((op): [MatcherOperator, number] => [op, matcher.indexOf(op)])
+    .map((op): [MatcherOperator, number] => [op, matcher.indexOf(op, searchFrom)])
     .filter(([_, idx]) => idx > -1)
     .sort((a, b) => a[1] - b[1]);
 
@@ -61,6 +64,27 @@ export function parseMatcher(matcher: string): Matcher {
     isRegex: operator === MatcherOperator.regex || operator === MatcherOperator.notRegex,
     isEqual: operator === MatcherOperator.equal || operator === MatcherOperator.regex,
   };
+}
+
+/**
+ * Returns the length of the leading double-quoted string (including its quotes), or 0 if the input
+ * does not start with a complete one.
+ */
+function quotedPrefixLength(input: string): number {
+  const start = input.length - input.trimStart().length;
+  if (input[start] !== '"') {
+    return 0;
+  }
+
+  for (let i = start + 1; i < input.length; i++) {
+    if (input[i] === '\\') {
+      i++;
+    } else if (input[i] === '"') {
+      return i + 1;
+    }
+  }
+
+  return 0;
 }
 
 /**
@@ -115,12 +139,14 @@ export function parsePromQLStyleMatcherLooseSafe(matcher: string): Matcher[] {
 }
 
 // Parses a list of entries like like "['foo=bar', 'baz=~bad*']" into SilenceMatcher[]
+// Each entry is exactly one matcher: links built from alert labels may carry unquoted values, and splitting
+// those on commas would let a label value add or replace matchers.
 export function parseQueryParamMatchers(matcherPairs: string[]): Matcher[] {
   return (
     chain(matcherPairs)
       .map((m) => m.trim()) // trim spaces
       .compact() // remove empty strings
-      .flatMap(parsePromQLStyleMatcherLooseSafe)
+      .flatMap(parseSingleMatcherSafe)
       // Due to migration, old alert rules might have a duplicated alertname label
       // To handle that case want to filter out duplicates and make sure there are only unique labels
       .uniqBy('name')
@@ -128,12 +154,24 @@ export function parseQueryParamMatchers(matcherPairs: string[]): Matcher[] {
   );
 }
 
+function parseSingleMatcherSafe(matcher: string): Matcher[] {
+  try {
+    const parsed = parseMatcher(matcher);
+    return [{ ...parsed, name: unquoteWithUnescape(parsed.name), value: unquoteWithUnescape(parsed.value) }];
+  } catch {
+    return [];
+  }
+}
+
 export const getMatcherQueryParams = (labels: Labels) => {
   const validMatcherLabels = Object.entries(labels).filter(([labelKey]) => !isPrivateLabelKey(labelKey));
 
   const matcherUrlParams = new URLSearchParams();
   validMatcherLabels.forEach(([labelKey, labelValue]) =>
-    matcherUrlParams.append('matcher', `${labelKey}=${labelValue}`)
+    matcherUrlParams.append(
+      'matcher',
+      encodeMatcher({ name: labelKey, operator: MatcherOperator.equal, value: labelValue })
+    )
   );
 
   return matcherUrlParams;
@@ -210,14 +248,12 @@ export const encodeMatcher = ({ name, operator, value }: MatcherFieldValue) => {
  * Unquotes and unescapes a string **if it has been quoted**
  */
 export function unquoteWithUnescape(input: string) {
-  if (!/^"(.*)"$/.test(input)) {
+  const quoted = /^"([\s\S]*)"$/.exec(input);
+  if (!quoted) {
     return input;
   }
 
-  return input
-    .replace(/^"(.*)"$/, '$1')
-    .replace(/\\"/g, '"')
-    .replace(/\\\\/g, '\\');
+  return quoted[1].replace(/\\([\\"])/g, '$1');
 }
 
 export const matcherFormatter = {
