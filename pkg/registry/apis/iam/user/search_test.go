@@ -5,7 +5,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/apiserver/rest"
 	"github.com/grafana/grafana/pkg/infra/tracing"
+	"github.com/grafana/grafana/pkg/registry/apis/iam/common"
 	legacyuser "github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/storage/legacysql/dualwrite"
@@ -558,26 +562,43 @@ func (m *mockAccessClient) BatchCheck(ctx context.Context, info authlib.AuthInfo
 	return authlib.BatchCheckResponse{}, nil
 }
 
-func TestEscapeBleveQuery(t *testing.T) {
+func TestSearchQueryWildcards(t *testing.T) {
 	tests := []struct {
-		input    string
+		name     string
+		query    string
+		code     int
 		expected string
 	}{
-		{input: "normal", expected: "normal"},
-		{input: "*", expected: "\\*"},
-		{input: "?", expected: "\\?"},
-		{input: "\\", expected: "\\\\"},
-		{input: "\\*", expected: "\\\\\\*"},
-		{input: "*\\?", expected: "\\*\\\\\\?"},
-		{input: "foo*bar", expected: "foo\\*bar"},
+		{name: "plain query is wrapped in a substring wildcard", query: "normal", code: http.StatusOK, expected: "*normal*"},
+		{name: "empty query matches everything", query: "", code: http.StatusOK, expected: "**"},
+		{name: "caller wildcards are removed", query: "foo*bar?", code: http.StatusOK, expected: "*foo bar*"},
+		{name: "backslash cannot reintroduce a wildcard", query: `\*a\*a`, code: http.StatusOK, expected: `*\ a\ a*`},
+		{name: "oversized query is rejected", query: strings.Repeat("a", common.MaxSearchQueryLength+1), code: http.StatusBadRequest},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := escapeBleveQuery(tt.input)
-			if got != tt.expected {
-				t.Errorf("escapeBleveQuery(%q) = %q, want %q", tt.input, got, tt.expected)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mockClient := mockClientWithHits()
+			searchHandler := NewSearchHandler(
+				tracing.NewNoopTracerService(),
+				mockClient,
+				&setting.Cfg{},
+				authlib.FixedAccessClient(true),
+			)
+
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", "/searchUsers?query="+url.QueryEscape(tc.query), nil)
+			req = req.WithContext(identity.WithRequester(req.Context(), &legacyuser.SignedInUser{Namespace: "default"}))
+
+			searchHandler.DoSearch(rr, req)
+
+			require.Equal(t, tc.code, rr.Code)
+			if tc.code != http.StatusOK {
+				require.Nil(t, mockClient.LastSearchRequest)
+				return
 			}
+			require.NotNil(t, mockClient.LastSearchRequest)
+			require.Equal(t, tc.expected, mockClient.LastSearchRequest.Query)
 		})
 	}
 }
