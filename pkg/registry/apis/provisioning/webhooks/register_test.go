@@ -2,6 +2,7 @@ package webhooks
 
 import (
 	"context"
+	"net"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +11,21 @@ import (
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/pkg/setting"
 )
+
+// stubHostLookup makes isPublicURL resolve hostnames from answers instead of
+// DNS. Hostnames not listed fail to resolve.
+func stubHostLookup(t *testing.T, answers map[string]string) {
+	t.Helper()
+	previous := lookupHostAddrs
+	t.Cleanup(func() { lookupHostAddrs = previous })
+	lookupHostAddrs = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		addr, ok := answers[host]
+		if !ok {
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		}
+		return []net.IPAddr{{IP: net.ParseIP(addr)}}, nil
+	}
+}
 
 func TestWebhookExtraBuilder_WebhookURL(t *testing.T) {
 	makeRepo := func(name, namespace string, webhook *provisioning.WebhookConfig) *provisioning.Repository {
@@ -114,6 +130,10 @@ func TestWebhookExtraBuilder_WebhookURL(t *testing.T) {
 // otherwise the builder falls back to ProvisioningPublicRootURL when set, then
 // to AppURL.
 func TestResolvePublicURL(t *testing.T) {
+	stubHostLookup(t, map[string]string{
+		"public.example.com":  "8.8.8.8",
+		"grafana.example.com": "8.8.4.4",
+	})
 	tests := []struct {
 		name        string
 		cfg         *setting.Cfg
@@ -160,6 +180,10 @@ func TestResolvePublicURL(t *testing.T) {
 }
 
 func TestIsPublicURL(t *testing.T) {
+	stubHostLookup(t, map[string]string{
+		"grafana.example.com":      "8.8.8.8",
+		"notlocalhost.grafana.com": "8.8.4.4",
+	})
 	tests := []struct {
 		url      string
 		expected bool
