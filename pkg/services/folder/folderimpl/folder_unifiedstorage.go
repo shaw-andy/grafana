@@ -758,7 +758,9 @@ func (s *Service) getFolderAndParentUIDScopes(ctx context.Context, folderUID str
 	if folderUID == folder.GeneralFolderUID {
 		return folderAndParentUIDScopes, nil
 	}
-	folderParents, err := s.unifiedStore.GetParents(ctx, folder.GetParentsQuery{UID: folderUID, OrgID: orgID})
+	// Resolved as the service: a caller's parent walk stops at the first ancestor
+	// they cannot read, but grants on that ancestor and above are still inherited.
+	folderParents, err := s.unifiedStore.GetParents(identity.WithServiceIdentityContext(ctx, orgID), folder.GetParentsQuery{UID: folderUID, OrgID: orgID})
 	if err != nil {
 		return nil, err
 	}
