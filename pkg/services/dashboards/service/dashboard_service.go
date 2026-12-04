@@ -96,6 +96,7 @@ type DashboardServiceImpl struct {
 	publicDashboardService publicdashboards.ServiceWrapper
 	serverLockService      *serverlock.ServerLockService
 	kvstore                kvstore.KVStore
+	orgDashboardCounts     orgDashboardCountCache
 
 	dashboardPermissionsReady chan struct{}
 }
@@ -467,34 +468,38 @@ func (dr *DashboardServiceImpl) getPermissionsService(isFolder bool) accesscontr
 
 func (dr *DashboardServiceImpl) Count(ctx context.Context, scopeParams *quota.ScopeParameters) (*quota.Map, error) {
 	u := &quota.Map{}
-	orgs, err := dr.orgService.Search(ctx, &org.SearchOrgsQuery{})
-	if err != nil {
-		return u, err
-	}
 
-	total := int64(0)
-	for _, org := range orgs {
-		ctx, _ := identity.WithServiceIdentity(ctx, org.ID)
-		orgDashboards, err := dr.CountDashboardsInOrg(ctx, org.ID)
+	var callerOrgID, callerDashboards int64
+	if scopeParams != nil && scopeParams.OrgID != 0 {
+		callerOrgID = scopeParams.OrgID
+		orgCtx, _ := identity.WithServiceIdentity(ctx, callerOrgID)
+		count, err := dr.CountDashboardsInOrg(orgCtx, callerOrgID)
 		if err != nil {
 			return nil, err
 		}
-		total += orgDashboards
+		callerDashboards = count
 
-		if scopeParams != nil && scopeParams.OrgID == org.ID {
-			tag, err := quota.NewTag(dashboards.QuotaTargetSrv, dashboards.QuotaTarget, quota.OrgScope)
-			if err != nil {
-				return nil, err
-			}
-			u.Set(tag, orgDashboards)
+		tag, err := quota.NewTag(dashboards.QuotaTargetSrv, dashboards.QuotaTarget, quota.OrgScope)
+		if err != nil {
+			return nil, err
 		}
+		u.Set(tag, callerDashboards)
+	}
+
+	if !dr.needsGlobalDashboardCount(scopeParams) {
+		return u, nil
+	}
+
+	total, err := dr.countDashboardsInOtherOrgs(ctx, callerOrgID)
+	if err != nil {
+		return nil, err
 	}
 
 	tag, err := quota.NewTag(dashboards.QuotaTargetSrv, dashboards.QuotaTarget, quota.GlobalScope)
 	if err != nil {
 		return nil, err
 	}
-	u.Set(tag, total)
+	u.Set(tag, total+callerDashboards)
 
 	return u, nil
 }
@@ -1689,7 +1694,7 @@ func (dr *DashboardServiceImpl) GetDashboardTags(ctx context.Context, query *das
 	return results, nil
 }
 
-func (dr DashboardServiceImpl) CountInFolders(ctx context.Context, orgID int64, folderUIDs []string, u identity.Requester) (int64, error) {
+func (dr *DashboardServiceImpl) CountInFolders(ctx context.Context, orgID int64, folderUIDs []string, u identity.Requester) (int64, error) {
 	dashs, err := dr.searchDashboardsThroughK8s(ctx, &dashboards.FindPersistedDashboardsQuery{
 		OrgId:      orgID,
 		FolderUIDs: folderUIDs,

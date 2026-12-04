@@ -1523,10 +1523,6 @@ func TestGetDashboardTags(t *testing.T) {
 }
 
 func TestQuotaCount(t *testing.T) {
-	service := &DashboardServiceImpl{
-		cfg: setting.NewCfg(),
-	}
-
 	orgs := []*org.OrgDTO{
 		{
 			ID: 1,
@@ -1536,42 +1532,105 @@ func TestQuotaCount(t *testing.T) {
 		},
 	}
 
-	countOrg1 := resourcepb.ResourceStatsResponse{
-		Stats: []*resourcepb.ResourceStatsResponse_Stats{
-			{
-				Count: 1,
+	statsWithCount := func(count int64) *resourcepb.ResourceStatsResponse {
+		return &resourcepb.ResourceStatsResponse{
+			Stats: []*resourcepb.ResourceStatsResponse_Stats{
+				{
+					Count: count,
+				},
 			},
-		},
+		}
 	}
-	countOrg2 := resourcepb.ResourceStatsResponse{
-		Stats: []*resourcepb.ResourceStatsResponse_Stats{
-			{
-				Count: 2,
-			},
-		},
-	}
-
-	query := &quota.ScopeParameters{
-		OrgID: 1,
-	}
-	ctx, k8sCliMock := setupK8sDashboardTests(service)
-	orgSvc := orgtest.FakeOrgService{ExpectedOrgs: orgs}
-	service.orgService = &orgSvc
-	k8sCliMock.On("GetStats", mock.Anything, int64(2)).Return(&countOrg2, nil).Once()
-	k8sCliMock.On("GetStats", mock.Anything, int64(1)).Return(&countOrg1, nil).Once()
-
-	result, err := service.Count(ctx, query)
-	require.NoError(t, err)
 
 	orgTag, err := quota.NewTag(dashboards.QuotaTargetSrv, dashboards.QuotaTarget, quota.OrgScope)
 	require.NoError(t, err)
-	c, _ := result.Get(orgTag)
-	require.Equal(t, c, int64(1))
-
 	globalTag, err := quota.NewTag(dashboards.QuotaTargetSrv, dashboards.QuotaTarget, quota.GlobalScope)
 	require.NoError(t, err)
-	c, _ = result.Get(globalTag)
-	require.Equal(t, c, int64(3))
+
+	newService := func(globalLimit int64) (*DashboardServiceImpl, context.Context, *client.MockK8sHandler) {
+		cfg := setting.NewCfg()
+		cfg.Quota.Global.Dashboard = globalLimit
+		service := &DashboardServiceImpl{
+			cfg:        cfg,
+			orgService: &orgtest.FakeOrgService{ExpectedOrgs: orgs},
+		}
+		ctx, k8sCliMock := setupK8sDashboardTests(service)
+		return service, ctx, k8sCliMock
+	}
+
+	t.Run("counts only the caller's organization when the global limit is unlimited", func(t *testing.T) {
+		service, ctx, k8sCliMock := newService(-1)
+		k8sCliMock.On("GetStats", mock.Anything, int64(1)).Return(statsWithCount(1), nil).Once()
+
+		result, err := service.Count(ctx, &quota.ScopeParameters{OrgID: 1})
+		require.NoError(t, err)
+
+		c, ok := result.Get(orgTag)
+		require.True(t, ok)
+		require.Equal(t, int64(1), c)
+		_, ok = result.Get(globalTag)
+		require.False(t, ok)
+		k8sCliMock.AssertExpectations(t)
+		k8sCliMock.AssertNotCalled(t, "GetStats", mock.Anything, int64(2))
+	})
+
+	t.Run("counts every organization when a global limit is set", func(t *testing.T) {
+		service, ctx, k8sCliMock := newService(10)
+		k8sCliMock.On("GetStats", mock.Anything, int64(1)).Return(statsWithCount(1), nil)
+		k8sCliMock.On("GetStats", mock.Anything, int64(2)).Return(statsWithCount(2), nil).Once()
+
+		result, err := service.Count(ctx, &quota.ScopeParameters{OrgID: 1})
+		require.NoError(t, err)
+
+		c, _ := result.Get(orgTag)
+		require.Equal(t, int64(1), c)
+		c, _ = result.Get(globalTag)
+		require.Equal(t, int64(3), c)
+
+		// Other organizations' counts are shared between checks until they expire.
+		result, err = service.Count(ctx, &quota.ScopeParameters{OrgID: 1})
+		require.NoError(t, err)
+		c, _ = result.Get(globalTag)
+		require.Equal(t, int64(3), c)
+		k8sCliMock.AssertExpectations(t)
+	})
+
+	t.Run("skips an unrelated organization whose count fails", func(t *testing.T) {
+		service, ctx, k8sCliMock := newService(10)
+		k8sCliMock.On("GetStats", mock.Anything, int64(1)).Return(statsWithCount(1), nil)
+		k8sCliMock.On("GetStats", mock.Anything, int64(2)).Return(nil, errors.New("stats unavailable"))
+
+		result, err := service.Count(ctx, &quota.ScopeParameters{OrgID: 1})
+		require.NoError(t, err)
+
+		c, _ := result.Get(orgTag)
+		require.Equal(t, int64(1), c)
+		c, _ = result.Get(globalTag)
+		require.Equal(t, int64(1), c)
+	})
+
+	t.Run("fails when the caller's organization count fails", func(t *testing.T) {
+		service, ctx, k8sCliMock := newService(-1)
+		k8sCliMock.On("GetStats", mock.Anything, int64(1)).Return(nil, errors.New("stats unavailable"))
+
+		_, err := service.Count(ctx, &quota.ScopeParameters{OrgID: 1})
+		require.Error(t, err)
+	})
+
+	t.Run("reports the global total when the global scope is read", func(t *testing.T) {
+		service, ctx, k8sCliMock := newService(-1)
+		k8sCliMock.On("GetStats", mock.Anything, int64(1)).Return(statsWithCount(1), nil).Once()
+		k8sCliMock.On("GetStats", mock.Anything, int64(2)).Return(statsWithCount(2), nil).Once()
+
+		result, err := service.Count(ctx, &quota.ScopeParameters{})
+		require.NoError(t, err)
+
+		_, ok := result.Get(orgTag)
+		require.False(t, ok)
+		c, _ := result.Get(globalTag)
+		require.Equal(t, int64(3), c)
+		k8sCliMock.AssertExpectations(t)
+	})
 }
 
 func TestCountDashboardsInOrg(t *testing.T) {
