@@ -70,14 +70,93 @@ func (c *GroupDelta) NewOrUpdatedNotificationSettings() []models.NotificationSet
 	return settings
 }
 
+type ruleNamespaceReader interface {
+	GetNamespacesByRuleUID(ctx context.Context, orgID int64, uids ...string) (map[string]string, error)
+}
+
 type RuleReader interface {
+	ruleNamespaceReader
 	ListAlertRules(ctx context.Context, query *models.ListAlertRulesQuery) (models.RulesGroup, error)
 	GetAlertRulesGroupByRuleUID(ctx context.Context, query *models.GetAlertRulesGroupByRuleUIDQuery) ([]*models.AlertRule, error)
 }
 
+type RuleByUIDReader interface {
+	ruleNamespaceReader
+	GetAlertRuleByUID(ctx context.Context, query *models.GetAlertRuleByUIDQuery) (*models.AlertRule, error)
+}
+
+// RuleNamespaceAuthorizer is called with a caller-supplied rule UID and the UID of the namespace that stores that rule,
+// before the rule is loaded. It must return an error if the caller may not read rules in that namespace.
+// The namespace UID was resolved on behalf of the caller, so the error must not contain it.
+type RuleNamespaceAuthorizer func(ctx context.Context, ruleUID, namespaceUID string) error
+
+// GetAuthorizedAlertRuleByUID returns the rule with the given UID if authorize permits reading the namespace that stores it.
+// The rule is loaded only after authorization and is returned only if it is still stored in the authorized namespace.
+func GetAuthorizedAlertRuleByUID(ctx context.Context, reader RuleByUIDReader, authorize RuleNamespaceAuthorizer, orgID int64, ruleUID string) (*models.AlertRule, error) {
+	namespaceUID, err := authorizeRuleNamespace(ctx, reader, authorize, orgID, ruleUID)
+	if err != nil {
+		return nil, err
+	}
+	if namespaceUID == "" {
+		return nil, models.ErrAlertRuleNotFound
+	}
+	rule, err := reader.GetAlertRuleByUID(ctx, &models.GetAlertRuleByUIDQuery{OrgID: orgID, UID: ruleUID})
+	if err != nil {
+		return nil, err
+	}
+	if rule.NamespaceUID != namespaceUID {
+		return nil, errRuleMovedAfterAuthorization(ruleUID)
+	}
+	return rule, nil
+}
+
+// getAuthorizedRuleGroupByRuleUID returns the group that contains the rule with the given UID if authorize permits reading
+// the namespace that stores it. It returns an empty list if no rule has the UID.
+func getAuthorizedRuleGroupByRuleUID(ctx context.Context, reader RuleReader, authorize RuleNamespaceAuthorizer, orgID int64, ruleUID string) ([]*models.AlertRule, error) {
+	namespaceUID, err := authorizeRuleNamespace(ctx, reader, authorize, orgID, ruleUID)
+	if err != nil {
+		return nil, err
+	}
+	if namespaceUID == "" {
+		return nil, nil
+	}
+	ruleList, err := reader.GetAlertRulesGroupByRuleUID(ctx, &models.GetAlertRulesGroupByRuleUIDQuery{OrgID: orgID, UID: ruleUID})
+	if err != nil {
+		return nil, fmt.Errorf("failed to query database for a group of alert rules: %w", err)
+	}
+	for _, rule := range ruleList {
+		if rule.NamespaceUID != namespaceUID {
+			return nil, errRuleMovedAfterAuthorization(ruleUID)
+		}
+	}
+	return ruleList, nil
+}
+
+// authorizeRuleNamespace resolves the namespace that stores the rule and authorizes it.
+// It returns an empty namespace UID if no rule has the UID.
+func authorizeRuleNamespace(ctx context.Context, reader ruleNamespaceReader, authorize RuleNamespaceAuthorizer, orgID int64, ruleUID string) (string, error) {
+	namespaces, err := reader.GetNamespacesByRuleUID(ctx, orgID, ruleUID)
+	if err != nil {
+		return "", fmt.Errorf("failed to query database for the folder of an alert rule: %w", err)
+	}
+	namespaceUID, ok := namespaces[ruleUID]
+	if !ok || namespaceUID == "" {
+		return "", nil
+	}
+	if err := authorize(ctx, ruleUID, namespaceUID); err != nil {
+		return "", err
+	}
+	return namespaceUID, nil
+}
+
+func errRuleMovedAfterAuthorization(ruleUID string) error {
+	return fmt.Errorf("%w: alert rule %q was moved while the request was processed", ErrOptimisticLock, ruleUID)
+}
+
 // CalculateChanges calculates the difference between rules in the group in the database and the submitted rules. If a submitted rule has UID it tries to find it in the database (in other groups).
+// Rules outside the group are loaded only from namespaces that authorize permits.
 // returns a list of rules that need to be added, updated and deleted. Deleted considered rules in the database that belong to the group but do not exist in the list of submitted rules.
-func CalculateChanges(ctx context.Context, ruleReader RuleReader, groupKey models.AlertRuleGroupKey, submittedRules []*models.AlertRuleWithOptionals) (*GroupDelta, error) {
+func CalculateChanges(ctx context.Context, ruleReader RuleReader, authorize RuleNamespaceAuthorizer, groupKey models.AlertRuleGroupKey, submittedRules []*models.AlertRuleWithOptionals) (*GroupDelta, error) {
 	q := &models.ListAlertRulesQuery{
 		OrgID:         groupKey.OrgID,
 		NamespaceUIDs: []string{groupKey.NamespaceUID},
@@ -88,10 +167,10 @@ func CalculateChanges(ctx context.Context, ruleReader RuleReader, groupKey model
 		return nil, fmt.Errorf("failed to query database for rules in the group %s: %w", groupKey, err)
 	}
 
-	return calculateChanges(ctx, ruleReader, groupKey, existingGroupRules, submittedRules)
+	return calculateChanges(ctx, ruleReader, authorize, groupKey, existingGroupRules, submittedRules)
 }
 
-func calculateChanges(ctx context.Context, ruleReader RuleReader, groupKey models.AlertRuleGroupKey, existingGroupRules []*models.AlertRule, submittedRules []*models.AlertRuleWithOptionals) (*GroupDelta, error) {
+func calculateChanges(ctx context.Context, ruleReader RuleReader, authorize RuleNamespaceAuthorizer, groupKey models.AlertRuleGroupKey, existingGroupRules []*models.AlertRule, submittedRules []*models.AlertRuleWithOptionals) (*GroupDelta, error) {
 	affectedGroups := make(map[models.AlertRuleGroupKey]models.RulesGroup)
 
 	if len(existingGroupRules) > 0 {
@@ -120,10 +199,9 @@ func calculateChanges(ctx context.Context, ruleReader RuleReader, groupKey model
 				delete(existingGroupRulesUIDs, r.UID)
 			} else if existing, ok = loadedRulesByUID[r.UID]; !ok { // check the "cache" and if there is no hit, query the database
 				// Rule can be from other group or namespace
-				q := &models.GetAlertRulesGroupByRuleUIDQuery{OrgID: groupKey.OrgID, UID: r.UID}
-				ruleList, err := ruleReader.GetAlertRulesGroupByRuleUID(ctx, q)
+				ruleList, err := getAuthorizedRuleGroupByRuleUID(ctx, ruleReader, authorize, groupKey.OrgID, r.UID)
 				if err != nil {
-					return nil, fmt.Errorf("failed to query database for a group of alert rules: %w", err)
+					return nil, err
 				}
 				for _, rule := range ruleList {
 					if rule.UID == r.UID {
@@ -211,8 +289,9 @@ func UpdateCalculatedRuleFields(ch *GroupDelta) *GroupDelta {
 	}
 }
 
-// CalculateRuleUpdate calculates GroupDelta for rule update operation
-func CalculateRuleUpdate(ctx context.Context, ruleReader RuleReader, rule *models.AlertRuleWithOptionals) (*GroupDelta, error) {
+// CalculateRuleUpdate calculates GroupDelta for rule update operation.
+// If the rule is stored outside the target group, it is loaded only from a namespace that authorize permits.
+func CalculateRuleUpdate(ctx context.Context, ruleReader RuleReader, authorize RuleNamespaceAuthorizer, rule *models.AlertRuleWithOptionals) (*GroupDelta, error) {
 	q := &models.ListAlertRulesQuery{
 		OrgID:         rule.OrgID,
 		NamespaceUIDs: []string{rule.NamespaceUID},
@@ -236,7 +315,7 @@ func CalculateRuleUpdate(ctx context.Context, ruleReader RuleReader, rule *model
 		newGroup = append(newGroup, rule)
 	}
 
-	return calculateChanges(ctx, ruleReader, rule.GetGroupKey(), existingGroupRules, newGroup)
+	return calculateChanges(ctx, ruleReader, authorize, rule.GetGroupKey(), existingGroupRules, newGroup)
 }
 
 // CalculateRuleGroupsDelete calculates []*GroupDelta that reflects an operation of removing multiple groups
@@ -290,12 +369,9 @@ func CalculateRuleGroupDelete(ctx context.Context, ruleReader RuleReader, groupK
 }
 
 // CalculateRuleDelete calculates GroupDelta that reflects an operation of removing a rule from the group.
-func CalculateRuleDelete(ctx context.Context, ruleReader RuleReader, ruleKey models.AlertRuleKey) (*GroupDelta, error) {
-	q := &models.GetAlertRulesGroupByRuleUIDQuery{
-		UID:   ruleKey.UID,
-		OrgID: ruleKey.OrgID,
-	}
-	group, err := ruleReader.GetAlertRulesGroupByRuleUID(ctx, q)
+// The rule's group is loaded only from a namespace that authorize permits.
+func CalculateRuleDelete(ctx context.Context, ruleReader RuleReader, authorize RuleNamespaceAuthorizer, ruleKey models.AlertRuleKey) (*GroupDelta, error) {
+	group, err := getAuthorizedRuleGroupByRuleUID(ctx, ruleReader, authorize, ruleKey.OrgID, ruleKey.UID)
 	if err != nil {
 		return nil, err
 	}

@@ -357,19 +357,32 @@ func (service *AlertRuleService) GetAlertRules(ctx context.Context, user identit
 }
 
 func (service *AlertRuleService) getAlertRuleAuthorized(ctx context.Context, user identity.Requester, ruleUID string) (models.AlertRule, error) {
-	q := models.GetAlertRuleByUIDQuery{
-		UID:   ruleUID,
-		OrgID: user.GetOrgID(),
-	}
-	var err error
-	rule, err := service.ruleStore.GetAlertRuleByUID(ctx, &q)
+	rule, err := store.GetAuthorizedAlertRuleByUID(ctx, service.ruleStore, service.ruleNamespaceAuthorizer(user, false), user.GetOrgID(), ruleUID)
 	if err != nil {
 		return models.AlertRule{}, err
 	}
-	if err := service.authz.AuthorizeRuleRead(ctx, user, rule); err != nil {
-		return models.AlertRule{}, err
-	}
 	return *rule, nil
+}
+
+// ruleNamespaceAuthorizer guards loading a rule by a caller-supplied UID before the folder that stores it is known.
+// The user must be able to read rules in that folder, or write all rules if allowWriteAll is set.
+func (service *AlertRuleService) ruleNamespaceAuthorizer(user identity.Requester, allowWriteAll bool) store.RuleNamespaceAuthorizer {
+	return func(ctx context.Context, ruleUID, namespaceUID string) error {
+		if allowWriteAll {
+			can, err := service.authz.CanWriteAllRules(ctx, user)
+			if err != nil {
+				return err
+			}
+			if can {
+				return nil
+			}
+		}
+		err := service.authz.AuthorizeRuleRead(ctx, user, &models.AlertRule{OrgID: user.GetOrgID(), UID: ruleUID, NamespaceUID: namespaceUID})
+		if errors.Is(err, accesscontrol.ErrAuthorizationBase) {
+			return accesscontrol.NewRuleAccessDeniedError(ruleUID)
+		}
+		return err
+	}
 }
 
 func (service *AlertRuleService) GetAlertRule(ctx context.Context, user identity.Requester, ruleUID string) (models.AlertRule, utils.ManagerProperties, error) {
@@ -843,7 +856,7 @@ func (service *AlertRuleService) calcDelta(ctx context.Context, user identity.Re
 		}
 		rules = append(rules, &models.AlertRuleWithOptionals{AlertRule: group.Rules[i], HasPause: true})
 	}
-	delta, err := store.CalculateChanges(ctx, service.ruleStore, key, rules)
+	delta, err := store.CalculateChanges(ctx, service.ruleStore, service.ruleNamespaceAuthorizer(user, true), key, rules)
 	if err != nil {
 		return nil, fmt.Errorf("failed to calculate diff for alert rules: %w", err)
 	}
@@ -963,7 +976,7 @@ func (service *AlertRuleService) UpdateAlertRule(ctx context.Context, user ident
 		}
 		storedRule = existing
 	} else {
-		delta, err := store.CalculateRuleUpdate(ctx, service.ruleStore, &models.AlertRuleWithOptionals{AlertRule: rule})
+		delta, err := store.CalculateRuleUpdate(ctx, service.ruleStore, service.ruleNamespaceAuthorizer(user, false), &models.AlertRuleWithOptionals{AlertRule: rule})
 		if err != nil {
 			return models.AlertRule{}, err
 		}
@@ -1073,7 +1086,7 @@ func (service *AlertRuleService) DeleteAlertRule(ctx context.Context, user ident
 		return err
 	}
 	if !can {
-		delta, err := store.CalculateRuleDelete(ctx, service.ruleStore, rule.GetKey())
+		delta, err := store.CalculateRuleDelete(ctx, service.ruleStore, service.ruleNamespaceAuthorizer(user, false), rule.GetKey())
 		if err != nil {
 			if errors.Is(err, models.ErrAlertRuleNotFound) {
 				// Rule already gone; return early so non-admin users
