@@ -9,6 +9,7 @@ import (
 	"net/mail"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/oauth2"
 
@@ -222,6 +223,45 @@ type UserInfoJson struct {
 	Attributes  map[string][]string `json:"attributes"`
 	rawJSON     []byte
 	source      string
+	// emailVerified is nil when the payload carries no email verification flag.
+	emailVerified *bool
+}
+
+// emailVerifiedClaims are the payload keys providers use to report whether the
+// email in the same payload has been verified.
+var emailVerifiedClaims = []string{"email_verified", "verified_email"}
+
+// parseEmailVerified returns nil when none of emailVerifiedClaims is present,
+// and true only when every present flag is true. Some providers send the flag
+// as a string, so "true" is accepted; any other value counts as unverified.
+func parseEmailVerified(rawJSON []byte) *bool {
+	var claims map[string]json.RawMessage
+	if err := json.Unmarshal(rawJSON, &claims); err != nil {
+		return nil
+	}
+
+	var result *bool
+	for _, key := range emailVerifiedClaims {
+		raw, ok := claims[key]
+		if !ok {
+			continue
+		}
+
+		verified := false
+		var b bool
+		var str string
+		if err := json.Unmarshal(raw, &b); err == nil {
+			verified = b
+		} else if err := json.Unmarshal(raw, &str); err == nil {
+			verified = strings.EqualFold(strings.TrimSpace(str), "true")
+		}
+
+		if result == nil || !verified {
+			result = &verified
+		}
+	}
+
+	return result
 }
 
 func (info *UserInfoJson) String() string {
@@ -303,7 +343,84 @@ func (s *SocialGenericOAuth) buildUserInfo(logger log.Logger, dataSources []*Use
 		s.extractUserGroups(logger, userInfo, data)
 	}
 
+	email, rejected := s.selectVerifiedEmail(logger, dataSources)
+	userInfo.Email = email
+	if email != "" {
+		logger.Debug("Set user info email from extracted email", "email", email)
+	}
+
+	// The login falls back to the email, so a login that repeats an address the
+	// provider has not verified must not survive either.
+	for _, addr := range rejected {
+		if strings.EqualFold(userInfo.Login, addr) {
+			userInfo.Login = ""
+			break
+		}
+	}
+
 	return userInfo, externalOrgs, nil
+}
+
+type emailCandidate struct {
+	email    string
+	verified *bool
+}
+
+// selectVerifiedEmail returns the first email that is verified by the payload
+// it came from, and the addresses it refused. A payload that reports the email
+// as unverified also vetoes the chosen address when it carries the same
+// address or no address at all.
+func (s *SocialGenericOAuth) selectVerifiedEmail(logger log.Logger, dataSources []*UserInfoJson) (string, []string) {
+	candidates := make([]emailCandidate, 0, len(dataSources))
+	for _, data := range dataSources {
+		candidates = append(candidates, emailCandidate{
+			email:    s.extractEmail(logger, data),
+			verified: data.emailVerified,
+		})
+	}
+
+	var rejected []string
+	email := ""
+	for i, c := range candidates {
+		if c.email == "" {
+			continue
+		}
+		if !s.isEmailVerified(c.verified) {
+			logger.Warn("Ignoring email the provider has not verified", "source", dataSources[i].source)
+			rejected = append(rejected, c.email)
+			continue
+		}
+		if email == "" {
+			email = c.email
+		}
+	}
+
+	if email == "" {
+		return "", rejected
+	}
+
+	for i, c := range candidates {
+		if c.verified == nil || *c.verified {
+			continue
+		}
+		if c.email == "" || strings.EqualFold(c.email, email) {
+			logger.Warn("Ignoring email another payload reports as unverified", "source", dataSources[i].source)
+			return "", append(rejected, email)
+		}
+	}
+
+	return email, rejected
+}
+
+// isEmailVerified reports whether an email with the given verification flag may
+// be used. An explicit flag always decides. Without one, the address is only
+// trusted when no allowed domains are configured, because the domain check is
+// meaningless for an address the provider never verified.
+func (s *SocialGenericOAuth) isEmailVerified(verified *bool) bool {
+	if verified != nil {
+		return *verified
+	}
+	return len(s.info.AllowedDomains) == 0
 }
 
 // extractBasicUserFields extracts basic user fields (ID, Name, Login, Email) from data
@@ -318,13 +435,6 @@ func (s *SocialGenericOAuth) extractBasicUserFields(logger log.Logger, userInfo 
 
 	if userInfo.Login == "" {
 		userInfo.Login = s.extractLogin(logger, data)
-	}
-
-	if userInfo.Email == "" {
-		userInfo.Email = s.extractEmail(logger, data)
-		if userInfo.Email != "" {
-			logger.Debug("Set user info email from extracted email", "email", userInfo.Email)
-		}
 	}
 }
 
@@ -496,6 +606,7 @@ func (s *SocialGenericOAuth) parseUserInfoFromJSON(logger log.Logger, rawJSON []
 
 	data.rawJSON = rawJSON
 	data.source = source
+	data.emailVerified = parseEmailVerified(rawJSON)
 	logger.Debug("Parsed user info from JSON", "raw_json", string(rawJSON), "data", data.String(), "source", source)
 	return &data
 }
@@ -612,8 +723,8 @@ func (s *SocialGenericOAuth) fetchPrivateEmail(ctx context.Context, client *http
 		Email       string `json:"email"`
 		Primary     bool   `json:"primary"`
 		IsPrimary   bool   `json:"is_primary"`
-		Verified    bool   `json:"verified"`
-		IsConfirmed bool   `json:"is_confirmed"`
+		Verified    *bool  `json:"verified"`
+		IsConfirmed *bool  `json:"is_confirmed"`
 	}
 
 	response, err := s.httpGet(ctx, client, s.info.ApiUrl+"/emails")
@@ -641,11 +752,32 @@ func (s *SocialGenericOAuth) fetchPrivateEmail(ctx context.Context, client *http
 
 	logger.Debug("Received email addresses", "emails", records)
 
+	explicitlyVerified := func(record Record) bool {
+		return (record.Verified != nil && *record.Verified) || (record.IsConfirmed != nil && *record.IsConfirmed)
+	}
+	isVerified := func(record Record) bool {
+		if record.Verified == nil && record.IsConfirmed == nil {
+			return s.isEmailVerified(nil)
+		}
+		return explicitlyVerified(record)
+	}
+
 	var email = ""
 	for _, record := range records {
-		if record.Primary || record.IsPrimary {
+		if (record.Primary || record.IsPrimary) && isVerified(record) {
 			email = record.Email
 			break
+		}
+	}
+
+	// An unverified primary address must not be used, but a verified secondary
+	// address still identifies the user.
+	if email == "" {
+		for _, record := range records {
+			if record.Email != "" && explicitlyVerified(record) {
+				email = record.Email
+				break
+			}
 		}
 	}
 
