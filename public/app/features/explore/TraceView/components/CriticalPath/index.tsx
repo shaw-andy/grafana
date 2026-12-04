@@ -23,66 +23,69 @@ import sanitizeOverFlowingChildren from './utils/sanitizeOverFlowingChildren';
 /**
  * Computes the critical path sections of a Jaeger trace.
  * The algorithm begins with the top-level span and iterates through the last finishing children (LFCs).
- * It recursively computes the critical path for each LFC span.
- * Upon return from recursion, the algorithm walks backward and picks another child that
+ * It descends into each LFC span to compute its critical path.
+ * When a span has no further LFC, the algorithm walks back to its parent and picks another child that
  * finished just before the LFC's start.
+ * The walk is iterative because span chains come from trace data and can be deeper than the call stack.
  * @param spanMap - A map associating span IDs with spans.
- * @param spanId - The ID of the current span.
+ * @param rootSpanId - The ID of the span to start from.
  * @param criticalPath - An array of critical path sections.
- * @param returningChildStartTime - Optional parameter representing the span's start time.
- *                    It is provided only during the recursive return phase.
  * @returns - An array of critical path sections for the trace.
  * @example -
  * |-------------spanA--------------|
  *    |--spanB--|    |--spanC--|
  * The LFC of spanA is spanC, as it finishes last among its child spans.
- * After invoking CP recursively on LFC, for spanC there is no LFC, so the algorithm walks backward.
+ * After descending into the LFC, for spanC there is no LFC, so the algorithm walks backward.
  * At this point, it uses returningChildStartTime (startTime of spanC) to select another child that finished
  * immediately before the LFC's start.
  */
 const computeCriticalPath = (
   spanMap: Map<string, TraceSpan>,
-  spanId: string,
-  criticalPath: CriticalPathSection[],
-  returningChildStartTime?: number
+  rootSpanId: string,
+  criticalPath: CriticalPathSection[]
 ): CriticalPathSection[] => {
-  const currentSpan = spanMap.get(spanId);
+  let spanId: string | undefined = rootSpanId;
+  let returningChildStartTime: number | undefined;
+  // A well-formed walk crosses each parent/child edge at most once in each direction. Malformed
+  // timings (e.g. negative durations) can make it revisit the same child forever, so stop there.
+  const maxSteps = 2 * spanMap.size + 1;
 
-  if (!currentSpan) {
-    return criticalPath;
-  }
-
-  const lastFinishingChildSpan = findLastFinishingChildSpan(spanMap, currentSpan, returningChildStartTime);
-  let spanCriticalSection: CriticalPathSection;
-
-  if (lastFinishingChildSpan) {
-    spanCriticalSection = {
-      spanId: currentSpan.spanID,
-      section_start: lastFinishingChildSpan.startTime + lastFinishingChildSpan.duration,
-      section_end: returningChildStartTime || currentSpan.startTime + currentSpan.duration,
-    };
-    if (spanCriticalSection.section_start !== spanCriticalSection.section_end) {
-      criticalPath.push(spanCriticalSection);
+  for (let step = 0; spanId !== undefined && step < maxSteps; step++) {
+    const currentSpan = spanMap.get(spanId);
+    if (!currentSpan) {
+      break;
     }
-    // Now focus shifts to the lastFinishingChildSpan of cuurent span
-    computeCriticalPath(spanMap, lastFinishingChildSpan.spanID, criticalPath);
-  } else {
-    // If there is no last finishing child then total section upto startTime of span is on critical path
-    spanCriticalSection = {
-      spanId: currentSpan.spanID,
-      section_start: currentSpan.startTime,
-      section_end: returningChildStartTime || currentSpan.startTime + currentSpan.duration,
-    };
-    if (spanCriticalSection.section_start !== spanCriticalSection.section_end) {
-      criticalPath.push(spanCriticalSection);
-    }
-    // Now as there are no lfc's focus shifts to parent span from startTime of span
-    // return from recursion and walk backwards to one level depth to parent span
-    // provide span's startTime as returningChildStartTime
-    if (currentSpan.references.length) {
-      const parentSpanId: string = currentSpan.references.filter((reference) => reference.refType === 'CHILD_OF')[0]
-        .spanID;
-      computeCriticalPath(spanMap, parentSpanId, criticalPath, currentSpan.startTime);
+
+    const lastFinishingChildSpan = findLastFinishingChildSpan(spanMap, currentSpan, returningChildStartTime);
+    let spanCriticalSection: CriticalPathSection;
+
+    if (lastFinishingChildSpan) {
+      spanCriticalSection = {
+        spanId: currentSpan.spanID,
+        section_start: lastFinishingChildSpan.startTime + lastFinishingChildSpan.duration,
+        section_end: returningChildStartTime || currentSpan.startTime + currentSpan.duration,
+      };
+      if (spanCriticalSection.section_start !== spanCriticalSection.section_end) {
+        criticalPath.push(spanCriticalSection);
+      }
+      // Now focus shifts to the lastFinishingChildSpan of current span
+      spanId = lastFinishingChildSpan.spanID;
+      returningChildStartTime = undefined;
+    } else {
+      // If there is no last finishing child then total section upto startTime of span is on critical path
+      spanCriticalSection = {
+        spanId: currentSpan.spanID,
+        section_start: currentSpan.startTime,
+        section_end: returningChildStartTime || currentSpan.startTime + currentSpan.duration,
+      };
+      if (spanCriticalSection.section_start !== spanCriticalSection.section_end) {
+        criticalPath.push(spanCriticalSection);
+      }
+      // Now as there are no lfc's focus shifts to parent span from startTime of span
+      // walk backwards to one level depth to parent span
+      // provide span's startTime as returningChildStartTime
+      spanId = currentSpan.references.find((reference) => reference.refType === 'CHILD_OF')?.spanID;
+      returningChildStartTime = currentSpan.startTime;
     }
   }
   return criticalPath;

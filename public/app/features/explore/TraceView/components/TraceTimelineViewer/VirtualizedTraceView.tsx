@@ -33,6 +33,7 @@ import { type SpanLinkFunc } from '../types/links';
 import { type TraceSpan, type Trace, type TraceSpanReference, type CriticalPathSection } from '../types/trace';
 import { getColorByKey } from '../utils/color-generator';
 import { getServiceColorKey, getServiceDisplayName } from '../utils/service-name';
+import { getSpanAndDescendantIds } from '../utils/span-descendant-ids';
 import { countSummarySpans } from '../utils/summary-span';
 
 import ListView from './ListView';
@@ -404,7 +405,7 @@ class UnthemedVirtualizedTraceView extends React.Component<VirtualizedTraceViewP
     attrs: {},
     visibleSpanIds: string[]
   ) {
-    const { spanID, childSpanIds } = span;
+    const { spanID } = span;
     const serviceColorKey = getServiceColorKey(span.process);
     const {
       childrenHiddenIDs,
@@ -466,24 +467,14 @@ class UnthemedVirtualizedTraceView extends React.Component<VirtualizedTraceViewP
 
     const prevSpan = spanIndex > 0 ? trace.spans[spanIndex - 1] : null;
 
-    const allChildSpanIds = [spanID, ...childSpanIds];
-    // This function called recursively to find all descendants of a span
-    const findAllDescendants = (currentChildSpanIds: string[]) => {
-      currentChildSpanIds.forEach((eachId) => {
-        const childrenOfCurrent = this.getChildSpansMap().get(eachId);
-        if (childrenOfCurrent?.length) {
-          allChildSpanIds.push(...childrenOfCurrent);
-          findAllDescendants(childrenOfCurrent);
-        }
-      });
-    };
-    findAllDescendants(childSpanIds);
-    const criticalPathSections = criticalPath?.filter((each) => {
-      if (isCollapsed) {
-        return allChildSpanIds.includes(each.spanId);
-      }
-      return each.spanId === spanID;
-    });
+    let criticalPathSections: CriticalPathSection[] | undefined;
+    if (isCollapsed) {
+      const childSpansMap = this.getChildSpansMap();
+      const spanAndDescendantIds = getSpanAndDescendantIds([spanID], (id) => childSpansMap.get(id));
+      criticalPathSections = criticalPath?.filter((each) => spanAndDescendantIds.has(each.spanId));
+    } else {
+      criticalPathSections = criticalPath?.filter((each) => each.spanId === spanID);
+    }
 
     const styles = getStyles();
     return (

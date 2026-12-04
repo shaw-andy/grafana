@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { type TraceSpan } from '../../types/trace';
+import { getSpanAndDescendantIds } from '../../utils/span-descendant-ids';
 
 /**
  * Removes child spans whose refType is FOLLOWS_FROM and their descendants.
@@ -21,7 +22,6 @@ import { type TraceSpan } from '../../types/trace';
  */
 const getChildOfSpans = (spanMap: Map<string, TraceSpan>): Map<string, TraceSpan> => {
   const followFromSpanIds: string[] = [];
-  const followFromSpansDescendantIds: string[] = [];
 
   // First find all FOLLOWS_FROM refType spans
   spanMap.forEach((each) => {
@@ -34,19 +34,8 @@ const getChildOfSpans = (spanMap: Map<string, TraceSpan>): Map<string, TraceSpan
     }
   });
 
-  // Recursively find all Descendants of FOLLOWS_FROM spans
-  const findDescendantSpans = (spanIds: string[]) => {
-    spanIds.forEach((spanId) => {
-      const span = spanMap.get(spanId)!;
-      if (span.hasChildren) {
-        followFromSpansDescendantIds.push(...span.childSpanIds);
-        findDescendantSpans(span.childSpanIds);
-      }
-    });
-  };
-  findDescendantSpans(followFromSpanIds);
   // Delete all FOLLOWS_FROM spans and its descendants
-  const idsToBeDeleted = [...followFromSpanIds, ...followFromSpansDescendantIds];
+  const idsToBeDeleted = getSpanAndDescendantIds(followFromSpanIds, (spanId) => spanMap.get(spanId)?.childSpanIds);
   idsToBeDeleted.forEach((id) => spanMap.delete(id));
 
   return spanMap;
