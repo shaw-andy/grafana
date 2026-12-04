@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,6 +77,30 @@ type azureClaims struct {
 	ClaimSources      map[string]claimSource `json:"_claim_sources,omitempty"`
 	TenantID          string                 `json:"tid,omitempty"`
 	OAuthVersion      string                 `json:"ver,omitempty"`
+	EmailVerified     azureBoolClaim         `json:"email_verified,omitempty"`
+	XmsEdov           azureBoolClaim         `json:"xms_edov,omitempty"`
+}
+
+// azureBoolClaim accepts a JSON boolean or a string such as "true" or "1".
+// Any other value is treated as false so that an unexpected encoding marks the
+// claim as unverified instead of failing the whole token.
+type azureBoolClaim bool
+
+func (b *azureBoolClaim) UnmarshalJSON(data []byte) error {
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	switch t := v.(type) {
+	case bool:
+		*b = azureBoolClaim(t)
+	case string:
+		parsed, err := strconv.ParseBool(t)
+		*b = azureBoolClaim(err == nil && parsed)
+	default:
+		*b = false
+	}
+	return nil
 }
 
 type claimNames struct {
@@ -146,6 +171,9 @@ func (s *SocialAzureAD) UserInfo(ctx context.Context, client *http.Client, token
 	email := claims.extractEmail()
 	if email == "" {
 		return nil, ErrEmailNotFound
+	}
+	if claims.Email != "" && email != claims.Email {
+		logger.Debug("AzureAD OAuth: email claim is not verified, using preferred_username instead")
 	}
 
 	groups, err := s.extractGroups(ctx, client, claims, token)
@@ -582,14 +610,17 @@ func validateClientAuthentication(info *social.OAuthInfo, requester identity.Req
 	}
 }
 
+// extractEmail returns the address used as the Grafana email and login and
+// checked against allowed_domains. Entra ID copies the user's mail attribute
+// into the email claim without proving mailbox ownership, so that claim is only
+// trusted when the token marks it as verified. Otherwise the UPN in
+// preferred_username is used.
 func (claims *azureClaims) extractEmail() string {
-	if claims.Email == "" {
-		if claims.PreferredUsername != "" {
-			return claims.PreferredUsername
-		}
+	if claims.Email != "" && (claims.EmailVerified || claims.XmsEdov) {
+		return claims.Email
 	}
 
-	return claims.Email
+	return claims.PreferredUsername
 }
 
 // extractRoleAndAdmin extracts the role from the claims and returns the role and whether the user is a Grafana admin.

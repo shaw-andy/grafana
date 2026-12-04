@@ -65,6 +65,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			name: "Email in email claim",
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{},
 				Name:              "My Name",
@@ -128,6 +129,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			name: "US Government domain",
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{},
 				Name:              "My Name",
@@ -180,6 +182,81 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 		},
 		{
+			name: "Unverified email claim falls back to preferred_username",
+			claims: &azureClaims{
+				Email:             "someone@other.example",
+				PreferredUsername: "me@example.com",
+				Roles:             []string{},
+				Name:              "My Name",
+				ID:                "1234",
+			},
+			fields: fields{
+				providerCfg: &social.OAuthInfo{
+					Name:     "azuread",
+					ClientId: "client-id-example",
+				},
+				cfg: &setting.Cfg{
+					AutoAssignOrgRole: "Viewer",
+				},
+			},
+			want: &social.BasicUserInfo{
+				Id:       "1234",
+				Name:     "My Name",
+				Email:    "me@example.com",
+				Login:    "me@example.com",
+				OrgRoles: map[int64]org.RoleType{1: org.RoleViewer},
+				Groups:   []string{},
+			},
+		},
+		{
+			name: "Email claim verified by email_verified is used",
+			claims: &azureClaims{
+				Email:             "someone@other.example",
+				PreferredUsername: "me@example.com",
+				EmailVerified:     true,
+				Roles:             []string{},
+				Name:              "My Name",
+				ID:                "1234",
+			},
+			fields: fields{
+				providerCfg: &social.OAuthInfo{
+					Name:     "azuread",
+					ClientId: "client-id-example",
+				},
+				cfg: &setting.Cfg{
+					AutoAssignOrgRole: "Viewer",
+				},
+			},
+			want: &social.BasicUserInfo{
+				Id:       "1234",
+				Name:     "My Name",
+				Email:    "someone@other.example",
+				Login:    "someone@other.example",
+				OrgRoles: map[int64]org.RoleType{1: org.RoleViewer},
+				Groups:   []string{},
+			},
+		},
+		{
+			name: "Unverified email claim without preferred_username is rejected",
+			claims: &azureClaims{
+				Email:             "me@example.com",
+				PreferredUsername: "",
+				Roles:             []string{},
+				Name:              "My Name",
+				ID:                "1234",
+			},
+			fields: fields{
+				providerCfg: &social.OAuthInfo{
+					Name:     "azuread",
+					ClientId: "client-id-example",
+				},
+				cfg: &setting.Cfg{
+					AutoAssignOrgRole: "Viewer",
+				},
+			},
+			wantErr: true,
+		},
+		{
 			name: "Admin role",
 			fields: fields{
 				providerCfg: &social.OAuthInfo{
@@ -192,6 +269,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"Admin"},
 				Name:              "My Name",
@@ -219,6 +297,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"admin"},
 				Name:              "My Name",
@@ -246,6 +325,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"AppAdmin"},
 				Name:              "My Name",
@@ -264,6 +344,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			name: "role from env variable",
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{},
 				Name:              "My Name",
@@ -291,6 +372,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			name: "Editor role",
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"Editor"},
 				Name:              "My Name",
@@ -327,6 +409,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"Admin", "Editor"},
 				Name:              "My Name",
@@ -356,6 +439,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"GrafanaAdmin"},
 				Name:              "My Name",
@@ -385,6 +469,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"Editor"},
 				Name:              "My Name",
@@ -414,6 +499,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"GrafanaAdmin", "Editor"},
 				Name:              "My Name",
@@ -444,6 +530,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{},
 				Groups:            []string{"foo", "bar"},
@@ -470,6 +557,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				TenantID:          "uuid-5678",
 				PreferredUsername: "",
 				Roles:             []string{},
@@ -496,6 +584,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				TenantID:          "uuid-5678",
 				PreferredUsername: "",
 				Roles:             []string{},
@@ -528,6 +617,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{},
 				Groups:            []string{"foo"},
@@ -558,6 +648,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{},
 				Groups:            []string{""},
@@ -583,6 +674,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 				Name:              "test",
 				PreferredUsername: "test",
 				Email:             "test@test.com",
+				XmsEdov:           true,
 				Roles:             []string{"Viewer"},
 				ClaimNames:        claimNames{Groups: "src1"},
 				ClaimSources:      nil, // set by the test
@@ -617,6 +709,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 				Name:              "test",
 				PreferredUsername: "test",
 				Email:             "test@test.com",
+				XmsEdov:           true,
 				Roles:             []string{"Viewer"},
 				ClaimNames:        claimNames{Groups: "src1"},
 				ClaimSources:      nil,                    // set by the test
@@ -647,6 +740,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"foo"},
 				Groups:            []string{},
@@ -670,6 +764,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{},
 				Groups:            []string{},
@@ -697,6 +792,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 				Name:              "My Name",
 				ID:                "1234",
 				Email:             "me@example.com",
+				XmsEdov:           true,
 			},
 			want: &social.BasicUserInfo{
 				Id:       "1234",
@@ -721,6 +817,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{},
 				Groups:            []string{"group1"},
@@ -754,6 +851,7 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 				Name:              "My Name",
 				ID:                "1234",
 				Email:             "me@example.com",
+				XmsEdov:           true,
 			},
 			want: &social.BasicUserInfo{
 				Id:       "1234",
@@ -913,6 +1011,32 @@ func TestSocialAzureAD_UserInfo(t *testing.T) {
 	}
 }
 
+func TestAzureClaims_EmailVerificationParsing(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{name: "xms_edov boolean true", payload: `{"email":"a@example.com","preferred_username":"b@example.com","xms_edov":true}`, want: "a@example.com"},
+		{name: "xms_edov string true", payload: `{"email":"a@example.com","preferred_username":"b@example.com","xms_edov":"true"}`, want: "a@example.com"},
+		{name: "email_verified string 1", payload: `{"email":"a@example.com","preferred_username":"b@example.com","email_verified":"1"}`, want: "a@example.com"},
+		{name: "xms_edov false", payload: `{"email":"a@example.com","preferred_username":"b@example.com","xms_edov":false}`, want: "b@example.com"},
+		{name: "xms_edov unparseable string", payload: `{"email":"a@example.com","preferred_username":"b@example.com","xms_edov":"yes please"}`, want: "b@example.com"},
+		{name: "xms_edov number", payload: `{"email":"a@example.com","preferred_username":"b@example.com","xms_edov":1}`, want: "b@example.com"},
+		{name: "xms_edov null", payload: `{"email":"a@example.com","preferred_username":"b@example.com","xms_edov":null}`, want: "b@example.com"},
+		{name: "no verification claim", payload: `{"email":"a@example.com","preferred_username":"b@example.com"}`, want: "b@example.com"},
+		{name: "no verification claim and no preferred_username", payload: `{"email":"a@example.com"}`, want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var claims azureClaims
+			require.NoError(t, json.Unmarshal([]byte(tt.payload), &claims))
+			require.Equal(t, tt.want, claims.extractEmail())
+		})
+	}
+}
+
 func TestSocialAzureAD_SkipOrgRole(t *testing.T) {
 	type fields struct {
 		SocialBase  *SocialBase
@@ -943,6 +1067,7 @@ func TestSocialAzureAD_SkipOrgRole(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"GrafanaAdmin", "Editor"},
 				Name:              "My Name",
@@ -973,6 +1098,7 @@ func TestSocialAzureAD_SkipOrgRole(t *testing.T) {
 			},
 			claims: &azureClaims{
 				Email:             "me@example.com",
+				XmsEdov:           true,
 				PreferredUsername: "",
 				Roles:             []string{"GrafanaAdmin", "Editor"},
 				Name:              "My Name",
