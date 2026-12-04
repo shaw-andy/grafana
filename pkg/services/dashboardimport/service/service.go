@@ -99,6 +99,12 @@ func (s *ImportDashboardService) ImportDashboard(ctx context.Context, req *dashb
 	generatedDash.Del("__inputs")
 	generatedDash.Del("__requires")
 
+	if req.PluginId != "" && req.DashboardUID != "" {
+		// The uid and id in the plugin file must not redirect an update away from the bound dashboard.
+		generatedDash.Set("uid", req.DashboardUID)
+		generatedDash.Del("id")
+	}
+
 	metrics.MFolderIDsServiceCount.WithLabelValues(metrics.DashboardImport).Inc()
 	// here we need to get FolderId from FolderUID if it present in the request, if both exist, FolderUID would overwrite FolderID
 	if req.FolderUid != "" {

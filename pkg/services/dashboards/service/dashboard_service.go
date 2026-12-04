@@ -1861,6 +1861,14 @@ func (dr *DashboardServiceImpl) saveDashboardThroughK8s(ctx context.Context, cmd
 		meta.SetAnnotation(utils.AnnoKeyGrantPermissions, utils.AnnoGrantPermissionsDefault)
 	}
 
+	if cmd.PluginID != "" {
+		out, err := dr.writePluginDashboardThroughK8s(ctx, obj, cmd.PluginID, orgID)
+		if err != nil {
+			return nil, err
+		}
+		return dr.UnstructuredToLegacyDashboard(ctx, out, orgID)
+	}
+
 	out, err := dr.k8sclient.Update(ctx, obj, orgID, v1.UpdateOptions{
 		FieldValidation: v1.FieldValidationIgnore,
 	})
@@ -1877,6 +1885,38 @@ func (dr *DashboardServiceImpl) saveDashboardThroughK8s(ctx context.Context, cmd
 	}
 
 	return dr.UnstructuredToLegacyDashboard(ctx, out, orgID)
+}
+
+// writePluginDashboardThroughK8s only creates a new dashboard or updates one that pluginID already manages.
+// Plugin files choose their own uid, so without this a plugin could replace and adopt any dashboard.
+// The update carries the resourceVersion of the object whose owner was checked, so storage rejects it
+// if that dashboard changed in between; a missing dashboard is created, never upserted.
+func (dr *DashboardServiceImpl) writePluginDashboardThroughK8s(ctx context.Context, obj *unstructured.Unstructured, pluginID string, orgID int64) (*unstructured.Unstructured, error) {
+	current, err := dr.k8sclient.Get(ctx, obj.GetName(), orgID, v1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return dr.k8sclient.Create(ctx, obj, orgID, v1.CreateOptions{
+			FieldValidation: v1.FieldValidationIgnore,
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return nil, dashboards.ErrDashboardNotFound
+	}
+
+	meta, err := utils.MetaAccessor(current)
+	if err != nil {
+		return nil, err
+	}
+	if dashboard.GetPluginIDFromMeta(meta) != pluginID {
+		return nil, dashboards.ErrDashboardNotManagedByPlugin
+	}
+
+	obj.SetResourceVersion(current.GetResourceVersion())
+	return dr.k8sclient.Update(ctx, obj, orgID, v1.UpdateOptions{
+		FieldValidation: v1.FieldValidationIgnore,
+	})
 }
 
 func (dr *DashboardServiceImpl) deleteAllDashboardThroughK8s(ctx context.Context, orgID int64) error {

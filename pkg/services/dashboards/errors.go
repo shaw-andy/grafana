@@ -65,6 +65,10 @@ var (
 		Reason:     "Cannot save provisioned dashboard",
 		StatusCode: 400,
 	}
+	ErrDashboardNotManagedByPlugin = dashboardaccess.DashboardErr{
+		Reason:     "A dashboard with the same uid exists and is not managed by this plugin",
+		StatusCode: 403,
+	}
 	ErrDashboardRefreshIntervalTooShort = dashboardaccess.DashboardErr{
 		Reason:     "Dashboard refresh interval is too low",
 		StatusCode: 400,
