@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -91,8 +92,11 @@ func (s *legacyStorage) List(ctx context.Context, options *internalversion.ListO
 	}
 
 	page := int64(0)
-	limit := int64(100000)
+	limit := correlations.MaxPageSize
 	if options != nil {
+		if options.Limit > correlations.MaxPageSize {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("limit must not exceed %d", correlations.MaxPageSize))
+		}
 		if options.Limit > 0 {
 			limit = options.Limit
 		}
@@ -293,7 +297,7 @@ func decodeContinueToken(s string) (token continueToken, err error) {
 		return token, fmt.Errorf("invalid continue token")
 	}
 	token.Page, err = strconv.ParseInt(parts[0], 10, 64)
-	if err != nil {
+	if err != nil || token.Page < 0 {
 		return token, fmt.Errorf("invalid continue token (page)")
 	}
 	token.Limit, err = strconv.ParseInt(parts[1], 10, 64)

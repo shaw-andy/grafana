@@ -297,8 +297,8 @@ func (s *CorrelationsService) getCorrelationsHandler(c *contextmodel.ReqContext)
 	limit := c.QueryInt64("limit")
 	if limit <= 0 {
 		limit = 100
-	} else if limit > 1000 {
-		limit = 1000
+	} else if limit > MaxPageSize {
+		limit = MaxPageSize
 	}
 
 	page := c.QueryInt64("page")
@@ -500,8 +500,8 @@ func (s *CorrelationsK8sService) getCorrelationsHandler(c *contextmodel.ReqConte
 	limit := c.QueryInt64("limit")
 	if limit <= 0 {
 		limit = 100
-	} else if limit > 1000 {
-		limit = 1000
+	} else if limit > MaxPageSize {
+		limit = MaxPageSize
 	}
 
 	page := c.QueryInt64("page")
