@@ -13,15 +13,48 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 
+	authlib "github.com/grafana/authlib/types"
 	common "github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	iamv0 "github.com/grafana/grafana/pkg/apis/iam/v0alpha1"
 	settingsvc "github.com/grafana/grafana/pkg/services/setting"
+	"github.com/grafana/grafana/pkg/services/ssosettings"
+	ssomodels "github.com/grafana/grafana/pkg/services/ssosettings/models"
 	"github.com/grafana/grafana/pkg/services/ssosettings/ssosettingsimpl"
 	"github.com/grafana/grafana/pkg/setting"
 )
 
+var _ providerValidator = (*ssosettingsimpl.Service)(nil)
+
 func nsCtx() context.Context {
-	return genericapirequest.WithNamespace(context.Background(), "stacks-11")
+	ctx := identity.WithRequester(context.Background(), &identity.StaticRequester{
+		Type:           authlib.TypeUser,
+		UserID:         1,
+		IsGrafanaAdmin: true,
+	})
+	return genericapirequest.WithNamespace(ctx, "stacks-11")
+}
+
+// acceptingValidator stands in for the SSO settings service when a test covers
+// storage behavior rather than provider validation.
+type acceptingValidator struct{}
+
+func (acceptingValidator) GetDefaults(string) map[string]any { return nil }
+
+func (acceptingValidator) ValidateProviderSettings(context.Context, ssomodels.SSOSettings, ssomodels.SSOSettings, identity.Requester) error {
+	return nil
+}
+
+type rejectingValidator struct {
+	gotNew ssomodels.SSOSettings
+	gotOld ssomodels.SSOSettings
+}
+
+func (*rejectingValidator) GetDefaults(string) map[string]any { return nil }
+
+func (v *rejectingValidator) ValidateProviderSettings(_ context.Context, settings ssomodels.SSOSettings, oldSettings ssomodels.SSOSettings, _ identity.Requester) error {
+	v.gotNew, v.gotOld = settings, oldSettings
+	return ssosettings.ErrInvalidOAuthConfig("rejected")
 }
 
 func ssoObj(name string, settings map[string]any) *iamv0.SSOSetting {
@@ -278,7 +311,7 @@ func TestMTSettingsStore(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeSettings(tc.rows...)
-			obj, ok, err := tc.op(NewMTSettingsStore(f, f, nil))
+			obj, ok, err := tc.op(NewMTSettingsStore(f, f, acceptingValidator{}))
 			sso, _ := obj.(*iamv0.SSOSetting) // may be nil; each assert decides what "valid" means
 			tc.assert(t, sso, ok, err, f)
 		})
@@ -289,6 +322,10 @@ func TestMTSettingsStore(t *testing.T) {
 type fakeDefaults map[string]map[string]any
 
 func (f fakeDefaults) GetDefaults(provider string) map[string]any { return f[provider] }
+
+func (f fakeDefaults) ValidateProviderSettings(context.Context, ssomodels.SSOSettings, ssomodels.SSOSettings, identity.Requester) error {
+	return nil
+}
 
 func TestMTSettingsStore_Defaults(t *testing.T) {
 	defaults := fakeDefaults{
@@ -359,15 +396,54 @@ func TestMTSettingsStore_Defaults(t *testing.T) {
 		f := newFakeSettings()
 		store := NewMTSettingsStore(f, f, nil)
 
-		_, err := store.Create(nsCtx(), ssoObj("myProvider", map[string]any{"enabled": "true"}), nil, &metav1.CreateOptions{})
+		_, err := store.Create(nsCtx(), ssoObj("generic_oauth", map[string]any{"enabled": "true", "client_id": "abc"}), nil, &metav1.CreateOptions{})
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"auth.myProvider|enabled": "true"}, f.upserts)
+		assert.Equal(t, map[string]string{"auth.generic_oauth|enabled": "true", "auth.generic_oauth|client_id": "abc"}, f.upserts)
 
-		_, _, err = store.Update(nsCtx(), "myProvider",
-			rest.DefaultUpdatedObjectInfo(ssoObj("myProvider", map[string]any{"enabled": "false"})),
+		_, _, err = store.Update(nsCtx(), "generic_oauth",
+			rest.DefaultUpdatedObjectInfo(ssoObj("generic_oauth", map[string]any{"enabled": "false", "client_id": "abc"})),
 			nil, nil, false, &metav1.UpdateOptions{})
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"auth.myProvider|enabled": "false"}, f.upserts)
+		assert.Equal(t, map[string]string{"auth.generic_oauth|enabled": "false", "auth.generic_oauth|client_id": "abc"}, f.upserts)
+	})
+}
+
+func TestMTSettingsStore_Validation(t *testing.T) {
+	t.Run("a rejected Create or Update writes nothing", func(t *testing.T) {
+		f := newFakeSettings(usRow("auth.generic_oauth", "client_id", "abc"))
+		v := &rejectingValidator{}
+		store := NewMTSettingsStore(f, f, v)
+
+		_, err := store.Create(nsCtx(), ssoObj("generic_oauth", map[string]any{"allow_assign_grafana_admin": "true"}), nil, &metav1.CreateOptions{})
+		require.Error(t, err)
+		assert.Equal(t, map[string]any{"client_id": "abc"}, v.gotOld.Settings)
+		assert.Equal(t, map[string]any{"client_id": "abc", "allow_assign_grafana_admin": "true"}, v.gotNew.Settings)
+
+		_, _, err = store.Update(nsCtx(), "generic_oauth",
+			rest.DefaultUpdatedObjectInfo(ssoObj("generic_oauth", map[string]any{"client_id": "abc", "allow_assign_grafana_admin": "true"})),
+			nil, nil, false, &metav1.UpdateOptions{})
+		require.Error(t, err)
+		assert.Equal(t, "generic_oauth", v.gotNew.Provider)
+
+		assert.Empty(t, f.upserts)
+		assert.Empty(t, f.deleted)
+	})
+
+	t.Run("Update rejects an object whose name differs from the URL name", func(t *testing.T) {
+		f := newFakeSettings(usRow("auth.generic_oauth", "client_id", "abc"))
+		_, _, err := NewMTSettingsStore(f, f, acceptingValidator{}).Update(nsCtx(), "generic_oauth",
+			rest.DefaultUpdatedObjectInfo(ssoObj("github", map[string]any{"client_id": "abc"})),
+			nil, nil, true, &metav1.UpdateOptions{})
+		require.True(t, apierrors.IsBadRequest(err))
+		assert.Empty(t, f.upserts)
+	})
+
+	t.Run("writes without an identity are refused", func(t *testing.T) {
+		f := newFakeSettings()
+		ctx := genericapirequest.WithNamespace(context.Background(), "stacks-11")
+		_, err := NewMTSettingsStore(f, f, acceptingValidator{}).Create(ctx, ssoObj("generic_oauth", map[string]any{"client_id": "abc"}), nil, &metav1.CreateOptions{})
+		require.True(t, apierrors.IsUnauthorized(err))
+		assert.Empty(t, f.upserts)
 	})
 }
 
