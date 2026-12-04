@@ -65,6 +65,14 @@ post-generate-cleanup: ## Clean up the generated code
 	@echo "" >> ./pkg/apis/dashboard/v2/dashboard_spec.cue
 	@cat ./kinds/v2/dashboard_spec.cue >> ./pkg/apis/dashboard/v2/dashboard_spec.cue
 
+	# Remove the generated UnmarshalJSON of the recursive layout unions; layout_nesting.go replaces it with one that bounds nesting depth.
+	@for version in v2alpha1 v2beta1 v2; do \
+		for union in DashboardGridLayoutKindOrRowsLayoutKindOrAutoGridLayoutKindOrTabsLayoutKind DashboardGridLayoutKindOrAutoGridLayoutKindOrTabsLayoutKindOrRowsLayoutKind; do \
+			sed -e "/^\/\/ UnmarshalJSON implements a custom JSON unmarshalling logic to decode \`$$union\` from JSON\.\$$/,/^}\$$/d" ./pkg/apis/dashboard/$$version/dashboard_spec_gen.go | cat -s > ./pkg/apis/dashboard/$$version/dashboard_spec_gen.go.tmp; \
+			mv ./pkg/apis/dashboard/$$version/dashboard_spec_gen.go.tmp ./pkg/apis/dashboard/$$version/dashboard_spec_gen.go; \
+		done; \
+	done
+
 	@# Remove generated files for v1beta1 since it's a thin wrapper around v1
 	@rm -f ./pkg/apis/dashboard/v1beta1/dashboard_codec_gen.go
 	@rm -f ./pkg/apis/dashboard/v1beta1/dashboard_object_gen.go

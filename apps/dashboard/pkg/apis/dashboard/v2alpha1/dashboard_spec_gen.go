@@ -2952,61 +2952,6 @@ func (resource DashboardGridLayoutKindOrAutoGridLayoutKindOrTabsLayoutKindOrRows
 	return []byte("null"), nil
 }
 
-// UnmarshalJSON implements a custom JSON unmarshalling logic to decode `DashboardGridLayoutKindOrAutoGridLayoutKindOrTabsLayoutKindOrRowsLayoutKind` from JSON.
-func (resource *DashboardGridLayoutKindOrAutoGridLayoutKindOrTabsLayoutKindOrRowsLayoutKind) UnmarshalJSON(raw []byte) error {
-	if raw == nil {
-		return nil
-	}
-
-	// FIXME: this is wasteful, we need to find a more efficient way to unmarshal this.
-	parsedAsMap := make(map[string]interface{})
-	if err := json.Unmarshal(raw, &parsedAsMap); err != nil {
-		return err
-	}
-
-	discriminator, found := parsedAsMap["kind"]
-	if !found {
-		return nil
-	}
-
-	switch discriminator {
-	case "AutoGridLayout":
-		var dashboardAutoGridLayoutKind DashboardAutoGridLayoutKind
-		if err := json.Unmarshal(raw, &dashboardAutoGridLayoutKind); err != nil {
-			return err
-		}
-
-		resource.AutoGridLayoutKind = &dashboardAutoGridLayoutKind
-		return nil
-	case "GridLayout":
-		var dashboardGridLayoutKind DashboardGridLayoutKind
-		if err := json.Unmarshal(raw, &dashboardGridLayoutKind); err != nil {
-			return err
-		}
-
-		resource.GridLayoutKind = &dashboardGridLayoutKind
-		return nil
-	case "RowsLayout":
-		var dashboardRowsLayoutKind DashboardRowsLayoutKind
-		if err := json.Unmarshal(raw, &dashboardRowsLayoutKind); err != nil {
-			return err
-		}
-
-		resource.RowsLayoutKind = &dashboardRowsLayoutKind
-		return nil
-	case "TabsLayout":
-		var dashboardTabsLayoutKind DashboardTabsLayoutKind
-		if err := json.Unmarshal(raw, &dashboardTabsLayoutKind); err != nil {
-			return err
-		}
-
-		resource.TabsLayoutKind = &dashboardTabsLayoutKind
-		return nil
-	}
-
-	return nil
-}
-
 // OpenAPIModelName returns the OpenAPI model name for DashboardGridLayoutKindOrAutoGridLayoutKindOrTabsLayoutKindOrRowsLayoutKind.
 func (DashboardGridLayoutKindOrAutoGridLayoutKindOrTabsLayoutKindOrRowsLayoutKind) OpenAPIModelName() string {
 	return "com.github.grafana.grafana.apps.dashboard.pkg.apis.dashboard.v2alpha1.DashboardGridLayoutKindOrAutoGridLayoutKindOrTabsLayoutKindOrRowsLayoutKind"
@@ -3120,61 +3065,6 @@ func (resource DashboardGridLayoutKindOrRowsLayoutKindOrAutoGridLayoutKindOrTabs
 	}
 
 	return []byte("null"), nil
-}
-
-// UnmarshalJSON implements a custom JSON unmarshalling logic to decode `DashboardGridLayoutKindOrRowsLayoutKindOrAutoGridLayoutKindOrTabsLayoutKind` from JSON.
-func (resource *DashboardGridLayoutKindOrRowsLayoutKindOrAutoGridLayoutKindOrTabsLayoutKind) UnmarshalJSON(raw []byte) error {
-	if raw == nil {
-		return nil
-	}
-
-	// FIXME: this is wasteful, we need to find a more efficient way to unmarshal this.
-	parsedAsMap := make(map[string]interface{})
-	if err := json.Unmarshal(raw, &parsedAsMap); err != nil {
-		return err
-	}
-
-	discriminator, found := parsedAsMap["kind"]
-	if !found {
-		return nil
-	}
-
-	switch discriminator {
-	case "AutoGridLayout":
-		var dashboardAutoGridLayoutKind DashboardAutoGridLayoutKind
-		if err := json.Unmarshal(raw, &dashboardAutoGridLayoutKind); err != nil {
-			return err
-		}
-
-		resource.AutoGridLayoutKind = &dashboardAutoGridLayoutKind
-		return nil
-	case "GridLayout":
-		var dashboardGridLayoutKind DashboardGridLayoutKind
-		if err := json.Unmarshal(raw, &dashboardGridLayoutKind); err != nil {
-			return err
-		}
-
-		resource.GridLayoutKind = &dashboardGridLayoutKind
-		return nil
-	case "RowsLayout":
-		var dashboardRowsLayoutKind DashboardRowsLayoutKind
-		if err := json.Unmarshal(raw, &dashboardRowsLayoutKind); err != nil {
-			return err
-		}
-
-		resource.RowsLayoutKind = &dashboardRowsLayoutKind
-		return nil
-	case "TabsLayout":
-		var dashboardTabsLayoutKind DashboardTabsLayoutKind
-		if err := json.Unmarshal(raw, &dashboardTabsLayoutKind); err != nil {
-			return err
-		}
-
-		resource.TabsLayoutKind = &dashboardTabsLayoutKind
-		return nil
-	}
-
-	return nil
 }
 
 // OpenAPIModelName returns the OpenAPI model name for DashboardGridLayoutKindOrRowsLayoutKindOrAutoGridLayoutKindOrTabsLayoutKind.

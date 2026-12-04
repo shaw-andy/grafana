@@ -105,6 +105,9 @@ func convertDashboardSpec_V2alpha1_to_V2beta1(ctx context.Context, in *dashv2alp
 	}
 
 	// Convert layout
+	if err := dashv2alpha1.ValidateLayoutNesting(in.Layout); err != nil {
+		return err
+	}
 	if err := convertLayout_V2alpha1_to_V2beta1(&in.Layout, &out.Layout, scope); err != nil {
 		return err
 	}
