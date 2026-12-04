@@ -18,6 +18,7 @@ var (
 	updateLastExecutionTemplate = mustTemplate("update_last_execution.sql")
 	releaseLockTemplate         = mustTemplate("release_lock.sql")
 	createLockTemplate          = mustTemplate("create_lock.sql")
+	lockRowTemplate             = mustTemplate("lock_row.sql")
 )
 
 func mustTemplate(filename string) *template.Template {

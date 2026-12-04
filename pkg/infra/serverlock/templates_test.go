@@ -90,6 +90,16 @@ func TestTemplates(t *testing.T) {
 					},
 				},
 			},
+			lockRowTemplate: {
+				{
+					Name: "lock_row",
+					Data: &lockRowQuery{
+						SQLTemplate:     newTemplate(),
+						ServerLockTable: nodb.Table("server_lock"),
+						OperationUID:    "test-operation",
+					},
+				},
+			},
 		},
 	})
 }
