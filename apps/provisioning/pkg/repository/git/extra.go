@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
@@ -16,15 +17,31 @@ type extra struct {
 	allowInsecure bool
 	metrics       *repository.OperationMetrics
 	clientMetrics *ClientMetrics
+	httpClient    *http.Client
 }
 
-func Extra(decrypter repository.Decrypter, allowInsecure bool, metrics *repository.OperationMetrics, clientMetrics *ClientMetrics) repository.Extra {
-	return &extra{
+// ExtraOption customizes the git repository extra.
+type ExtraOption func(*extra)
+
+// WithAllowlist lets Git requests connect to the loopback, private, link-local and
+// unspecified addresses that the allowlist permits. Without it, all of those are refused.
+func WithAllowlist(allowlist repository.Allowlist) ExtraOption {
+	return func(e *extra) {
+		e.httpClient = repository.NewRestrictedHTTPClient(allowlist)
+	}
+}
+
+func Extra(decrypter repository.Decrypter, allowInsecure bool, metrics *repository.OperationMetrics, clientMetrics *ClientMetrics, opts ...ExtraOption) repository.Extra {
+	e := &extra{
 		decrypter:     decrypter,
 		allowInsecure: allowInsecure,
 		metrics:       metrics,
 		clientMetrics: clientMetrics,
 	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
 }
 
 func (e *extra) Type() provisioning.RepositoryType {
@@ -58,6 +75,7 @@ func (e *extra) Build(ctx context.Context, r *provisioning.Repository) (reposito
 		SigningMethod:    SigningMethodFromSpec(r),
 		SMIMECertificate: SMIMECertificateFromSpec(r),
 		SkipGitSuffix:    true,
+		HTTPClient:       e.httpClient,
 	}, e.metrics, e.clientMetrics)
 }
 

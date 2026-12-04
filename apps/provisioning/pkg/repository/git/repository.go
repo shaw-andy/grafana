@@ -45,7 +45,12 @@ type RepositoryConfig struct {
 	SMIMECertificate string
 	Path             string
 	SkipGitSuffix    bool
+	// HTTPClient performs the Git protocol requests. When nil, a client that refuses to
+	// connect to loopback, private, link-local and unspecified addresses is used.
+	HTTPClient *http.Client
 }
+
+var defaultHTTPClient = repository.NewRestrictedHTTPClient(repository.Allowlist{})
 
 // Make sure all public functions of this struct call the (*gitRepository).logger function, to ensure the Git repo details are included.
 type gitRepository struct {
@@ -67,7 +72,11 @@ func NewRepository(
 	metrics *repository.OperationMetrics,
 	clientMetrics *ClientMetrics,
 ) (GitRepository, error) {
-	opts := []options.Option{options.WithCapabilityNegotiation()}
+	httpClient := gitConfig.HTTPClient
+	if httpClient == nil {
+		httpClient = defaultHTTPClient
+	}
+	opts := []options.Option{options.WithCapabilityNegotiation(), options.WithHTTPClient(httpClient)}
 	if gitConfig.SkipGitSuffix {
 		opts = append(opts, options.WithoutGitSuffix())
 	}

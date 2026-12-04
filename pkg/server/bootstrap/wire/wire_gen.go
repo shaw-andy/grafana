@@ -8,8 +8,7 @@ package wire
 import (
 	"context"
 	"github.com/grafana/grafana/apps/advisor/pkg/app/checkregistry"
-	github2 "github.com/grafana/grafana/apps/provisioning/pkg/connection/github"
-	"github.com/grafana/grafana/apps/provisioning/pkg/repository/github"
+	"github.com/grafana/grafana/apps/provisioning/pkg/connection/github"
 	"github.com/grafana/grafana/pkg/api"
 	"github.com/grafana/grafana/pkg/api/avatar"
 	"github.com/grafana/grafana/pkg/api/routing"
@@ -979,13 +978,13 @@ func Initialize(ctx context.Context, cfg *setting.Cfg, opts server.Options, apiO
 	v11 := extras.ProvideProvisioningExtraAPIs(webhookExtraBuilder)
 	pullRequestWorker := pullrequest.ProvidePullRequestWorker(cfg, renderingService, resourceClient, eventualRestConfigProvider, registerer)
 	v12 := extras.ProvideExtraWorkers(pullRequestWorker)
-	factory := github.ProvideFactory()
+	factory := extras.ProvideGithubRepositoryFactory(cfg)
 	v13 := extras.ProvideProvisioningOSSRepositoryExtras(cfg, decryptService, factory, webhookExtraBuilder, registerer)
 	repositoryFactory, err := extras.ProvideFactoryFromConfig(cfg, tracingService, v13)
 	if err != nil {
 		return nil, err
 	}
-	githubFactory := github2.ProvideFactory()
+	githubFactory := github.ProvideFactory()
 	v14 := extras.ProvideProvisioningOSSConnectionExtras(cfg, decryptService, githubFactory, factory, registerer)
 	connectionFactory, err := extras.ProvideConnectionFactoryFromConfig(cfg, tracingService, v14)
 	if err != nil {
@@ -1755,13 +1754,13 @@ func InitializeForTest(ctx context.Context, t sqlutil.ITestDB, testingT interfac
 	v11 := extras.ProvideProvisioningExtraAPIs(webhookExtraBuilder)
 	pullRequestWorker := pullrequest.ProvidePullRequestWorker(cfg, renderingService, resourceClient, eventualRestConfigProvider, registerer)
 	v12 := extras.ProvideExtraWorkers(pullRequestWorker)
-	factory := github.ProvideFactory()
+	factory := extras.ProvideGithubRepositoryFactory(cfg)
 	v13 := extras.ProvideProvisioningOSSRepositoryExtras(cfg, decryptService, factory, webhookExtraBuilder, registerer)
 	repositoryFactory, err := extras.ProvideFactoryFromConfig(cfg, tracingService, v13)
 	if err != nil {
 		return nil, err
 	}
-	githubFactory := github2.ProvideFactory()
+	githubFactory := github.ProvideFactory()
 	v14 := extras.ProvideProvisioningOSSConnectionExtras(cfg, decryptService, githubFactory, factory, registerer)
 	connectionFactory, err := extras.ProvideConnectionFactoryFromConfig(cfg, tracingService, v14)
 	if err != nil {
