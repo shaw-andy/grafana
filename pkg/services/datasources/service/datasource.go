@@ -57,6 +57,7 @@ type Service struct {
 	features                  featuremgmt.FeatureToggles
 	permissionsService        accesscontrol.DatasourcePermissionsService
 	ac                        accesscontrol.AccessControl
+	quotaService              quota.Service
 	logger                    log.Logger
 	db                        db.DB
 	pluginStore               pluginstore.Store
@@ -98,6 +99,7 @@ func ProvideService(
 		features:                  features,
 		permissionsService:        datasourcePermissionsService,
 		ac:                        ac,
+		quotaService:              quotaService,
 		logger:                    dslogger,
 		db:                        db,
 		pluginStore:               pluginStore,
@@ -381,6 +383,10 @@ func (s *Service) AddDataSource(ctx context.Context, cmd *datasources.AddDataSou
 
 	var dataSource *datasources.DataSource
 	err = s.db.InTransaction(ctx, func(ctx context.Context) error {
+		if err := s.checkQuotaForCreate(ctx, cmd.OrgID); err != nil {
+			return err
+		}
+
 		var err error
 
 		cmd.EncryptedSecureJsonData = make(map[string][]byte)
@@ -428,6 +434,39 @@ func (s *Service) AddDataSource(ctx context.Context, cmd *datasources.AddDataSou
 	}
 
 	return dataSource, nil
+}
+
+const dataSourceCreateLock = "datasources.create.quota"
+
+// checkQuotaForCreate must run first in the transaction that inserts the data
+// source. It upserts one fixed server_lock row, which holds that row's write
+// lock until commit, so concurrent creates in any org and on any instance wait
+// here and then count usage that includes every data source committed before them.
+func (s *Service) checkQuotaForCreate(ctx context.Context, orgID int64) error {
+	if !s.cfg.Quota.Enabled {
+		return nil
+	}
+
+	err := s.db.WithDbSession(ctx, func(sess *db.Session) error {
+		upsertSQL := s.db.GetDialect().UpsertSQL(
+			"server_lock",
+			[]string{"operation_uid"},
+			[]string{"operation_uid", "version", "last_execution"})
+		_, err := sess.SQL(upsertSQL, dataSourceCreateLock, 0, time.Now().Unix()).Query()
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	reached, err := s.quotaService.CheckQuotaReached(ctx, datasources.QuotaTargetSrv, &quota.ScopeParameters{OrgID: orgID})
+	if err != nil {
+		return err
+	}
+	if reached {
+		return datasources.ErrDataSourceQuotaReached.Errorf("data source quota reached for org %d", orgID)
+	}
+	return nil
 }
 
 // This will valid validate the instance settings return a version that is safe to be saved
