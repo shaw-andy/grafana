@@ -36,7 +36,8 @@ export const mergeTransformer: DataTransformerInfo<MergeTransformerOptions> = {
         }
 
         const fieldNames = new Set<string>();
-        const fieldIndexByName: Record<string, Record<number, number>> = {};
+        // Field names and cell values come from query data, so a normal object would let `__proto__` resolve to Object.prototype.
+        const fieldIndexByName: Record<string, Record<number, number>> = Object.create(null);
         const fieldNamesForKey: string[] = [];
         const dataFrame = new MutableDataFrame({
           refId: `${DataTransformerID.merge}-${data.map((frame) => frame.refId).join('-')}`,
@@ -71,7 +72,7 @@ export const mergeTransformer: DataTransformerInfo<MergeTransformerOptions> = {
           return dataFrames;
         }
 
-        const valuesByKey: Record<string, Array<Record<string, unknown>>> = {};
+        const valuesByKey: Record<string, Array<Record<string, unknown>>> = Object.create(null);
         const valuesInOrder: ValuePointer[] = [];
         const keyFactory = createKeyFactory(data, fieldIndexByName, fieldNamesForKey);
         const valueMapper = createValueMapper(data, fieldNames, fieldIndexByName);
@@ -155,7 +156,7 @@ const createValueMapper = (
   fieldIndexByName: Record<string, Record<number, number>>
 ) => {
   return (frameIndex: number, valueIndex: number) => {
-    const value: Record<string, unknown> = {};
+    const value: Record<string, unknown> = Object.create(null);
     const fieldNames = Array.from(fieldByName);
 
     for (const fieldName of fieldNames) {

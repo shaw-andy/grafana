@@ -83,18 +83,21 @@ export const groupingToMatrixTransformer: DataTransformerInfo<GroupingToMatrixTr
         const columnValues = uniqueValues(keyColumnField.values);
         const rowValues = uniqueValues(keyRowField.values);
 
-        const matrixValues: { [key: string]: { [key: string]: unknown } } = {};
+        // Cell values are untrusted query data, so they must never be used as property names on plain objects.
+        const matrixValues = new Map<unknown, Map<unknown, unknown>>();
 
         for (let index = 0; index < valueField.values.length; index++) {
           const columnName = keyColumnField.values[index];
           const rowName = keyRowField.values[index];
           const value = valueField.values[index];
 
-          if (!matrixValues[columnName]) {
-            matrixValues[columnName] = {};
+          let column = matrixValues.get(columnName);
+          if (!column) {
+            column = new Map();
+            matrixValues.set(columnName, column);
           }
 
-          matrixValues[columnName][rowName] = value;
+          column.set(rowName, value);
         }
 
         const fields: Field[] = [
@@ -107,12 +110,12 @@ export const groupingToMatrixTransformer: DataTransformerInfo<GroupingToMatrixTr
         ];
 
         for (const columnName of columnValues) {
+          const column = matrixValues.get(columnName);
           let values = [];
           for (const rowName of rowValues) {
             // nested dataframes need to be undefined when empty
             const value =
-              matrixValues[columnName][rowName] ??
-              (valueField.type === FieldType.frame ? undefined : getSpecialValue(emptyValue));
+              column?.get(rowName) ?? (valueField.type === FieldType.frame ? undefined : getSpecialValue(emptyValue));
             values.push(value);
           }
 
