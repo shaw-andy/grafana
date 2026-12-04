@@ -1,10 +1,12 @@
 package quotaimpl
 
 import (
+	"context"
 	"fmt"
 	"time"
 
 	"github.com/grafana/grafana/pkg/infra/log"
+	"github.com/grafana/grafana/pkg/infra/serverlock"
 	"github.com/grafana/grafana/pkg/services/quota"
 	"github.com/grafana/grafana/pkg/services/sqlstore"
 	"github.com/grafana/grafana/pkg/storage/legacysql"
@@ -15,11 +17,17 @@ type store interface {
 	Get(ctx quota.Context, scopeParams *quota.ScopeParameters) (*quota.Map, error)
 	Update(ctx quota.Context, cmd *quota.UpdateQuotaCmd) error
 	DeleteByUser(quota.Context, int64) error
+	// Lock serializes quota reservations for targetSrv until the transaction carried by ctx ends.
+	Lock(ctx context.Context, targetSrv quota.TargetSrv) error
 }
 
 type sqlStore struct {
 	sql    legacysql.LegacyDatabaseProvider
 	logger log.Logger
+}
+
+func (ss *sqlStore) Lock(ctx context.Context, targetSrv quota.TargetSrv) error {
+	return serverlock.LockInTransaction(ctx, ss.sql, "quota:"+string(targetSrv))
 }
 
 type deleteByUserQuery struct {
