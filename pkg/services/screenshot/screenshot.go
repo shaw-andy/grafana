@@ -118,6 +118,10 @@ func (s *HeadlessScreenshotService) Take(ctx context.Context, opts ScreenshotOpt
 			},
 			ConcurrentLimit: s.cfg.RendererConcurrentRequestLimit,
 			Path:            u.String(),
+			// Alert screenshots are taken by Grafana itself and must stay on disk
+			// for notifications, so they are bounded by max_concurrent_screenshots
+			// and the screenshot cache instead.
+			SkipRetentionQuota: true,
 		},
 		ErrorOpts: rendering.ErrorOpts{
 			ErrorConcurrentLimitReached: true,
