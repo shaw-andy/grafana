@@ -42,6 +42,7 @@ type store interface {
 	Search(context.Context, *org.SearchOrgsQuery) ([]*org.OrgDTO, error)
 	CreateWithMember(context.Context, *org.CreateOrgCommand) (*org.Org, error)
 	AddOrgUser(context.Context, *org.AddOrgUserCommand) error
+	IsServiceAccount(ctx context.Context, userID int64) (bool, error)
 	UpdateOrgUser(context.Context, *org.UpdateOrgUserCommand) error
 	GetByID(context.Context, *org.GetOrgByIDQuery) (*org.Org, error)
 	GetByName(context.Context, *org.GetOrgByNameQuery) (*org.Org, error)
@@ -558,6 +559,21 @@ func getUserByID(dbHelper *legacysql.LegacyDatabaseHelper, sess *db.Session, use
 	var usr user.User
 	exists, err := sess.SQL(querySQL, query.GetArgs()...).Get(&usr)
 	return usr, exists, err
+}
+
+func (ss *sqlStore) IsServiceAccount(ctx context.Context, userID int64) (bool, error) {
+	dbHelper, err := ss.sql(ctx)
+	if err != nil {
+		return false, fmt.Errorf("get legacy DB: %w", err)
+	}
+
+	var isServiceAccount bool
+	err = dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
+		usr, _, err := getUserByID(dbHelper, sess, userID, false)
+		isServiceAccount = usr.IsServiceAccount
+		return err
+	})
+	return isServiceAccount, err
 }
 
 func (ss *sqlStore) AddOrgUser(ctx context.Context, cmd *org.AddOrgUserCommand) error {

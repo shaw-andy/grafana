@@ -129,6 +129,10 @@ func (f *FakeOrgStore) AddOrgUser(ctx context.Context, cmd *org.AddOrgUserComman
 	return f.ExpectedError
 }
 
+func (f *FakeOrgStore) IsServiceAccount(ctx context.Context, userID int64) (bool, error) {
+	return false, f.ExpectedError
+}
+
 func (f *FakeOrgStore) UpdateOrgUser(ctx context.Context, cmd *org.UpdateOrgUserCommand) error {
 	return f.ExpectedError
 }

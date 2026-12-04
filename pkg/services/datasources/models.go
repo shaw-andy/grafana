@@ -184,6 +184,9 @@ type AddDataSourceCommand struct {
 	ReadOnly                bool              `json:"-"`
 	EncryptedSecureJsonData map[string][]byte `json:"-"`
 	UpdateSecretFn          UpdateSecretFn    `json:"-"`
+	// SkipQuota is set by file provisioning: data sources configured by the server administrator
+	// are created even when the data source quota has been reached.
+	SkipQuota bool `json:"-"`
 	// BeforeSave runs after a UID is assigned (client-provided or generated)
 	// and before insert, in the same DB transaction. Used for fields that must
 	// bind to the final UID (e.g. grafanaExternalId).

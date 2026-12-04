@@ -15,9 +15,11 @@ import (
 )
 
 type Service struct {
-	store store
-	cfg   *setting.Cfg
-	log   log.Logger
+	store        store
+	sql          legacysql.LegacyDatabaseProvider
+	quotaService quota.Service
+	cfg          *setting.Cfg
+	log          log.Logger
 }
 
 func ProvideService(sql legacysql.LegacyDatabaseProvider, cfg *setting.Cfg, quotaService quota.Service) (org.Service, error) {
@@ -28,8 +30,10 @@ func ProvideService(sql legacysql.LegacyDatabaseProvider, cfg *setting.Cfg, quot
 			log: log,
 			cfg: cfg,
 		},
-		cfg: cfg,
-		log: log,
+		sql:          sql,
+		quotaService: quotaService,
+		cfg:          cfg,
+		log:          log,
 	}
 
 	defaultLimits, err := readQuotaConfig(cfg)
@@ -130,7 +134,24 @@ func (s *Service) GetByName(ctx context.Context, query *org.GetOrgByNameQuery) (
 
 // TODO: refactor service to call store CRUD method
 func (s *Service) CreateWithMember(ctx context.Context, cmd *org.CreateOrgCommand) (*org.Org, error) {
-	return s.store.CreateWithMember(ctx, cmd)
+	var result *org.Org
+	err := s.inTransaction(ctx, func(ctx context.Context) error {
+		if err := s.quotaService.ReserveQuota(ctx, quota.TargetSrv(org.QuotaTargetSrv), &quota.ScopeParameters{UserID: cmd.UserID}); err != nil {
+			return err
+		}
+		var err error
+		result, err = s.store.CreateWithMember(ctx, cmd)
+		return err
+	})
+	return result, err
+}
+
+func (s *Service) inTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
+	dbHelper, err := s.sql(ctx)
+	if err != nil {
+		return fmt.Errorf("get legacy DB: %w", err)
+	}
+	return dbHelper.DB.InTransaction(ctx, fn)
 }
 
 // TODO: refactor service to call store CRUD method
@@ -173,7 +194,25 @@ func (s *Service) GetOrCreate(ctx context.Context, orgName string) (int64, error
 
 // TODO: refactor service to call store CRUD method
 func (s *Service) AddOrgUser(ctx context.Context, cmd *org.AddOrgUserCommand) error {
-	return s.store.AddOrgUser(ctx, cmd)
+	// Service accounts are not counted as organization users. Without AllowAddingServiceAccount
+	// the store refuses them, so only that case needs to look the user up.
+	countsTowardQuota := true
+	if cmd.AllowAddingServiceAccount {
+		isServiceAccount, err := s.store.IsServiceAccount(ctx, cmd.UserID)
+		if err != nil {
+			return err
+		}
+		countsTowardQuota = !isServiceAccount
+	}
+
+	return s.inTransaction(ctx, func(ctx context.Context) error {
+		if countsTowardQuota {
+			if err := s.quotaService.ReserveQuota(ctx, quota.TargetSrv(org.QuotaTargetSrv), &quota.ScopeParameters{OrgID: cmd.OrgID}, quota.Target(org.OrgUserQuotaTarget)); err != nil {
+				return err
+			}
+		}
+		return s.store.AddOrgUser(ctx, cmd)
+	})
 }
 
 // TODO: refactor service to call store CRUD method

@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/login"
 	"github.com/grafana/grafana/pkg/services/org"
+	"github.com/grafana/grafana/pkg/services/quota"
 	"github.com/grafana/grafana/pkg/services/searchusers/sortopts"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/util"
@@ -94,6 +95,9 @@ func (hs *HTTPServer) addOrgUserHelper(c *contextmodel.ReqContext, cmd org.AddOr
 				"message": "User is already member of this organization",
 				"userId":  cmd.UserID,
 			})
+		}
+		if errors.Is(err, quota.ErrQuotaReached) {
+			return response.Error(http.StatusForbidden, "Quota reached", err)
 		}
 		return response.Error(http.StatusInternalServerError, "Could not add user to organization", err)
 	}

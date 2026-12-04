@@ -224,6 +224,7 @@ func createInsertCommand(ds *upsertDataSourceFromConfig) *datasources.AddDataSou
 		ReadOnly:        !ds.Editable,
 		UID:             ds.UID,
 		IsPrunable:      ds.IsPrunable,
+		SkipQuota:       true,
 	}
 
 	if cmd.UID == "" {
