@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/live/orgchannel"
 	"github.com/grafana/grafana/pkg/services/live/pipeline"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/plugincontext"
+	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginstore"
 )
 
 type ChannelLocalPublisher struct {
@@ -64,12 +65,14 @@ func (p *NumLocalSubscribersGetter) GetNumLocalSubscribers(channelID string) (in
 type ContextGetter struct {
 	pluginContextProvider *plugincontext.Provider
 	dataSourceCache       datasources.CacheService
+	pluginStore           pluginstore.Store
 }
 
-func NewContextGetter(pluginContextProvider *plugincontext.Provider, dataSourceCache datasources.CacheService) *ContextGetter {
+func NewContextGetter(pluginContextProvider *plugincontext.Provider, dataSourceCache datasources.CacheService, pluginStore pluginstore.Store) *ContextGetter {
 	return &ContextGetter{
 		pluginContextProvider: pluginContextProvider,
 		dataSourceCache:       dataSourceCache,
+		pluginStore:           pluginStore,
 	}
 }
 
@@ -82,5 +85,27 @@ func (g *ContextGetter) GetPluginContext(ctx context.Context, user identity.Requ
 	if err != nil {
 		return backend.PluginContext{}, fmt.Errorf("%v: %w", "Failed to get datasource", err)
 	}
+	// The stream was bound to pluginID when it was set up. If the uid now resolves
+	// to a datasource of another type, its settings must not reach that plugin.
+	if !g.isSamePlugin(ctx, pluginID, ds.Type) {
+		return backend.PluginContext{}, fmt.Errorf("datasource %q is not handled by plugin %q: %w", datasourceUID, pluginID, datasources.ErrDataSourceNotFound)
+	}
 	return g.pluginContextProvider.GetWithDataSource(ctx, pluginID, user, ds)
+}
+
+// isSamePlugin compares plugin ids after alias resolution, since a stream may
+// hold either the datasource type or the canonical id of its plugin.
+func (g *ContextGetter) isSamePlugin(ctx context.Context, pluginID string, datasourceType string) bool {
+	if pluginID == datasourceType {
+		return true
+	}
+	p, ok := g.pluginStore.Plugin(ctx, pluginID)
+	if !ok {
+		return false
+	}
+	dsPlugin, ok := g.pluginStore.Plugin(ctx, datasourceType)
+	if !ok {
+		return false
+	}
+	return p.ID == dsPlugin.ID
 }
