@@ -360,4 +360,116 @@ describe('Grouping to Matrix', () => {
       expect(processed[0].fields).toMatchSnapshot();
     });
   });
+
+  it('keeps a pivoted __proto__ column off Object.prototype', async () => {
+    const marker = 'pivotInherited';
+    const cfg: DataTransformerConfig<GroupingToMatrixTransformerOptions> = {
+      id: DataTransformerID.groupingToMatrix,
+      options: {
+        columnField: 'Column',
+        rowField: 'Row',
+        valueField: 'Value',
+      },
+    };
+
+    const series = toDataFrame({
+      name: 'A',
+      fields: [
+        { name: 'Column', type: FieldType.string, values: ['host-a', '__proto__'] },
+        { name: 'Row', type: FieldType.string, values: ['cpu', marker] },
+        { name: 'Value', type: FieldType.string, values: ['ok', 'attacker-controlled'] },
+      ],
+    });
+
+    try {
+      await expect(transformDataFrame([cfg], [series])).toEmitValuesWith((received) => {
+        const processed = received[0];
+        const created: Record<string, unknown> = {};
+        const inherited = created[marker];
+        if (inherited !== undefined || Object.prototype.hasOwnProperty(marker)) {
+          throw new Error(`pivoted column __proto__ wrote ${String(inherited)} onto Object.prototype`);
+        }
+
+        const host = processed[0].fields.find((field: Field) => field.name === 'host-a');
+        expect(host?.values).toEqual(['ok', '']);
+        expect(created[marker]).toBeUndefined();
+      });
+    } finally {
+      delete (Object.prototype as Record<string, unknown>)[marker];
+    }
+  });
+
+  it('keeps Object.prototype.toString callable when a pivoted row is named toString', async () => {
+    const originalToString = Object.prototype.toString;
+    const cfg: DataTransformerConfig<GroupingToMatrixTransformerOptions> = {
+      id: DataTransformerID.groupingToMatrix,
+      options: {
+        columnField: 'Column',
+        rowField: 'Row',
+        valueField: 'Value',
+      },
+    };
+
+    const series = toDataFrame({
+      name: 'A',
+      fields: [
+        { name: 'Column', type: FieldType.string, values: ['host-a', '__proto__'] },
+        { name: 'Row', type: FieldType.string, values: ['cpu', 'toString'] },
+        { name: 'Value', type: FieldType.string, values: ['ok', 'not-a-function'] },
+      ],
+    });
+
+    try {
+      await expect(transformDataFrame([cfg], [series])).toEmitValuesWith((received) => {
+        const created: Record<string, unknown> = {};
+        if (typeof created.toString !== 'function') {
+          throw new Error('pivoted row toString replaced Object.prototype.toString');
+        }
+        const text = (created.toString as () => string).call(created);
+        if (text !== '[object Object]') {
+          throw new Error(`Object.prototype.toString returned ${text}`);
+        }
+
+        const processed = received[0];
+        const host = processed[0].fields.find((field: Field) => field.name === 'host-a');
+        expect(host?.values).toEqual(['ok', '']);
+      });
+    } finally {
+      Object.prototype.toString = originalToString;
+    }
+  });
+
+  it('keeps constructor and prototype cell names from replacing Object.prototype', async () => {
+    const originalPrototype = Object.prototype;
+    const cfg: DataTransformerConfig<GroupingToMatrixTransformerOptions> = {
+      id: DataTransformerID.groupingToMatrix,
+      options: {
+        columnField: 'Column',
+        rowField: 'Row',
+        valueField: 'Value',
+      },
+    };
+
+    const series = toDataFrame({
+      name: 'A',
+      fields: [
+        { name: 'Column', type: FieldType.string, values: ['host-a', 'constructor'] },
+        { name: 'Row', type: FieldType.string, values: ['cpu', 'prototype'] },
+        { name: 'Value', type: FieldType.string, values: ['ok', 'replaced'] },
+      ],
+    });
+
+    await expect(transformDataFrame([cfg], [series])).toEmitValuesWith((received) => {
+      const processed = received[0];
+      if (!Array.isArray(processed)) {
+        throw new Error(
+          `grouping to matrix did not return frames for constructor/prototype cells: ${String(processed)}`
+        );
+      }
+      const host = processed[0].fields.find((field: Field) => field.name === 'host-a');
+      expect(host?.values).toEqual(['ok', '']);
+      expect(Object.getPrototypeOf({})).toBe(originalPrototype);
+      expect(({} as Record<string, unknown>).prototype).toBeUndefined();
+    });
+  });
 });
