@@ -18,6 +18,10 @@ func Convert_V2_to_V2beta1(in *dashv2.Dashboard, out *dashv2beta1.Dashboard, sco
 	out.APIVersion = dashv2beta1.APIVERSION
 	out.Kind = in.Kind
 
+	if err := dashv2.ValidateLayoutNesting(in.Spec.Layout); err != nil {
+		return err
+	}
+
 	specJSON, err := json.Marshal(in.Spec)
 	if err != nil {
 		return fmt.Errorf("failed to marshal v2 spec: %w", err)
