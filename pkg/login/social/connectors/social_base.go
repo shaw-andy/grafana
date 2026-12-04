@@ -31,6 +31,7 @@ import (
 	"github.com/grafana/grafana/pkg/login/social"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/org"
+	"github.com/grafana/grafana/pkg/services/ssosettings"
 	"github.com/grafana/grafana/pkg/services/ssosettings/validation"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/util"
@@ -491,6 +492,22 @@ func getRoleFromSearch(role string) (org.RoleType, bool) {
 	}
 
 	return org.RoleType(cases.Title(language.Und).String(role)), false
+}
+
+// ValidateCommonOAuthSettings runs the checks every OAuth connector's Validate
+// runs, including the server-admin-only fields, without the provider-specific ones.
+func ValidateCommonOAuthSettings(settings map[string]any, oldSettings map[string]any, requester identity.Requester) error {
+	info, err := CreateOAuthInfoFromKeyValues(settings)
+	if err != nil {
+		return ssosettings.ErrInvalidSettings.Errorf("SSO settings map cannot be converted to OAuthInfo: %v", err)
+	}
+
+	oldInfo, err := CreateOAuthInfoFromKeyValues(oldSettings)
+	if err != nil {
+		oldInfo = &social.OAuthInfo{}
+	}
+
+	return validateInfo(info, oldInfo, requester)
 }
 
 func validateInfo(info *social.OAuthInfo, oldInfo *social.OAuthInfo, requester identity.Requester) error {

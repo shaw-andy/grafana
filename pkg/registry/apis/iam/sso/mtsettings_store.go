@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -17,10 +18,13 @@ import (
 	"k8s.io/apiserver/pkg/registry/rest"
 
 	common "github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	iamv0 "github.com/grafana/grafana/pkg/apis/iam/v0alpha1"
 	"github.com/grafana/grafana/pkg/login/social"
+	"github.com/grafana/grafana/pkg/login/social/connectors"
 	settingsvc "github.com/grafana/grafana/pkg/services/setting"
 	"github.com/grafana/grafana/pkg/services/ssosettings"
+	ssomodels "github.com/grafana/grafana/pkg/services/ssosettings/models"
 	"github.com/grafana/grafana/pkg/setting"
 )
 
@@ -38,6 +42,24 @@ var (
 // defaultsProvider exposes per-provider default setting values.
 type defaultsProvider interface {
 	GetDefaults(provider string) map[string]any
+}
+
+// providerValidator runs the checks the SSO settings service runs before an
+// upsert: the provider must be configurable and its connector must accept the
+// settings for the requester, including the server-admin-only fields.
+type providerValidator interface {
+	ValidateProviderSettings(ctx context.Context, settings ssomodels.SSOSettings, oldSettings ssomodels.SSOSettings, requester identity.Requester) error
+}
+
+// defaultConfigurableProviders mirrors [sso_settings] configurable_providers in
+// conf/defaults.ini. It only applies when the store has no providerValidator.
+var defaultConfigurableProviders = map[string]bool{
+	social.GitHubProviderName:       true,
+	social.GitlabProviderName:       true,
+	social.GoogleProviderName:       true,
+	social.GenericOAuthProviderName: true,
+	social.AzureADProviderName:      true,
+	social.OktaProviderName:         true,
 }
 
 // MTSettingsStore backs the SSOSetting kind with MT-Settings: a provider's blob
@@ -134,10 +156,28 @@ func (s *MTSettingsStore) Create(ctx context.Context, obj runtime.Object, create
 		}
 	}
 
-	section := sectionFor(ssoSetting.Name)
+	provider := ssoSetting.Name
+	var stored map[string]any
+	current, err := s.get(ctx, provider)
+	switch {
+	case err == nil:
+		stored = current.Spec.Settings.Object
+	case !apierrors.IsNotFound(err):
+		return nil, err
+	}
+
+	section := sectionFor(provider)
 	desired := ssoSetting.Spec.Settings.UnstructuredContent()
 	resolveSecrets(desired, nil)
-	desired = s.withProviderDefaults(ssoSetting.Name, desired)
+	desired = s.withProviderDefaults(provider, desired)
+
+	// Create does not prune, so keys the request omits keep their stored value.
+	effective := make(map[string]any, len(stored)+len(desired))
+	maps.Copy(effective, stored)
+	maps.Copy(effective, desired)
+	if err := s.validateProvider(ctx, provider, effective, stored); err != nil {
+		return nil, err
+	}
 	for key, val := range desired {
 		if err := s.writer.Upsert(ctx, &settingsvc.Setting{Section: section, Key: key, Value: valueToString(val)}); err != nil {
 			return nil, apierrors.NewInternalError(err)
@@ -146,7 +186,41 @@ func (s *MTSettingsStore) Create(ctx context.Context, obj runtime.Object, create
 
 	// Re-read so the response is the stored projection, not an echo of the
 	// request (which omits default-layer keys and never sets Spec.Source).
-	return s.Get(ctx, ssoSetting.Name, &metav1.GetOptions{})
+	return s.Get(ctx, provider, &metav1.GetOptions{})
+}
+
+// validateProvider runs the provider validation the legacy upsert path runs, so
+// writes that skip the legacy store get the same configurable-provider and
+// server-admin checks. stored is the provider's current settings, or nil when
+// it has none.
+func (s *MTSettingsStore) validateProvider(ctx context.Context, provider string, desired, stored map[string]any) error {
+	requester, err := identity.GetRequester(ctx)
+	if err != nil || requester == nil {
+		return apierrors.NewUnauthorized("cannot write sso settings without an identity")
+	}
+
+	// Settings decode case-insensitively, so two keys that differ only by case
+	// would let the validator and the stored rows disagree on a value.
+	seen := make(map[string]string, len(desired))
+	for key := range desired {
+		folded := strings.ToLower(key)
+		if other, ok := seen[folded]; ok {
+			return apierrors.NewBadRequest(fmt.Sprintf("settings keys %q and %q differ only by case", other, key))
+		}
+		seen[folded] = key
+	}
+
+	if v, ok := s.defaults.(providerValidator); ok {
+		return v.ValidateProviderSettings(ctx,
+			ssomodels.SSOSettings{Provider: provider, Settings: desired},
+			ssomodels.SSOSettings{Provider: provider, Settings: stored},
+			requester)
+	}
+
+	if !defaultConfigurableProviders[provider] {
+		return ssosettings.ErrNotConfigurable
+	}
+	return connectors.ValidateCommonOAuthSettings(desired, stored, requester)
 }
 
 // List implements rest.Lister. It assembles one SSOSetting per configured
@@ -206,8 +280,8 @@ func ssoSectionsSelector() metav1.LabelSelector {
 // Update implements rest.Updater with the desired-state reconcile: upsert every
 // desired key FIRST, then delete stale us-layer rows LAST, failing loud on any
 // error. Ordering guarantees a required value is never absent (worst case is a
-// recoverable duplicate), and re-applying the same blob converges. Validation
-// (e.g. "exactly one" mutually-exclusive variant) is enforced upstream, not here.
+// recoverable duplicate), and re-applying the same blob converges. Provider
+// validation runs before any key is written.
 func (s *MTSettingsStore) Update(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo, createValidation rest.ValidateObjectFunc, updateValidation rest.ValidateObjectUpdateFunc, forceAllowCreate bool, _ *metav1.UpdateOptions) (runtime.Object, bool, error) {
 	if s.reader == nil || s.writer == nil {
 		return nil, false, s.notImplemented("update", name)
@@ -234,6 +308,9 @@ func (s *MTSettingsStore) Update(ctx context.Context, name string, objInfo rest.
 	if !ok {
 		return nil, false, apierrors.NewBadRequest(fmt.Sprintf("expected an SSOSetting object, got %T", newObj))
 	}
+	if ssoSetting.Name != name {
+		return nil, false, apierrors.NewBadRequest(fmt.Sprintf("the name of the object (%s) does not match the name on the URL (%s)", ssoSetting.Name, name))
+	}
 
 	created := oldObj == nil
 	if created {
@@ -257,6 +334,9 @@ func (s *MTSettingsStore) Update(ctx context.Context, name string, objInfo rest.
 	}
 	resolveSecrets(desired, stored)
 	desired = s.withProviderDefaults(name, desired)
+	if err := s.validateProvider(ctx, name, desired, stored); err != nil {
+		return nil, false, err
+	}
 
 	// Upsert every desired key first — a required value is never removed before
 	// its replacement is durable.
