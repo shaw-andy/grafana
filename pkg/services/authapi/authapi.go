@@ -115,6 +115,8 @@ type Token struct {
 type DeleteTokenParams struct {
 	RequestID string
 	TokenID   string
+	// AccessPolicyID is the access policy the token must belong to for the delete to succeed.
+	AccessPolicyID string
 	// this is needed until we fully migrate from gcom to authapi
 	Region string
 }
@@ -362,6 +364,12 @@ func (client *AuthApiClient) CreateToken(ctx context.Context, params CreateToken
 }
 
 func (client *AuthApiClient) DeleteToken(ctx context.Context, params DeleteTokenParams) error {
+	// The client credential can delete tokens beyond the one the caller owns, so every delete
+	// must be scoped to a region and access policy.
+	if params.TokenID == "" || params.AccessPolicyID == "" || params.Region == "" {
+		return errors.New("deleting access token: token id, access policy id and region are required")
+	}
+
 	endpoint, err := url.JoinPath(client.cfg.ApiURL, "/v1/tokens", params.TokenID)
 	if err != nil {
 		return fmt.Errorf("building authapi tokens url: %w", err)
@@ -372,6 +380,10 @@ func (client *AuthApiClient) DeleteToken(ctx context.Context, params DeleteToken
 		return fmt.Errorf("creating http request: %w", err)
 	}
 
+	query := url.Values{}
+	query.Set("region", params.Region)
+	query.Set("accessPolicyId", params.AccessPolicyID)
+	request.URL.RawQuery = query.Encode()
 	request.Header.Set("x-request-id", params.RequestID)
 	request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", client.cfg.Token))
 

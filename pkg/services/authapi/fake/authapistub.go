@@ -63,7 +63,10 @@ func (client *AuthapiStub) CreateToken(_ context.Context, _ authapi.CreateTokenP
 	return token, nil
 }
 
-func (client *AuthapiStub) DeleteToken(_ context.Context, _ authapi.DeleteTokenParams) error {
+func (client *AuthapiStub) DeleteToken(_ context.Context, params authapi.DeleteTokenParams) error {
+	if client.Token == nil || client.Token.ID != params.TokenID || client.Token.AccessPolicyID != params.AccessPolicyID {
+		return fmt.Errorf("token id: %s %w", params.TokenID, authapi.ErrTokenNotFound)
+	}
 	client.Token = nil
 	return nil
 }

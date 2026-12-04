@@ -210,10 +210,17 @@ func (s *Service) GetToken(ctx context.Context) (authapi.TokenView, error) {
 
 	logger.Info("instance found", "slug", instance.Slug)
 
+	return s.findMigrationToken(ctx, instance)
+}
+
+func (s *Service) findMigrationToken(ctx context.Context, instance gcom.Instance) (authapi.TokenView, error) {
+	logger := s.log.FromContext(ctx)
+	requestID := tracing.TraceIDFromContext(ctx, false)
+
 	accessPolicyName := fmt.Sprintf("%s-%s", cloudMigrationAccessPolicyNamePrefix, s.cfg.StackID)
 	accessTokenName := fmt.Sprintf("%s-%s", cloudMigrationTokenNamePrefix, s.cfg.StackID)
 
-	timeoutCtx, cancel = context.WithTimeout(ctx, s.cfg.CloudMigration.ListTokensTimeout)
+	timeoutCtx, cancel := context.WithTimeout(ctx, s.cfg.CloudMigration.ListTokensTimeout)
 	defer cancel()
 	tokens, err := s.authApiService.ListTokens(timeoutCtx, authapi.ListTokenParams{
 		RequestID:        requestID,
@@ -376,16 +383,30 @@ func (s *Service) DeleteToken(ctx context.Context, tokenID string) error {
 	}
 	logger.Info("found instance", "instanceID", instance.ID)
 
+	token, err := s.findMigrationToken(ctx, instance)
+	if err != nil {
+		return err
+	}
+	if token.ID != tokenID {
+		return fmt.Errorf("token is not the cloud migration token of this instance: tokenID=%s %w", tokenID, cloudmigration.ErrTokenNotFound)
+	}
+
+	// The delete is scoped to the resolved token's region and access policy so the auth API
+	// refuses it if that id stopped being the migration token after the lookup.
 	timeoutCtx, cancel = context.WithTimeout(ctx, s.cfg.CloudMigration.DeleteTokenTimeout)
 	defer cancel()
 	if err := s.authApiService.DeleteToken(timeoutCtx, authapi.DeleteTokenParams{
-		RequestID: tracing.TraceIDFromContext(ctx, false),
-		TokenID:   tokenID,
-		Region:    instance.RegionSlug,
-	}); err != nil && !errors.Is(err, gcom.ErrTokenNotFound) {
-		return fmt.Errorf("deleting cloud migration token: tokenID=%s %w", tokenID, err)
+		RequestID:      requestID,
+		TokenID:        token.ID,
+		AccessPolicyID: token.AccessPolicyID,
+		Region:         instance.RegionSlug,
+	}); err != nil {
+		if errors.Is(err, authapi.ErrTokenNotFound) {
+			return fmt.Errorf("deleting cloud migration token: tokenID=%s %w", token.ID, cloudmigration.ErrTokenNotFound)
+		}
+		return fmt.Errorf("deleting cloud migration token: tokenID=%s %w", token.ID, err)
 	}
-	logger.Info("deleted cloud migration token", "tokenID", tokenID)
+	logger.Info("deleted cloud migration token", "tokenID", token.ID)
 	s.metrics.accessTokenDeleted.With(prometheus.Labels{"slug": s.cfg.Slug}).Inc()
 
 	return nil
