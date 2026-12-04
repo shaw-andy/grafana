@@ -1304,9 +1304,10 @@ func TestUpdateAlertRule(t *testing.T) {
 			_, err := service.UpdateAlertRule(context.Background(), u, *rule, models.ProvenanceToManagerProperties(groupProvenance))
 			require.NoError(t, err)
 
-			require.Len(t, ac.Calls, 2)
+			require.Len(t, ac.Calls, 3)
 			assert.Equal(t, "CanWriteAllRules", ac.Calls[0].Method)
-			assert.Equal(t, "AuthorizeRuleGroupWrite", ac.Calls[1].Method)
+			assert.Equal(t, "AuthorizeRuleRead", ac.Calls[1].Method)
+			assert.Equal(t, "AuthorizeRuleGroupWrite", ac.Calls[2].Method)
 
 			updates := ruleStore.GetRecordedCommands(func(cmd any) (any, bool) {
 				a, ok := cmd.([]models.UpdateRule)
@@ -1328,9 +1329,10 @@ func TestUpdateAlertRule(t *testing.T) {
 			_, err := service.UpdateAlertRule(context.Background(), u, *rule, models.ProvenanceToManagerProperties(groupProvenance))
 			require.ErrorIs(t, expectedErr, err)
 
-			require.Len(t, ac.Calls, 2)
+			require.Len(t, ac.Calls, 3)
 			assert.Equal(t, "CanWriteAllRules", ac.Calls[0].Method)
-			assert.Equal(t, "AuthorizeRuleGroupWrite", ac.Calls[1].Method)
+			assert.Equal(t, "AuthorizeRuleRead", ac.Calls[1].Method)
+			assert.Equal(t, "AuthorizeRuleGroupWrite", ac.Calls[2].Method)
 
 			updates := ruleStore.GetRecordedCommands(func(cmd any) (any, bool) {
 				a, ok := cmd.([]models.UpdateRule)
@@ -1524,9 +1526,10 @@ func TestDeleteAlertRule(t *testing.T) {
 			err := service.DeleteAlertRule(context.Background(), u, rule.UID, models.ProvenanceToManagerProperties(groupProvenance))
 			require.NoError(t, err)
 
-			require.Len(t, ac.Calls, 2)
+			require.Len(t, ac.Calls, 3)
 			assert.Equal(t, "CanWriteAllRules", ac.Calls[0].Method)
-			assert.Equal(t, "AuthorizeRuleGroupWrite", ac.Calls[1].Method)
+			assert.Equal(t, "AuthorizeRuleRead", ac.Calls[1].Method)
+			assert.Equal(t, "AuthorizeRuleGroupWrite", ac.Calls[2].Method)
 
 			deletes := getDeleteQueries(ruleStore)
 			require.Len(t, deletes, 1)
@@ -1545,9 +1548,10 @@ func TestDeleteAlertRule(t *testing.T) {
 			err := service.DeleteAlertRule(context.Background(), u, rule.UID, models.ProvenanceToManagerProperties(groupProvenance))
 			require.ErrorIs(t, err, expectedErr)
 
-			require.Len(t, ac.Calls, 2)
+			require.Len(t, ac.Calls, 3)
 			assert.Equal(t, "CanWriteAllRules", ac.Calls[0].Method)
-			assert.Equal(t, "AuthorizeRuleGroupWrite", ac.Calls[1].Method)
+			assert.Equal(t, "AuthorizeRuleRead", ac.Calls[1].Method)
+			assert.Equal(t, "AuthorizeRuleGroupWrite", ac.Calls[2].Method)
 
 			deletes := getDeleteQueries(ruleStore)
 			require.Empty(t, deletes)
@@ -1716,12 +1720,12 @@ func TestGetAlertRule(t *testing.T) {
 	}
 
 	t.Run("should authorize access to rule", func(t *testing.T) {
-		service, _, _, ac := initServiceWithData(t)
+		service, ruleStore, _, ac := initServiceWithData(t)
 
 		expected := errors.New("test")
 		ac.AuthorizeAccessInFolderFunc = func(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error {
 			assert.Equal(t, u, user)
-			assert.EqualValues(t, rule, namespaced)
+			assert.Equal(t, rule.NamespaceUID, namespaced.GetNamespaceUID())
 			return expected
 		}
 
@@ -1731,6 +1735,15 @@ func TestGetAlertRule(t *testing.T) {
 
 		assert.Len(t, ac.Calls, 1)
 		assert.Equal(t, "AuthorizeRuleRead", ac.Calls[0].Method)
+		assert.Empty(t, ruleStore.RecordedOps, "rule must not be loaded before authorization")
+
+		ac.Calls = nil
+		ac.AuthorizeAccessInFolderFunc = func(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error {
+			return accesscontrol.NewAuthorizationErrorGeneric("test")
+		}
+		_, _, err = service.GetAlertRule(context.Background(), u, rule.UID)
+		require.ErrorIs(t, err, accesscontrol.ErrAuthorizationBase)
+		require.NotContains(t, err.Error(), rule.NamespaceUID)
 
 		ac.Calls = nil
 		ac.AuthorizeAccessInFolderFunc = func(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error {
@@ -1750,12 +1763,7 @@ func TestGetAlertRule(t *testing.T) {
 		require.ErrorIs(t, err, models.ErrAlertRuleNotFound)
 
 		assert.Len(t, ac.Calls, 0)
-		require.IsType(t, ruleStore.RecordedOps[0], models.GetAlertRuleByUIDQuery{})
-		query := ruleStore.RecordedOps[0].(models.GetAlertRuleByUIDQuery)
-		assert.Equal(t, models.GetAlertRuleByUIDQuery{
-			OrgID: orgID,
-			UID:   "no-rule-uid",
-		}, query)
+		assert.Empty(t, ruleStore.RecordedOps)
 	})
 }
 

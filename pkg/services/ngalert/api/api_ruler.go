@@ -509,7 +509,7 @@ func (srv RulerSrv) performUpdateAlertRules(ctx context.Context, c *contextmodel
 
 		logger := srv.log.New("namespace_uid", groupKey.NamespaceUID, "group",
 			groupKey.RuleGroup, "org_id", groupKey.OrgID, "user_id", id, "userNamespace", userNamespace)
-		groupChanges, err := store.CalculateChanges(tranCtx, srv.store, groupKey, rules)
+		groupChanges, err := store.CalculateChanges(tranCtx, srv.store, authz.NewRuleNamespaceAuthorizer(srv.authz, c.SignedInUser), groupKey, rules)
 		if err != nil {
 			return err
 		}
@@ -785,16 +785,8 @@ func shouldValidate(delta store.RuleDelta) bool {
 // getAuthorizedRuleByUid fetches the rule by uid and checks whether the user is authorized to read it.
 // Returns rule identified by provided UID or ErrAuthorization if user is not authorized to access the rule.
 func (srv RulerSrv) getAuthorizedRuleByUid(ctx context.Context, c *contextmodel.ReqContext, ruleUID string) (ngmodels.AlertRule, error) {
-	q := ngmodels.GetAlertRuleByUIDQuery{
-		UID:   ruleUID,
-		OrgID: c.GetOrgID(),
-	}
-	var err error
-	rule, err := srv.store.GetAlertRuleByUID(ctx, &q)
+	rule, err := store.GetAuthorizedAlertRuleByUID(ctx, srv.store, authz.NewRuleNamespaceAuthorizer(srv.authz, c.SignedInUser), c.GetOrgID(), ruleUID)
 	if err != nil {
-		return ngmodels.AlertRule{}, err
-	}
-	if err := srv.authz.AuthorizeAccessInFolder(ctx, c.SignedInUser, rule); err != nil {
 		return ngmodels.AlertRule{}, err
 	}
 	return *rule, nil

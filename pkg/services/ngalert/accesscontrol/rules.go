@@ -2,6 +2,7 @@ package accesscontrol
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -160,6 +161,29 @@ func (r *RuleService) AuthorizeAccessInFolder(ctx context.Context, user identity
 	return r.HasAccessOrError(ctx, user, eval, func() string {
 		return fmt.Sprintf("access rules in folder '%s'", rule.GetNamespaceUID())
 	})
+}
+
+// NewRuleAccessDeniedError is returned when the user cannot read alert rules in the folder that stores the rule.
+// It names only the rule UID because the user is not allowed to learn which folder stores the rule.
+func NewRuleAccessDeniedError(ruleUID string) error {
+	return NewAuthorizationErrorGeneric(fmt.Sprintf("access alert rule '%s'", ruleUID))
+}
+
+type folderAccessAuthorizer interface {
+	AuthorizeAccessInFolder(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error
+}
+
+// NewRuleNamespaceAuthorizer returns a store.RuleNamespaceAuthorizer that permits only folders in which the user can read alert rules.
+func NewRuleNamespaceAuthorizer(authz folderAccessAuthorizer, user identity.Requester) store.RuleNamespaceAuthorizer {
+	return func(ctx context.Context, ruleUID, namespaceUID string) error {
+		if err := authz.AuthorizeAccessInFolder(ctx, user, models.NewNamespaceUID(namespaceUID)); err != nil {
+			if errors.Is(err, ErrAuthorizationBase) {
+				return NewRuleAccessDeniedError(ruleUID)
+			}
+			return err
+		}
+		return nil
+	}
 }
 
 // checkFolderAccessByFullpath checks permissions in-memory using fullpath UIDs.

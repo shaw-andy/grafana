@@ -85,8 +85,9 @@ func ValidateWrite(cfg config.RuntimeConfig) validation.ValidateFunc[*model.Rule
 				if !found {
 					return fmt.Errorf("rule %q does not exist", ruleUID)
 				}
+				// The referenced rule's folder is not named because the caller may not be allowed to read it.
 				if ruleRef.FolderUID != seqFolderUID {
-					return fmt.Errorf("rule %q is in folder %q but rule sequence is in folder %q: all rules must be in the same folder as the sequence", ruleUID, ruleRef.FolderUID, seqFolderUID)
+					return fmt.Errorf("rule %q is not in folder %q of the rule sequence: all rules must be in the same folder as the sequence", ruleUID, seqFolderUID)
 				}
 			}
 

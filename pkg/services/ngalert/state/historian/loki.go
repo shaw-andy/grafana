@@ -3,6 +3,7 @@ package historian
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -625,6 +626,9 @@ func (h *RemoteLokiBackend) getFolderUIDsForRuleFilter(ctx context.Context, quer
 	// intuitive to deny access in this case.
 	if !canReadAll {
 		if err := h.ac.AuthorizeAccessInFolder(ctx, query.SignedInUser, rule); err != nil {
+			if errors.Is(err, accesscontrol.ErrAuthorizationBase) {
+				return nil, accesscontrol.NewRuleAccessDeniedError(query.RuleUID)
+			}
 			return nil, err
 		}
 	}

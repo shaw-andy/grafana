@@ -33,7 +33,7 @@ func TestCalculateChanges(t *testing.T) {
 			submitted = append(submitted, &models.AlertRuleWithOptionals{AlertRule: rule})
 		}
 
-		changes, err := CalculateChanges(context.Background(), fakeStore, groupKey, submitted)
+		changes, err := CalculateChanges(context.Background(), fakeStore, allowAllNamespaces, groupKey, submitted)
 		require.NoError(t, err)
 
 		require.Len(t, changes.New, len(submitted))
@@ -58,7 +58,7 @@ func TestCalculateChanges(t *testing.T) {
 		fakeStore := fakes.NewRuleStore(t)
 		fakeStore.PutRule(context.Background(), inDatabase...)
 
-		changes, err := CalculateChanges(context.Background(), fakeStore, groupKey, make([]*models.AlertRuleWithOptionals, 0))
+		changes, err := CalculateChanges(context.Background(), fakeStore, allowAllNamespaces, groupKey, make([]*models.AlertRuleWithOptionals, 0))
 		require.NoError(t, err)
 
 		require.Equal(t, groupKey, changes.GroupKey)
@@ -89,7 +89,7 @@ func TestCalculateChanges(t *testing.T) {
 		fakeStore := fakes.NewRuleStore(t)
 		fakeStore.PutRule(context.Background(), inDatabase...)
 
-		changes, err := CalculateChanges(context.Background(), fakeStore, groupKey, submitted)
+		changes, err := CalculateChanges(context.Background(), fakeStore, allowAllNamespaces, groupKey, submitted)
 		require.NoError(t, err)
 
 		require.Equal(t, groupKey, changes.GroupKey)
@@ -127,7 +127,7 @@ func TestCalculateChanges(t *testing.T) {
 		fakeStore := fakes.NewRuleStore(t)
 		fakeStore.PutRule(context.Background(), inDatabase...)
 
-		changes, err := CalculateChanges(context.Background(), fakeStore, groupKey, submitted)
+		changes, err := CalculateChanges(context.Background(), fakeStore, allowAllNamespaces, groupKey, submitted)
 		require.NoError(t, err)
 
 		require.Empty(t, changes.Update)
@@ -191,7 +191,7 @@ func TestCalculateChanges(t *testing.T) {
 				expected := gen.With(simulateSubmitted, testCase.mutator).GenerateRef()
 				expected.UID = dbRule.UID
 				submitted := *expected
-				changes, err := CalculateChanges(context.Background(), fakeStore, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: submitted}})
+				changes, err := CalculateChanges(context.Background(), fakeStore, allowAllNamespaces, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: submitted}})
 				require.NoError(t, err)
 				require.Len(t, changes.Update, 1)
 				ch := changes.Update[0]
@@ -227,7 +227,7 @@ func TestCalculateChanges(t *testing.T) {
 			submitted = append(submitted, &models.AlertRuleWithOptionals{AlertRule: *rule, HasEditorSettings: true})
 		}
 
-		changes, err := CalculateChanges(context.Background(), fakeStore, groupKey, submitted)
+		changes, err := CalculateChanges(context.Background(), fakeStore, allowAllNamespaces, groupKey, submitted)
 		require.NoError(t, err)
 
 		require.Equal(t, groupKey, changes.GroupKey)
@@ -254,7 +254,7 @@ func TestCalculateChanges(t *testing.T) {
 		submitted := gen.With(gen.WithOrgID(orgId), simulateSubmitted).Generate()
 		require.NotEqual(t, "", submitted.UID)
 
-		diff, err := CalculateChanges(context.Background(), fakeStore, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: submitted}})
+		diff, err := CalculateChanges(context.Background(), fakeStore, allowAllNamespaces, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: submitted}})
 		require.NoError(t, err)
 
 		require.Len(t, diff.New, 1)
@@ -277,7 +277,7 @@ func TestCalculateChanges(t *testing.T) {
 		groupKey := models.GenerateGroupKey(orgId)
 		submitted := gen.With(gen.WithOrgID(orgId), simulateSubmitted, withoutUID).Generate()
 
-		_, err := CalculateChanges(context.Background(), fakeStore, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: submitted}})
+		_, err := CalculateChanges(context.Background(), fakeStore, allowAllNamespaces, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: submitted}})
 		require.ErrorIs(t, err, expectedErr)
 	})
 
@@ -294,9 +294,36 @@ func TestCalculateChanges(t *testing.T) {
 
 		groupKey := models.GenerateGroupKey(orgId)
 		submitted := gen.With(gen.WithOrgID(orgId), simulateSubmitted).Generate()
+		fakeStore.PutRule(context.Background(), gen.With(gen.WithOrgID(orgId), gen.WithUID(submitted.UID)).GenerateRef())
 
-		_, err := CalculateChanges(context.Background(), fakeStore, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: submitted}})
+		_, err := CalculateChanges(context.Background(), fakeStore, allowAllNamespaces, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: submitted}})
 		require.ErrorIs(t, err, expectedErr)
+	})
+
+	t.Run("should not load rule by UID from namespace that is not authorized", func(t *testing.T) {
+		fakeStore := fakes.NewRuleStore(t)
+		existing := gen.With(gen.WithOrgID(orgId)).GenerateRef()
+		fakeStore.PutRule(context.Background(), existing)
+		fakeStore.RecordedOps = nil
+
+		authzErr := errors.New("not authorized")
+		var authorizedUID, authorizedNamespace string
+		authorize := func(_ context.Context, ruleUID, namespaceUID string) error {
+			authorizedUID, authorizedNamespace = ruleUID, namespaceUID
+			return authzErr
+		}
+
+		groupKey := models.GenerateGroupKey(orgId)
+		submitted := gen.With(gen.WithOrgID(orgId), gen.WithGroupKey(groupKey), gen.WithUID(existing.UID), simulateSubmitted).Generate()
+
+		_, err := CalculateChanges(context.Background(), fakeStore, authorize, groupKey, []*models.AlertRuleWithOptionals{{AlertRule: submitted}})
+		require.ErrorIs(t, err, authzErr)
+		require.Equal(t, existing.UID, authorizedUID)
+		require.Equal(t, existing.NamespaceUID, authorizedNamespace)
+		for _, op := range fakeStore.RecordedOps {
+			_, isGroupLookup := op.(models.GetAlertRulesGroupByRuleUIDQuery)
+			require.False(t, isGroupLookup, "rule group was loaded before authorization")
+		}
 	})
 }
 
@@ -560,7 +587,7 @@ func TestCalculateRuleDelete(t *testing.T) {
 	fakeStore.Rules[rule.OrgID] = otherRules
 
 	t.Run("nil when a rule does not exist", func(t *testing.T) {
-		delta, err := CalculateRuleDelete(context.Background(), fakeStore, rule.GetKey())
+		delta, err := CalculateRuleDelete(context.Background(), fakeStore, allowAllNamespaces, rule.GetKey())
 		require.ErrorIs(t, err, models.ErrAlertRuleNotFound)
 		require.Nil(t, delta)
 	})
@@ -570,7 +597,7 @@ func TestCalculateRuleDelete(t *testing.T) {
 		groupRules = append(groupRules, rule)
 		fakeStore.Rules[rule.OrgID] = append(fakeStore.Rules[rule.OrgID], groupRules...)
 
-		delta, err := CalculateRuleDelete(context.Background(), fakeStore, rule.GetKey())
+		delta, err := CalculateRuleDelete(context.Background(), fakeStore, allowAllNamespaces, rule.GetKey())
 		require.NoError(t, err)
 
 		assert.Equal(t, rule.GetGroupKey(), delta.GroupKey)
@@ -596,7 +623,7 @@ func TestCalculateRuleUpdate(t *testing.T) {
 
 	t.Run("when a rule is not changed", func(t *testing.T) {
 		cp := models.CopyRule(rule)
-		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, &models.AlertRuleWithOptionals{
+		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, allowAllNamespaces, &models.AlertRuleWithOptionals{
 			AlertRule: *cp,
 			HasPause:  false,
 		})
@@ -608,7 +635,7 @@ func TestCalculateRuleUpdate(t *testing.T) {
 		cp := models.CopyRule(rule)
 		cp.For = cp.For + 1*time.Minute // cause any diff
 
-		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, &models.AlertRuleWithOptionals{
+		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, allowAllNamespaces, &models.AlertRuleWithOptionals{
 			AlertRule: *cp,
 			HasPause:  false,
 		})
@@ -635,7 +662,7 @@ func TestCalculateRuleUpdate(t *testing.T) {
 		cp.NamespaceUID = targetGroupKey.NamespaceUID
 		cp.RuleGroup = targetGroupKey.RuleGroup
 
-		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, &models.AlertRuleWithOptionals{
+		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, allowAllNamespaces, &models.AlertRuleWithOptionals{
 			AlertRule: *cp,
 			HasPause:  false,
 		})
@@ -659,7 +686,7 @@ func TestCalculateRuleUpdate(t *testing.T) {
 		cp.Record = nil
 		cp.Data = []models.AlertQuery{{RefID: "something else"}}
 
-		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, &models.AlertRuleWithOptionals{
+		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, allowAllNamespaces, &models.AlertRuleWithOptionals{
 			AlertRule: *cp,
 			HasPause:  false,
 		})
@@ -680,7 +707,7 @@ func TestCalculateRuleUpdate(t *testing.T) {
 		cp := models.CopyRule(base)
 		cp.Data = []models.AlertQuery{{RefID: "something else"}}
 
-		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, &models.AlertRuleWithOptionals{
+		delta, err := CalculateRuleUpdate(context.Background(), fakeStore, allowAllNamespaces, &models.AlertRuleWithOptionals{
 			AlertRule: *cp,
 			HasPause:  false,
 		})
@@ -855,4 +882,8 @@ func groupByUID(t *testing.T, list []*models.AlertRule) map[string]*models.Alert
 		result[rule.UID] = rule
 	}
 	return result
+}
+
+func allowAllNamespaces(context.Context, string, string) error {
+	return nil
 }
