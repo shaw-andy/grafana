@@ -4,6 +4,8 @@
 
 import tinycolor from 'tinycolor2';
 
+import { FALLBACK_COLOR } from '../types/fieldColor';
+
 /**
  * Returns a number whose value is limited to the given range.
  * @param value The value to be clamped
@@ -398,6 +400,32 @@ interface DecomposeColor {
   colorSpace?: string;
 }
 
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const FUNCTIONAL_COLOR = /^(?:rgba?|hsla?)\([-+0-9.,%\s/]*(?:deg|grad|rad|turn)?[-+0-9.,%\s/]*\)$/i;
+const KEYWORD_COLOR = /^[a-z]+(?:-[a-z]+)*$/i;
+
+/**
+ * Returns true when the value is a hex, rgb(a), hsl(a) or keyword color.
+ * Saved colors end up in CSS backgrounds, so anything else (url(), escapes, extra declarations)
+ * must be rejected before it reaches a stylesheet.
+ * @beta
+ */
+export function isSafeCssColor(color: unknown): color is string {
+  if (typeof color !== 'string') {
+    return false;
+  }
+  const value = color.trim();
+  return HEX_COLOR.test(value) || FUNCTIONAL_COLOR.test(value) || KEYWORD_COLOR.test(value);
+}
+
+/**
+ * Returns the color when it passes isSafeCssColor, otherwise the fallback.
+ * @beta
+ */
+export function sanitizeCssColor(color: unknown, fallback = FALLBACK_COLOR): string {
+  return isSafeCssColor(color) ? color.trim() : fallback;
+}
+
 export const colorManipulator = {
   clamp,
   hexToRgb,
@@ -414,4 +442,6 @@ export const colorManipulator = {
   darken,
   lighten,
   onBackground,
+  isSafeCssColor,
+  sanitizeCssColor,
 };

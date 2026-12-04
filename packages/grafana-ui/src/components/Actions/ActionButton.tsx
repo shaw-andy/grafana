@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import { type ActionModel, type Field, type ActionVariableInput } from '@grafana/data';
+import { type ActionModel, colorManipulator, type Field, type ActionVariableInput } from '@grafana/data';
 import { t } from '@grafana/i18n';
 
 import { useTheme2 } from '../../themes/ThemeContext';
@@ -18,7 +18,7 @@ type ActionButtonProps = Omit<ButtonProps, 'children'> & {
  */
 export function ActionButton({ action, ...buttonProps }: ActionButtonProps) {
   const theme = useTheme2();
-  const backgroundColor = action.style.backgroundColor || theme.colors.secondary.main;
+  const backgroundColor = colorManipulator.sanitizeCssColor(action.style.backgroundColor, theme.colors.secondary.main);
   const textColor = theme.colors.getContrastText(backgroundColor);
 
   const [showConfirm, setShowConfirm] = useState(false);
