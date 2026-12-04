@@ -70,6 +70,7 @@ func (e *extra) Build(ctx context.Context, r *provisioning.Repository) (reposito
 		CommitSigningKey: signingKey,
 		SigningMethod:    git.SigningMethodFromSpec(r),
 		SMIMECertificate: git.SMIMECertificateFromSpec(r),
+		HTTPClient:       e.factory.HTTPClient(),
 	}, e.metrics, e.clientMetrics)
 	if err != nil {
 		return nil, fmt.Errorf("error creating git repository: %w", err)

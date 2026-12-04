@@ -29,6 +29,23 @@ func ProvideProvisioningExtraAPIs(webhook *webhooks.WebhookExtraBuilder) []provi
 	}
 }
 
+// ProvideGithubRepositoryFactory returns a GitHub client factory whose clients may only
+// connect to loopback, private, link-local or unspecified addresses listed in
+// [provisioning] allowed_git_urls.
+func ProvideGithubRepositoryFactory(cfg *setting.Cfg) *github.Factory {
+	return github.NewFactory(allowedGitURLs(cfg))
+}
+
+// allowedGitURLs returns an empty allowlist for an invalid allowed_git_urls value, so
+// requests stay restricted; the provisioning API builder rejects that value at startup.
+func allowedGitURLs(cfg *setting.Cfg) repository.Allowlist {
+	allowlist, err := repository.NewAllowlist(cfg.SectionWithEnvOverrides("provisioning").Key("allowed_git_urls").Strings(","))
+	if err != nil {
+		return repository.Allowlist{}
+	}
+	return allowlist
+}
+
 func ProvideProvisioningOSSRepositoryExtras(
 	cfg *setting.Cfg,
 	decryptSvc decrypt.DecryptService,
@@ -49,7 +66,7 @@ func ProvideProvisioningOSSRepositoryExtras(
 			cfg.PermittedProvisioningPaths,
 			operationMetrics,
 		),
-		git.Extra(decrypter, allowInsecure, operationMetrics, clientMetrics),
+		git.Extra(decrypter, allowInsecure, operationMetrics, clientMetrics, git.WithAllowlist(allowedGitURLs(cfg))),
 		github.Extra(
 			decrypter,
 			ghFactory,

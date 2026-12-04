@@ -9,6 +9,7 @@ import (
 	"github.com/google/go-github/v82/github"
 	"golang.org/x/oauth2"
 
+	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	common "github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
 )
 
@@ -18,11 +19,36 @@ type Factory struct {
 	// Client allows overriding the client to use in the GH client returned. It exists primarily for testing.
 	// FIXME: we should replace in this way. We should add some options pattern for the factory.
 	Client *http.Client
+
+	transport http.RoundTripper
 }
 
+// ProvideFactory returns a factory whose clients refuse to connect to loopback, private,
+// link-local and unspecified addresses.
 func ProvideFactory() *Factory {
-	return &Factory{}
+	return NewFactory(repository.Allowlist{})
 }
+
+// NewFactory returns a factory whose clients refuse to connect to loopback, private,
+// link-local and unspecified addresses unless the allowlist permits them.
+func NewFactory(allowlist repository.Allowlist) *Factory {
+	return &Factory{transport: repository.NewRestrictedTransport(allowlist)}
+}
+
+func (r *Factory) restrictedTransport() http.RoundTripper {
+	if r == nil || r.transport == nil {
+		return defaultRestrictedTransport
+	}
+	return r.transport
+}
+
+// HTTPClient returns a client with the same connection restrictions as the GitHub API
+// clients this factory creates, for other traffic to the same repository host.
+func (r *Factory) HTTPClient() *http.Client {
+	return &http.Client{Transport: r.restrictedTransport()}
+}
+
+var defaultRestrictedTransport = repository.NewRestrictedTransport(repository.Allowlist{})
 
 // ClientOptions holds the optional configuration for a GitHub client.
 type ClientOptions struct {
@@ -69,7 +95,7 @@ func (r *Factory) New(owner, repo string, ghToken common.RawSecureValue, opts ..
 		opt(&options)
 	}
 
-	httpClient := &http.Client{}
+	httpClient := r.HTTPClient()
 	if r.Client != nil {
 		client := *r.Client
 		httpClient = &client
