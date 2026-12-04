@@ -16,9 +16,7 @@ export const defaultsFromQuery = (searchParams: URLSearchParams): Partial<Silenc
   const comment = searchParams.get('comment');
   const matchers = searchParams.getAll('matcher');
 
-  const strippedMatchers = matchers.filter((m) => !m.startsWith(MATCHER_ALERT_RULE_UID));
-
-  const formMatchers = parseQueryParamMatchers(strippedMatchers);
+  const formMatchers = parseQueryParamMatchers(matchers).filter((m) => m.name !== MATCHER_ALERT_RULE_UID);
   if (formMatchers.length) {
     defaults.matchers = formMatchers.map(matcherToMatcherField);
   }
