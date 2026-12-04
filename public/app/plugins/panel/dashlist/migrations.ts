@@ -12,9 +12,23 @@ async function getFolderUID(folderID: number): Promise<string> {
 
   const folderDTO = await getBackendSrv().get<FolderDTO>(`/api/folders/id/${folderID}`, undefined, undefined, {
     showErrorAlert: false,
+    validatePath: true,
   });
 
   return folderDTO.uid;
+}
+
+// Saved dashboard JSON is not validated against the schema, so folderId can be any value
+// and must not be interpolated into a request path unless it is a plain integer.
+function parseFolderID(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
+  }
+  return undefined;
 }
 
 export interface AngularModel {
@@ -59,7 +73,11 @@ export async function dashlistMigrationHandler(panel: PanelModel<Options> & Angu
 
   // Convert the folderId to folderUID. Uses the API to do the conversion.
   if (newOptions.folderId !== undefined) {
-    const folderId = newOptions.folderId;
+    const folderId = parseFolderID(newOptions.folderId);
+    if (folderId === undefined) {
+      console.warn('Dashlist: Ignoring invalid folder ID', newOptions.folderId);
+      return newOptions;
+    }
 
     // If converting ID to UID fails, the panel will not be migrated and will show incorrectly
     try {
