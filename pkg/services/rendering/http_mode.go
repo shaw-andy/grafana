@@ -14,6 +14,8 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/grafana/grafana/pkg/setting"
 )
 
 const authTokenHeader = "X-Auth-Token" //#nosec G101 -- This is a false positive
@@ -32,7 +34,7 @@ func (rs *RenderingService) renderViaHTTP(ctx context.Context, renderType Render
 		return nil, err
 	}
 
-	result, err := rs.doRequestAndWriteToFile(ctx, renderType, imageRendererURL, opts.TimeoutOpts, opts.Headers)
+	result, err := rs.doRequestAndWriteToFile(ctx, renderType, imageRendererURL, opts.CommonOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +51,7 @@ func (rs *RenderingService) renderCSVViaHTTP(ctx context.Context, renderKey stri
 		return nil, err
 	}
 
-	result, err := rs.doRequestAndWriteToFile(ctx, RenderCSV, imageRendererURL, opts.TimeoutOpts, opts.Headers)
+	result, err := rs.doRequestAndWriteToFile(ctx, RenderCSV, imageRendererURL, opts.CommonOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +92,19 @@ func (rs *RenderingService) generateImageRendererURL(renderType RenderType, opts
 	return imageRendererURL, nil
 }
 
-func (rs *RenderingService) doRequestAndWriteToFile(ctx context.Context, renderType RenderType, rendererURL *url.URL, timeoutOpts TimeoutOpts, headers map[string][]string) (*Result, error) {
+func (rs *RenderingService) doRequestAndWriteToFile(ctx context.Context, renderType RenderType, rendererURL *url.URL, opts CommonOpts) (*Result, error) {
 	logger := rs.log.FromContext(ctx)
+
+	var reservation *retentionReservation
+	if !opts.SkipRetentionQuota {
+		var err error
+		reservation, err = rs.retention.reserve(retentionOwner{orgID: opts.OrgID, userID: opts.UserID})
+		if err != nil {
+			logger.Warn("Could not render, retained rendered files quota reached", "orgID", opts.OrgID, "userID", opts.UserID)
+			return nil, err
+		}
+	}
+	defer reservation.release()
 
 	filePath, err := rs.getNewFilePath(renderType)
 	if err != nil {
@@ -99,10 +112,10 @@ func (rs *RenderingService) doRequestAndWriteToFile(ctx context.Context, renderT
 	}
 
 	// gives service some additional time to timeout and return possible errors.
-	reqContext, cancel := context.WithTimeout(ctx, getRequestTimeout(timeoutOpts))
+	reqContext, cancel := context.WithTimeout(ctx, getRequestTimeout(opts.TimeoutOpts))
 	defer cancel()
 
-	resp, err := rs.doRequest(reqContext, rendererURL, headers)
+	resp, err := rs.doRequest(reqContext, rendererURL, opts.Headers)
 	if err != nil {
 		return nil, err
 	}
@@ -120,12 +133,6 @@ func (rs *RenderingService) doRequestAndWriteToFile(ctx context.Context, renderT
 			resp.Status)
 	}
 
-	// save response to file
-	err = rs.writeResponseToFile(reqContext, resp, filePath)
-	if err != nil {
-		return nil, err
-	}
-
 	var downloadFileName string
 	if renderType == RenderCSV {
 		_, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
@@ -134,6 +141,13 @@ func (rs *RenderingService) doRequestAndWriteToFile(ctx context.Context, renderT
 		}
 		downloadFileName = params["filename"]
 	}
+
+	// save response to file
+	err = rs.writeResponseToFile(reqContext, resp, filePath, reservation)
+	if err != nil {
+		return nil, err
+	}
+	reservation.commit(filePath)
 
 	return &Result{FilePath: filePath, FileName: downloadFileName}, nil
 }
@@ -176,13 +190,28 @@ func (rs *RenderingService) doRequest(ctx context.Context, u *url.URL, headers m
 	return resp, nil
 }
 
-func (rs *RenderingService) writeResponseToFile(ctx context.Context, resp *http.Response, filePath string) error {
+func (rs *RenderingService) responseSizeLimit() int64 {
+	if rs.maxResponseSize > 0 {
+		return rs.maxResponseSize
+	}
+	return setting.DefaultRendererMaxResponseSize
+}
+
+// writeResponseToFile copies the renderer response to filePath. The file only
+// remains on disk if the whole response was written within the size limits.
+func (rs *RenderingService) writeResponseToFile(ctx context.Context, resp *http.Response, filePath string, reservation *retentionReservation) (err error) {
 	logger := rs.log.FromContext(ctx)
 
 	// check for timeout first
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		logger.Error("Rendering timed out")
 		return ErrTimeout
+	}
+
+	maxSize := rs.responseSizeLimit()
+	if resp.ContentLength > maxSize {
+		logger.Error("Remote rendering response is too large", "contentLength", resp.ContentLength, "maxSize", maxSize)
+		return ErrResponseTooLarge
 	}
 
 	//nolint:gosec
@@ -192,14 +221,26 @@ func (rs *RenderingService) writeResponseToFile(ctx context.Context, resp *http.
 	}
 
 	defer func() {
-		if err := out.Close(); err != nil && !errors.Is(err, fs.ErrClosed) {
+		if closeErr := out.Close(); closeErr != nil && !errors.Is(closeErr, fs.ErrClosed) {
 			// We already close the file explicitly in the non-error path, so shouldn't be a problem
-			logger.Warn("Failed to close file", "path", filePath, "err", err)
+			logger.Warn("Failed to close file", "path", filePath, "err", closeErr)
+		}
+		if err != nil {
+			if removeErr := os.Remove(filePath); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+				logger.Error("Failed to remove incomplete rendered file", "path", filePath, "err", removeErr)
+			}
 		}
 	}()
 
-	_, err = io.Copy(out, resp.Body)
+	// Reading one byte past the limit tells an oversized response apart from one
+	// that is exactly at the limit.
+	written, err := io.Copy(&quotaWriter{w: out, r: reservation}, io.LimitReader(resp.Body, maxSize+1))
 	if err != nil {
+		if errors.Is(err, ErrRetentionQuotaExceeded) {
+			logger.Warn("Remote rendering response exceeds the retained rendered files quota")
+			return err
+		}
+
 		// check that we didn't timeout while receiving the response.
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			logger.Error("Rendering timed out")
@@ -208,6 +249,10 @@ func (rs *RenderingService) writeResponseToFile(ctx context.Context, resp *http.
 
 		logger.Error("Remote rendering request failed", "error", err)
 		return fmt.Errorf("remote rendering request failed: %w", err)
+	}
+	if written > maxSize {
+		logger.Error("Remote rendering response is too large", "maxSize", maxSize)
+		return ErrResponseTooLarge
 	}
 	if err := out.Close(); err != nil {
 		return fmt.Errorf("failed to write to %q: %w", filePath, err)

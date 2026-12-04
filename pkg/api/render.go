@@ -103,6 +103,11 @@ func (hs *HTTPServer) RenderHandler(c *contextmodel.ReqContext) {
 			return
 		}
 
+		if errors.Is(err, rendering.ErrRetentionQuotaExceeded) {
+			c.JsonApiErr(http.StatusTooManyRequests, "Too many rendered files stored, try again later", err)
+			return
+		}
+
 		if errors.Is(err, rendering.ErrTimeout) {
 			c.Handle(hs.Cfg, http.StatusInternalServerError, err.Error(), err)
 			return

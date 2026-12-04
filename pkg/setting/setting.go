@@ -65,6 +65,13 @@ const zoneInfo = "ZONEINFO"
 // Default renderer auth token from [rendering]renderer_token.
 const DefaultRendererAuthToken = "-"
 
+// Defaults for the [rendering] limits on how much rendered output is written to disk.
+const (
+	DefaultRendererMaxResponseSize         int64 = 20 * 1024 * 1024
+	DefaultRendererMaxRetainedSizePerUser  int64 = 50 * 1024 * 1024
+	DefaultRendererMaxRetainedFilesPerUser       = 500
+)
+
 // ProvisioningMaxFileSizeDefault is the default value for the
 // [provisioning] max_file_size key (5 MiB). It bounds files read from or
 // written to a provisioning repository through the files API.
@@ -246,6 +253,12 @@ type Cfg struct {
 	RendererDefaultImageHeight     int
 	RendererDefaultImageScale      float64
 	RendererCACert                 string
+	// RendererMaxResponseSize is the most bytes kept from one renderer response.
+	RendererMaxResponseSize int64
+	// RendererMaxRetainedSizePerUser and RendererMaxRetainedFilesPerUser bound the
+	// rendered output one user can have on disk before it is cleaned up.
+	RendererMaxRetainedSizePerUser  int64
+	RendererMaxRetainedFilesPerUser int
 
 	// Security
 	DisableInitAdminCreation             bool
@@ -2294,6 +2307,9 @@ func (cfg *Cfg) readRenderingSettings(iniFile *ini.File) {
 	cfg.RendererDefaultImageHeight = renderSec.Key("default_image_height").MustInt(500)
 	cfg.RendererDefaultImageScale = renderSec.Key("default_image_scale").MustFloat64(1)
 	cfg.RendererCACert = valueAsString(renderSec, "ca_cert_file_path", "")
+	cfg.RendererMaxResponseSize = renderSec.Key("max_response_size_bytes").MustInt64(DefaultRendererMaxResponseSize)
+	cfg.RendererMaxRetainedSizePerUser = renderSec.Key("max_retained_size_per_user_bytes").MustInt64(DefaultRendererMaxRetainedSizePerUser)
+	cfg.RendererMaxRetainedFilesPerUser = renderSec.Key("max_retained_files_per_user").MustInt(DefaultRendererMaxRetainedFilesPerUser)
 	cfg.ImagesDir = filepath.Join(cfg.DataPath, "png")
 	cfg.CSVsDir = filepath.Join(cfg.DataPath, "csv")
 	cfg.PDFsDir = filepath.Join(cfg.DataPath, "pdf")
