@@ -291,7 +291,8 @@ func validateOnUpdate(ctx context.Context,
 // Only the folder tier is compared. Built-in roles bundle dashboard, library
 // panel, alert, and annotation actions with the folder tier, so a folder-tier
 // jump catches them transitively. Custom roles that grant sub-resource
-// actions directly at folder scope without folder access are not caught here.
+// actions directly at folder scope without folder access are compared
+// separately through inheritedResourceProbes.
 type folderTier int
 
 const (
@@ -330,6 +331,26 @@ var tierProbes = []struct {
 	{"setperms", utils.VerbSetPermissions},
 }
 
+// inheritedResourceProbes are the folder-scoped resources whose access is
+// inherited from every ancestor folder. Custom roles can grant these actions on
+// a folder without any folder verb, so the folder tier does not reflect them.
+// Each probe asks about an unnamed object in a folder, which resolves through
+// that folder and all of its ancestors.
+var inheritedResourceProbes = []struct {
+	group       string
+	resource    string
+	subresource string
+	verbs       []string
+}{
+	{"dashboard.grafana.app", "dashboards", "", []string{utils.VerbGet, utils.VerbCreate, utils.VerbUpdate, utils.VerbDelete, utils.VerbGetPermissions, utils.VerbSetPermissions}},
+	{"dashboard.grafana.app", "dashboards", "annotations", []string{utils.VerbGet, utils.VerbCreate, utils.VerbUpdate, utils.VerbDelete}},
+	{"dashboard.grafana.app", "librarypanels", "", []string{utils.VerbGet, utils.VerbCreate, utils.VerbUpdate, utils.VerbDelete}},
+	{"dashboard.grafana.app", "variables", "", []string{utils.VerbGet, utils.VerbCreate, utils.VerbUpdate, utils.VerbDelete}},
+	{"dashboard.grafana.app", "notebooks", "", []string{utils.VerbGet, utils.VerbCreate, utils.VerbUpdate, utils.VerbDelete}},
+	{"rules.alerting.grafana.app", "alertrules", "", []string{utils.VerbGet, utils.VerbCreate, utils.VerbUpdate, utils.VerbDelete}},
+	{"notifications.alerting.grafana.app", "silences", "", []string{utils.VerbGet, utils.VerbCreate, utils.VerbUpdate, utils.VerbDelete}},
+}
+
 func checkMoveAccess(
 	ctx context.Context,
 	namespace string,
@@ -354,6 +375,8 @@ func checkMoveAccess(
 		writeDestKey    = "writeDest"
 		newFolderPrefix = "newFolder-"
 		oldFolderPrefix = "oldFolder-"
+		newInheritKey   = "newInherit-%d-%d"
+		oldInheritKey   = "oldInherit-%d-%d"
 	)
 
 	checks := make([]authlib.BatchCheckItem, 0, 1+2*len(tierProbes))
@@ -387,6 +410,37 @@ func checkMoveAccess(
 				Folder:        oldParentUID,
 			},
 		)
+	}
+
+	// Content in the moved folder inherits from the folder itself and, after the
+	// move, from the destination and every ancestor of it. Comparing an object
+	// directly in the destination with one directly in the source isolates what
+	// the destination chain adds. The root has no ancestors, so a move there
+	// adds nothing.
+	probeInherited := !folder.IsRootFolderUID(newParentUID)
+	if probeInherited {
+		for i, p := range inheritedResourceProbes {
+			for j, verb := range p.verbs {
+				checks = append(checks,
+					authlib.BatchCheckItem{
+						CorrelationID: fmt.Sprintf(newInheritKey, i, j),
+						Verb:          verb,
+						Group:         p.group,
+						Resource:      p.resource,
+						Subresource:   p.subresource,
+						Folder:        newParentUID,
+					},
+					authlib.BatchCheckItem{
+						CorrelationID: fmt.Sprintf(oldInheritKey, i, j),
+						Verb:          verb,
+						Group:         p.group,
+						Resource:      p.resource,
+						Subresource:   p.subresource,
+						Folder:        sourceUID,
+					},
+				)
+			}
+		}
 	}
 
 	batchResp, err := accessClient.BatchCheck(ctx, user, authlib.BatchCheckRequest{
@@ -434,6 +488,28 @@ func checkMoveAccess(
 
 	if resolveTier(newFolder) > resolveTier(oldFolder) {
 		return folder.ErrAccessEscalation.Errorf("user cannot move a folder to another folder where they have higher permissions")
+	}
+
+	if !probeInherited {
+		return nil
+	}
+	for i, p := range inheritedResourceProbes {
+		for j, verb := range p.verbs {
+			ni, niOk := batchResp.Results[fmt.Sprintf(newInheritKey, i, j)]
+			oi, oiOk := batchResp.Results[fmt.Sprintf(oldInheritKey, i, j)]
+			if !niOk || !oiOk {
+				return fmt.Errorf("access escalation check returned no result for %s/%s %q", p.group, p.resource, verb)
+			}
+			if ni.Error != nil {
+				return ni.Error
+			}
+			if oi.Error != nil {
+				return oi.Error
+			}
+			if ni.Allowed && !oi.Allowed {
+				return folder.ErrAccessEscalation.Errorf("user cannot move a folder to another folder where they have higher permissions")
+			}
+		}
 	}
 
 	return nil
