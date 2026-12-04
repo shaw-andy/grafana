@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -60,40 +62,85 @@ func buildWebhookURL(baseURL string, r *provisioning.Repository) string {
 // privateNetworks are CIDR ranges that are not reachable from the public
 // internet. Webhook providers (e.g. GitHub) cannot deliver to addresses in
 // these ranges, so URLs resolving to them must not be treated as public.
-var privateNetworks = func() []*net.IPNet {
-	cidrs := []string{
-		"127.0.0.0/8",    // loopback
-		"10.0.0.0/8",     // RFC1918
-		"172.16.0.0/12",  // RFC1918
-		"192.168.0.0/16", // RFC1918
-		"169.254.0.0/16", // link-local / cloud metadata
-		"100.64.0.0/10",  // CGNAT
-		"::1/128",        // IPv6 loopback
-		"fe80::/10",      // IPv6 link-local
-		"fc00::/7",       // IPv6 unique local
+var privateNetworks = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),      // "this network"
+	netip.MustParsePrefix("127.0.0.0/8"),    // loopback
+	netip.MustParsePrefix("10.0.0.0/8"),     // RFC1918
+	netip.MustParsePrefix("172.16.0.0/12"),  // RFC1918
+	netip.MustParsePrefix("192.168.0.0/16"), // RFC1918
+	netip.MustParsePrefix("169.254.0.0/16"), // link-local / cloud metadata
+	netip.MustParsePrefix("100.64.0.0/10"),  // CGNAT
+	netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"),  // benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),    // reserved / broadcast
+	netip.MustParsePrefix("::/96"),          // unspecified, loopback, IPv4-compatible
+	netip.MustParsePrefix("100::/64"),       // discard-only
+	netip.MustParsePrefix("64:ff9b:1::/48"), // local-use NAT64
+	netip.MustParsePrefix("fe80::/10"),      // IPv6 link-local
+	netip.MustParsePrefix("fc00::/7"),       // IPv6 unique local (includes cloud metadata)
+}
+
+var (
+	nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour   = netip.MustParsePrefix("2002::/16")
+)
+
+// publicURLResolveTimeout bounds the hostname lookup isPublicURL does at
+// startup so an unreachable resolver cannot stall Grafana boot.
+const publicURLResolveTimeout = 5 * time.Second
+
+// lookupHostAddrs reads net.DefaultResolver at call time so a process-wide
+// resolver override is honored.
+var lookupHostAddrs = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// isNonPublicAddr reports whether addr is in a range that webhook providers
+// cannot deliver to. IPv6 forms that embed an IPv4 address (IPv4-mapped,
+// NAT64, 6to4) are judged by the embedded IPv4 address as well.
+func isNonPublicAddr(addr netip.Addr) bool {
+	addr = addr.WithZone("").Unmap()
+	if !addr.IsValid() ||
+		addr.IsUnspecified() ||
+		addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() ||
+		addr.IsMulticast() {
+		return true
 	}
-	nets := make([]*net.IPNet, 0, len(cidrs))
-	for _, c := range cidrs {
-		_, n, err := net.ParseCIDR(c)
-		if err != nil {
-			panic(fmt.Sprintf("invalid CIDR %q: %v", c, err))
+	for _, p := range privateNetworks {
+		if p.Contains(addr) {
+			return true
 		}
-		nets = append(nets, n)
 	}
-	return nets
-}()
+	if addr.Is6() {
+		raw := addr.As16()
+		switch {
+		case nat64Prefix.Contains(addr):
+			return isNonPublicAddr(netip.AddrFrom4([4]byte{raw[12], raw[13], raw[14], raw[15]}))
+		case sixToFour.Contains(addr):
+			return isNonPublicAddr(netip.AddrFrom4([4]byte{raw[2], raw[3], raw[4], raw[5]}))
+		}
+	}
+	return false
+}
 
 // isPublicURL reports whether rawURL is reachable from the public internet.
-// It requires https, rejects localhost and Kubernetes-internal DNS suffixes,
-// and rejects IP literals that fall inside any private/reserved range.
+// It requires https and rejects localhost and Kubernetes-internal DNS
+// suffixes. An IP literal must be outside every private/reserved range. A
+// hostname is resolved once and every returned address must be outside those
+// ranges; a failed or empty lookup is treated as not public so webhook
+// handling stays off.
 func isPublicURL(rawURL string) bool {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != "https" {
 		return false
 	}
 
-	host := u.Hostname()
-	if host == "" || host == "localhost" {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return false
 	}
 
@@ -101,13 +148,19 @@ func isPublicURL(rawURL string) bool {
 		return false
 	}
 
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return true
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return !isNonPublicAddr(addr)
 	}
 
-	for _, network := range privateNetworks {
-		if network.Contains(ip) {
+	ctx, cancel := context.WithTimeout(context.Background(), publicURLResolveTimeout)
+	defer cancel()
+	resolved, err := lookupHostAddrs(ctx, host)
+	if err != nil || len(resolved) == 0 {
+		return false
+	}
+	for _, r := range resolved {
+		addr, ok := netip.AddrFromSlice(r.IP)
+		if !ok || isNonPublicAddr(addr) {
 			return false
 		}
 	}
