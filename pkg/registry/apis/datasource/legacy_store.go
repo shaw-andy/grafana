@@ -81,7 +81,11 @@ func (s *legacyStorage) Get(ctx context.Context, name string, options *metav1.Ge
 		}()
 	}
 
-	return s.datasources.GetDataSource(ctx, name)
+	obj, err := s.datasources.GetDataSource(ctx, name)
+	if errors.Is(err, datasources.ErrDataSourceNotFound) {
+		return nil, s.resourceInfo.NewNotFound(name)
+	}
+	return obj, err
 }
 
 // Create implements rest.Creater.
