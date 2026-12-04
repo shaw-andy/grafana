@@ -10,15 +10,47 @@ import {
 } from '../expressions';
 import { type SQLExpression } from '../types';
 
+import { isTemplateVariable } from './interpolateSql';
+
+/**
+ * Returns the alias as the user entered it. Older builder versions saved aliases already wrapped
+ * in double quotes, without escaping, so that wrapper is removed.
+ */
+export function getRawColumnAlias(alias: string): string {
+  if (alias.length >= 2 && alias.startsWith('"') && alias.endsWith('"')) {
+    return alias.slice(1, -1);
+  }
+  return alias;
+}
+
+/**
+ * A lone template placeholder is left unquoted: the datasource quotes the substituted value
+ * as an identifier when the query runs.
+ */
+export function formatColumnAlias(alias: string): string {
+  const raw = getRawColumnAlias(alias);
+  if (isTemplateVariable(raw)) {
+    return raw;
+  }
+  return `"${raw.replaceAll('"', '""')}"`;
+}
+
+export function getColumnAliasPlaceholders(columns: SQLExpression['columns']): string[] {
+  return (columns ?? []).flatMap((c) => {
+    const raw = c.alias ? getRawColumnAlias(c.alias) : '';
+    return isTemplateVariable(raw) ? [raw] : [];
+  });
+}
+
 export function createSelectClause(sqlColumns: NonNullable<SQLExpression['columns']>): string {
   const columns = sqlColumns.map((c) => {
     let rawColumn = '';
     if (c.name && c.alias) {
-      rawColumn += `${c.name}(${c.parameters?.map((p) => `${p.name}`)}) AS ${c.alias}`;
+      rawColumn += `${c.name}(${c.parameters?.map((p) => `${p.name}`)}) AS ${formatColumnAlias(c.alias)}`;
     } else if (c.name) {
       rawColumn += `${c.name}(${c.parameters?.map((p) => `${p.name}`)})`;
     } else if (c.alias) {
-      rawColumn += `${c.parameters?.map((p) => `${p.name}`)} AS ${c.alias}`;
+      rawColumn += `${c.parameters?.map((p) => `${p.name}`)} AS ${formatColumnAlias(c.alias)}`;
     } else {
       rawColumn += `${c.parameters?.map((p) => `${p.name}`)}`;
     }

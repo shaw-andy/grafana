@@ -56,9 +56,10 @@ export function SelectRow({ query, onQueryChange, db, columns }: SelectRowProps)
   const onAliasChange = useCallback(
     (item: QueryEditorFunctionExpression, index: number) => (alias: SelectableValue<string>) => {
       let newItem = { ...item };
+      const value = alias?.value?.trim();
 
-      if (alias !== null) {
-        newItem = { ...item, alias: `"${alias?.value?.trim()}"` };
+      if (alias !== null && value) {
+        newItem = { ...item, alias: value };
       } else {
         delete newItem.alias;
       }
