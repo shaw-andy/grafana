@@ -83,7 +83,9 @@ export const groupingToMatrixTransformer: DataTransformerInfo<GroupingToMatrixTr
         const columnValues = uniqueValues(keyColumnField.values);
         const rowValues = uniqueValues(keyRowField.values);
 
-        const matrixValues: { [key: string]: { [key: string]: unknown } } = {};
+        // Keys come from data values, so these objects must not inherit from Object.prototype:
+        // a column named __proto__ or constructor would otherwise resolve to a shared object.
+        const matrixValues: { [key: string]: { [key: string]: unknown } } = Object.create(null);
 
         for (let index = 0; index < valueField.values.length; index++) {
           const columnName = keyColumnField.values[index];
@@ -91,7 +93,7 @@ export const groupingToMatrixTransformer: DataTransformerInfo<GroupingToMatrixTr
           const value = valueField.values[index];
 
           if (!matrixValues[columnName]) {
-            matrixValues[columnName] = {};
+            matrixValues[columnName] = Object.create(null);
           }
 
           matrixValues[columnName][rowName] = value;
