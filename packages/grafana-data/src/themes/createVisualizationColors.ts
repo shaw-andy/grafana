@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import { FALLBACK_COLOR } from '../types/fieldColor';
 
+import { sanitizeCssColor } from './colorManipulator';
 import { type ThemeColors } from './createColors';
 
 /**
@@ -114,26 +115,18 @@ export function createVisualizationColors(
       return FALLBACK_COLOR;
     }
 
-    const realColor = byNameIndex[colorName];
-    if (realColor) {
-      return realColor;
+    if (Object.prototype.hasOwnProperty.call(byNameIndex, colorName)) {
+      return byNameIndex[colorName];
     }
 
-    if (colorName[0] === '#') {
-      return colorName;
-    }
-
-    if (colorName.indexOf('rgb') > -1) {
-      return colorName;
-    }
-
-    const nativeColor = nativeColorNames[colorName.toLowerCase()];
-    if (nativeColor) {
+    const lowerName = colorName.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(nativeColorNames, lowerName)) {
+      const nativeColor = nativeColorNames[lowerName];
       byNameIndex[colorName] = nativeColor;
       return nativeColor;
     }
 
-    return colorName;
+    return sanitizeCssColor(colorName);
   };
 
   return {

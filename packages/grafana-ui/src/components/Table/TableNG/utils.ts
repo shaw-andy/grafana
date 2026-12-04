@@ -5,6 +5,7 @@ import tinycolor from 'tinycolor2';
 import { type Count, type uWrap, varPreLine } from 'uwrap';
 
 import {
+  colorManipulator,
   FieldType,
   type Field,
   fieldReducers,
@@ -761,11 +762,12 @@ export function getCellColorInlineStylesFactory(theme: GrafanaTheme2) {
 
   return (cellOptions: TableCellOptions, displayValue: DisplayValue, hasApplyToRow: boolean): CSSProperties => {
     const result: CSSProperties = {};
-    const displayValueColor = displayValue.color;
 
-    if (!displayValueColor) {
+    if (!displayValue.color) {
       return result;
     }
+
+    const displayValueColor = colorManipulator.sanitizeCssColor(displayValue.color);
 
     if (cellOptions.type === TableCellDisplayMode.ColorText) {
       result.color = displayValueColor;

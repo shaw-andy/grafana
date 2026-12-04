@@ -2,7 +2,7 @@ import { css, cx } from '@emotion/css';
 import { type CSSProperties } from 'react';
 import * as React from 'react';
 
-import { type GrafanaTheme2, fieldColorModeRegistry } from '@grafana/data';
+import { colorManipulator, type GrafanaTheme2, fieldColorModeRegistry } from '@grafana/data';
 import { type LineStyle } from '@grafana/schema';
 
 import { useTheme2, useStyles2 } from '../../themes/ThemeContext';
@@ -14,9 +14,10 @@ export interface Props extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 export const SeriesIcon = React.memo(
-  React.forwardRef<HTMLDivElement, Props>(({ color, className, gradient, lineStyle, ...restProps }, ref) => {
+  React.forwardRef<HTMLDivElement, Props>(({ color: rawColor, className, gradient, lineStyle, ...restProps }, ref) => {
     const theme = useTheme2();
     const styles = useStyles2(getStyles);
+    const color = rawColor === undefined ? undefined : colorManipulator.sanitizeCssColor(rawColor);
 
     let cssColor: string;
 

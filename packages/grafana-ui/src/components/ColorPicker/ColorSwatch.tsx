@@ -3,7 +3,7 @@ import { useFocusRing } from '@react-aria/focus';
 import * as React from 'react';
 import tinycolor from 'tinycolor2';
 
-import { type GrafanaTheme2 } from '@grafana/data';
+import { colorManipulator, type GrafanaTheme2 } from '@grafana/data';
 import { selectors } from '@grafana/e2e-selectors';
 import { t } from '@grafana/i18n';
 
@@ -41,7 +41,7 @@ export const ColorSwatch = React.forwardRef<HTMLDivElement, Props>(
   ) => {
     const theme = useTheme2();
     const { isFocusVisible, focusProps } = useFocusRing();
-    const styles = getStyles(theme, variant, color, isFocusVisible, isSelected);
+    const styles = getStyles(theme, variant, colorManipulator.sanitizeCssColor(color), isFocusVisible, isSelected);
     const hasLabel = !!label;
     const colorLabel = ariaLabel || label;
     return (
