@@ -172,7 +172,7 @@ func ProvideService(cfg *setting.Cfg, routeRegister routing.RouteRegister, plugC
 
 	g.ManagedStreamRunner = managedStreamRunner
 
-	g.contextGetter = liveplugin.NewContextGetter(g.PluginContextProvider, g.DataSourceCache)
+	g.contextGetter = liveplugin.NewContextGetter(g.PluginContextProvider, g.DataSourceCache, g.pluginStore)
 	pipelinedChannelLocalPublisher := liveplugin.NewChannelLocalPublisher(node, g.Pipeline)
 	numLocalSubscribersGetter := liveplugin.NewNumLocalSubscribersGetter(node)
 	g.runStreamManager = runstream.NewManager(pipelinedChannelLocalPublisher, numLocalSubscribersGetter, g.contextGetter)
@@ -980,8 +980,25 @@ func (g *GrafanaLive) GetChannelHandler(ctx context.Context, user identity.Reque
 		return nil, live.Channel{}, err
 	}
 
+	// A datasource handler is bound to the plugin type of the caller's datasource,
+	// which differs between organizations and changes when the datasource is
+	// updated, so it must never be shared through the cache.
+	if addr.Scope == live.ScopeDatasource {
+		getter, err := g.handleDatasourceScope(ctx, user, addr.Namespace)
+		if err != nil {
+			return nil, addr, fmt.Errorf("error getting channel handler factory: %w", err)
+		}
+		c, err := getter.GetHandlerForPath(addr.Path)
+		if err != nil {
+			return nil, addr, fmt.Errorf("error getting handler for path: %w", err)
+		}
+		return c, addr, nil
+	}
+
+	cacheKey := orgchannel.PrependK8sNamespace(user.GetNamespace(), channel)
+
 	g.channelsMu.RLock()
-	c, ok := g.channels[channel]
+	c, ok := g.channels[cacheKey]
 	g.channelsMu.RUnlock() // defer? but then you can't lock further down
 	if ok {
 		logger.Debug("Found cached channel handler", "channel", channel)
@@ -990,7 +1007,7 @@ func (g *GrafanaLive) GetChannelHandler(ctx context.Context, user identity.Reque
 
 	g.channelsMu.Lock()
 	defer g.channelsMu.Unlock()
-	c, ok = g.channels[channel] // may have filled in while locked
+	c, ok = g.channels[cacheKey] // may have filled in while locked
 	if ok {
 		logger.Debug("Found cached channel handler", "channel", channel)
 		return c, addr, nil
@@ -1008,7 +1025,7 @@ func (g *GrafanaLive) GetChannelHandler(ctx context.Context, user identity.Reque
 	}
 
 	logger.Info("Initialized channel handler", "channel", channel, "address", addr)
-	g.channels[channel] = c
+	g.channels[cacheKey] = c
 	return c, addr, nil
 }
 
