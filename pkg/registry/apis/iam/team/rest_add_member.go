@@ -102,7 +102,7 @@ func (s *TeamAddMemberREST) Connect(ctx context.Context, name string, _ runtime.
 			responder.Error(apierrors.NewBadRequest(err.Error()))
 			return
 		}
-		external := body.External
+		external := body.External && common.CanSetExternalTeamMember(ctx)
 		span.SetAttributes(attribute.String("user.name", body.Name))
 
 		// Subresource ctx has no namespace; recover it from AuthInfo so

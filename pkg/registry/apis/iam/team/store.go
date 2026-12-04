@@ -500,7 +500,7 @@ func (s *LegacyStore) buildCreateCommand(ctx context.Context, ns claims.Namespac
 			UserID:     userObj.ID,
 			UserUID:    add.Name,
 			Permission: perm,
-			External:   add.External,
+			External:   add.External && common.CanSetExternalTeamMember(ctx),
 		})
 	}
 	return cmd, nil
@@ -558,7 +558,7 @@ func (s *LegacyStore) buildUpdateCommand(ctx context.Context, ns claims.Namespac
 			UserID:     userObj.ID,
 			UserUID:    add.Name,
 			Permission: perm,
-			External:   add.External,
+			External:   add.External && common.CanSetExternalTeamMember(ctx),
 		})
 	}
 	return cmd, nil
