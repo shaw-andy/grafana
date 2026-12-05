@@ -45,6 +45,19 @@ LEFT JOIN ` + user + ` AS u2 ON le.updated_by = u2.id
 	return userJoin
 }
 
+// libraryElementMetaUser builds the creator/editor metadata of a library element response.
+// Users listed in hidden_users are returned empty unless the caller is a Grafana admin or that user.
+func libraryElementMetaUser(cfg *setting.Cfg, requester identity.Requester, id int64, login, email string) model.LibraryElementDTOMetaUser {
+	if dtos.IsHiddenUser(login, requester, cfg) {
+		return model.LibraryElementDTOMetaUser{}
+	}
+	return model.LibraryElementDTOMetaUser{
+		Id:        id,
+		Name:      login,
+		AvatarUrl: dtos.GetGravatarUrl(cfg, email),
+	}
+}
+
 func syncFieldsWithModel(libraryElement *model.LibraryElement) error {
 	var modelLibraryElement map[string]any
 	if err := json.Unmarshal(libraryElement.Model, &modelLibraryElement); err != nil {
@@ -219,16 +232,8 @@ func (l *LibraryElementService) CreateElement(c context.Context, signedInUser id
 			ConnectedDashboards: 0,
 			Created:             element.Created,
 			Updated:             element.Updated,
-			CreatedBy: model.LibraryElementDTOMetaUser{
-				Id:        element.CreatedBy,
-				Name:      signedInUser.GetLogin(),
-				AvatarUrl: dtos.GetGravatarUrl(l.Cfg, signedInUser.GetEmail()),
-			},
-			UpdatedBy: model.LibraryElementDTOMetaUser{
-				Id:        element.UpdatedBy,
-				Name:      signedInUser.GetLogin(),
-				AvatarUrl: dtos.GetGravatarUrl(l.Cfg, signedInUser.GetEmail()),
-			},
+			CreatedBy:           libraryElementMetaUser(l.Cfg, signedInUser, element.CreatedBy, signedInUser.GetLogin(), signedInUser.GetEmail()),
+			UpdatedBy:           libraryElementMetaUser(l.Cfg, signedInUser, element.UpdatedBy, signedInUser.GetLogin(), signedInUser.GetEmail()),
 		},
 	}
 
@@ -363,16 +368,8 @@ func (l *LibraryElementService) getLibraryElements(c context.Context, store db.D
 				ConnectedDashboards: libraryElement.ConnectedDashboards,
 				Created:             libraryElement.Created,
 				Updated:             libraryElement.Updated,
-				CreatedBy: model.LibraryElementDTOMetaUser{
-					Id:        libraryElement.CreatedBy,
-					Name:      libraryElement.CreatedByName,
-					AvatarUrl: dtos.GetGravatarUrl(l.Cfg, libraryElement.CreatedByEmail),
-				},
-				UpdatedBy: model.LibraryElementDTOMetaUser{
-					Id:        libraryElement.UpdatedBy,
-					Name:      libraryElement.UpdatedByName,
-					AvatarUrl: dtos.GetGravatarUrl(l.Cfg, libraryElement.UpdatedByEmail),
-				},
+				CreatedBy:           libraryElementMetaUser(l.Cfg, signedInUser, libraryElement.CreatedBy, libraryElement.CreatedByName, libraryElement.CreatedByEmail),
+				UpdatedBy:           libraryElementMetaUser(l.Cfg, signedInUser, libraryElement.UpdatedBy, libraryElement.UpdatedByName, libraryElement.UpdatedByEmail),
 			},
 		}
 	}
@@ -515,16 +512,8 @@ func (l *LibraryElementService) getAllLibraryElements(c context.Context, signedI
 					ConnectedDashboards: element.ConnectedDashboards,
 					Created:             element.Created,
 					Updated:             element.Updated,
-					CreatedBy: model.LibraryElementDTOMetaUser{
-						Id:        element.CreatedBy,
-						Name:      element.CreatedByName,
-						AvatarUrl: dtos.GetGravatarUrl(l.Cfg, element.CreatedByEmail),
-					},
-					UpdatedBy: model.LibraryElementDTOMetaUser{
-						Id:        element.UpdatedBy,
-						Name:      element.UpdatedByName,
-						AvatarUrl: dtos.GetGravatarUrl(l.Cfg, element.UpdatedByEmail),
-					},
+					CreatedBy:           libraryElementMetaUser(l.Cfg, signedInUser, element.CreatedBy, element.CreatedByName, element.CreatedByEmail),
+					UpdatedBy:           libraryElementMetaUser(l.Cfg, signedInUser, element.UpdatedBy, element.UpdatedByName, element.UpdatedByEmail),
 				},
 			})
 		}
@@ -764,16 +753,8 @@ func (l *LibraryElementService) PatchLibraryElement(c context.Context, signedInU
 				ConnectedDashboards: elementInDB.ConnectedDashboards,
 				Created:             libraryElement.Created,
 				Updated:             libraryElement.Updated,
-				CreatedBy: model.LibraryElementDTOMetaUser{
-					Id:        elementInDB.CreatedBy,
-					Name:      elementInDB.CreatedByName,
-					AvatarUrl: dtos.GetGravatarUrl(l.Cfg, elementInDB.CreatedByEmail),
-				},
-				UpdatedBy: model.LibraryElementDTOMetaUser{
-					Id:        libraryElement.UpdatedBy,
-					Name:      signedInUser.GetLogin(),
-					AvatarUrl: dtos.GetGravatarUrl(l.Cfg, signedInUser.GetEmail()),
-				},
+				CreatedBy:           libraryElementMetaUser(l.Cfg, signedInUser, elementInDB.CreatedBy, elementInDB.CreatedByName, elementInDB.CreatedByEmail),
+				UpdatedBy:           libraryElementMetaUser(l.Cfg, signedInUser, libraryElement.UpdatedBy, signedInUser.GetLogin(), signedInUser.GetEmail()),
 			},
 		}
 		return nil
