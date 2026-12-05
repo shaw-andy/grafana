@@ -29,7 +29,7 @@ import {
   TableCellHeight,
 } from '@grafana/schema';
 
-import { getTextColorForAlphaBackground } from '../../../utils/colors';
+import { getCssColorOrFallback, getTextColorForAlphaBackground } from '../../../utils/colors';
 import { TableCellInspectorMode } from '../TableCellInspector';
 import { type OpenLayersContextValue, isGeometry } from '../geo';
 import { type TableCellOptions } from '../types';
@@ -777,11 +777,12 @@ export function getCellColorInlineStylesFactory(theme: GrafanaTheme2) {
       }
 
       const mode = cellOptions.mode ?? TableCellBackgroundDisplayMode.Gradient;
-      result.color = bgCellTextColor(displayValueColor);
+      const backgroundColor = getCssColorOrFallback(displayValueColor);
+      result.color = bgCellTextColor(backgroundColor);
       result.background =
         mode === TableCellBackgroundDisplayMode.Gradient
-          ? `linear-gradient(120deg, ${gradientBg(displayValueColor)}, ${displayValueColor})`
-          : displayValueColor;
+          ? `linear-gradient(120deg, ${gradientBg(backgroundColor)}, ${backgroundColor})`
+          : backgroundColor;
     }
 
     return result;

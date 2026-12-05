@@ -11,7 +11,7 @@ import {
 } from '@grafana/data';
 import { GraphDrawStyle, type GraphFieldConfig, PercentChangeColorMode } from '@grafana/schema';
 
-import { getTextColorForAlphaBackground } from '../../utils/colors';
+import { getCssColorOrFallback, getTextColorForAlphaBackground } from '../../utils/colors';
 import { calculateFontSize } from '../../utils/measureText';
 import { Sparkline } from '../Sparkline/Sparkline';
 
@@ -40,7 +40,7 @@ export abstract class BigValueLayout {
   constructor(private props: Props) {
     const { width, height, value, text } = props;
 
-    this.valueColor = value.color ?? 'gray';
+    this.valueColor = getCssColorOrFallback(value.color);
     this.panelPadding = height > 100 ? 12 : 8;
     this.textValues = getTextValues(props);
     this.justifyCenter = shouldJustifyCenter(props.justifyMode, this.textValues.title);

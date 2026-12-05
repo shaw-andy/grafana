@@ -17,7 +17,7 @@ import {
   TableCellDisplayMode,
 } from '@grafana/schema';
 
-import { getTextColorForAlphaBackground } from '../../utils/colors';
+import { getCssColorOrFallback, getTextColorForAlphaBackground } from '../../utils/colors';
 
 import { type CellColors, type TableCellOptions, type TableFieldOptions } from './types';
 
@@ -179,16 +179,17 @@ export function getCellColors(
     textColor = displayValue.color;
   } else if (cellOptions.type === TableCellDisplayMode.ColorBackground) {
     const mode = cellOptions.mode ?? TableCellBackgroundDisplayMode.Gradient;
+    const color = displayValue.color && getCssColorOrFallback(displayValue.color);
 
     if (mode === TableCellBackgroundDisplayMode.Basic) {
-      textColor = getTextColorForAlphaBackground(displayValue.color!, theme.isDark);
-      bgColor = displayValue.color;
-      bgHoverColor = `rgb(from ${displayValue.color} r g b / 1)`;
+      textColor = getTextColorForAlphaBackground(color!, theme.isDark);
+      bgColor = color;
+      bgHoverColor = `rgb(from ${color} r g b / 1)`;
     } else if (mode === TableCellBackgroundDisplayMode.Gradient) {
-      const hoverColor = `rgb(from ${displayValue.color} r g b / 1)`;
-      const bgColor2 = `hsl(from ${displayValue.color} calc(h + 5) s calc(l - 10 * ${darkeningFactor}))`;
-      textColor = getTextColorForAlphaBackground(displayValue.color!, theme.isDark);
-      bgColor = `linear-gradient(120deg, ${bgColor2}, ${displayValue.color})`;
+      const hoverColor = `rgb(from ${color} r g b / 1)`;
+      const bgColor2 = `hsl(from ${color} calc(h + 5) s calc(l - 10 * ${darkeningFactor}))`;
+      textColor = getTextColorForAlphaBackground(color!, theme.isDark);
+      bgColor = `linear-gradient(120deg, ${bgColor2}, ${color})`;
       bgHoverColor = `linear-gradient(120deg, rgb(from ${bgColor2} r g b / 1), ${hoverColor})`;
     }
   }

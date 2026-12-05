@@ -29,6 +29,7 @@ import {
 } from '@grafana/schema';
 
 import { type Themeable2 } from '../../types/theme';
+import { getCssColorOrFallback } from '../../utils/colors';
 import { calculateFontSize, measureText } from '../../utils/measureText';
 import { clearButtonStyles } from '../Button/Button';
 import { FormattedValueDisplay } from '../FormattedValueDisplay/FormattedValueDisplay';
@@ -471,9 +472,10 @@ export function getCellColor(
     };
   }
 
-  const color = display ? display(positionValue).color : null;
+  const displayColor = display ? display(positionValue).color : null;
 
-  if (color) {
+  if (displayColor) {
+    const color = getCssColorOrFallback(displayColor);
     // if we are past real value the cell is not "on"
     if (value === null || isNaN(value.numeric) || (positionValue !== null && positionValue > value.numeric)) {
       return {
@@ -514,7 +516,7 @@ export function getBasicAndGradientStyles(props: Props): BasicAndGradientStyles 
   const maxValue = field.max ?? GAUGE_DEFAULT_MAXIMUM;
   const valuePercent = getValuePercent(value.numeric, minValue, maxValue);
   const textColor = getTextValueColor(props);
-  const barColor = value.color ?? FALLBACK_COLOR;
+  const barColor = getCssColorOrFallback(value.color);
 
   const valueToBaseSizeOn = alignmentFactors ? alignmentFactors : value;
   const valueStyles = getValueStyles(
@@ -666,7 +668,7 @@ export function getBarGradient(props: Props, maxSize: number): string {
     return gradient + ')';
   }
 
-  return value.color ?? FALLBACK_COLOR;
+  return getCssColorOrFallback(value.color);
 }
 
 /**

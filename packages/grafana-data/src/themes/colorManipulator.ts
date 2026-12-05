@@ -392,6 +392,61 @@ export const onBackground = (
   });
 };
 
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const COLOR_KEYWORD = /^[a-z][a-z0-9-]*$/i;
+const COLOR_FUNCTION_CHARS = /^[a-z0-9#.%+\-*/,()\s]+$/i;
+const COLOR_FUNCTIONS = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color']);
+const NESTED_COLOR_FUNCTIONS = new Set([...COLOR_FUNCTIONS, 'calc']);
+
+/**
+ * Checks that a string is a single CSS color: a hex color, a color keyword, or one color function such as rgb() or hsl().
+ * Colors come from dashboard JSON and are interpolated into CSS background values, where anything else
+ * (for example url() or image-set()) would make the browser fetch an address.
+ * @param color - CSS color string
+ * @beta
+ */
+export function isCssColor(color: string): boolean {
+  if (typeof color !== 'string') {
+    return false;
+  }
+
+  const value = color.trim();
+
+  if (HEX_COLOR.test(value) || COLOR_KEYWORD.test(value)) {
+    return true;
+  }
+
+  if (!COLOR_FUNCTION_CHARS.test(value)) {
+    return false;
+  }
+
+  const outer = /^([a-z]+)\(/i.exec(value);
+  if (!outer || !COLOR_FUNCTIONS.has(outer[1].toLowerCase())) {
+    return false;
+  }
+
+  for (const [, name] of value.matchAll(/([a-z-]*)\(/gi)) {
+    if (!NESTED_COLOR_FUNCTIONS.has(name.toLowerCase())) {
+      return false;
+    }
+  }
+
+  // The outer function must be balanced and close on the last character, so nothing can follow it.
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === '(') {
+      depth++;
+    } else if (value[i] === ')') {
+      depth--;
+      if (depth < 0 || (depth === 0 && i !== value.length - 1)) {
+        return false;
+      }
+    }
+  }
+
+  return depth === 0;
+}
+
 interface DecomposeColor {
   type: string;
   values: any;
@@ -414,4 +469,5 @@ export const colorManipulator = {
   darken,
   lighten,
   onBackground,
+  isCssColor,
 };
