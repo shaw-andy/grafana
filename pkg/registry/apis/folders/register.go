@@ -61,6 +61,9 @@ type FolderAPIBuilder struct {
 	searcher             resourcepb.ResourceIndexClient
 	maxNestedFolderDepth int
 
+	// Shared by every API version so writes to the same folders through v1 and v1beta1 are serialized together.
+	parentWrites namespaceLocks
+
 	// Flags
 	useZanzana          bool // features.IsEnabledGlobally(featuremgmt.FlagZanzana)
 	permissionsOnCreate bool // cfg.RBAC.PermissionsOnCreation("folder")
@@ -286,6 +289,9 @@ func (b *FolderAPIBuilder) storageForVersion(
 	// Cascade delete wrapper -- always wired (both ST and MT). Recursively deletes a folder's
 	// subtree on delete; a no-op delegate unless kubernetesFolderCascadeDelete is enabled.
 	b.storage = newCascadeDeleteStorage(b.storage, b.searcher, b.dashboardClient, b.variableClient, b.contentsDeleter, b.accessClient)
+
+	// Outermost, so folder validation and the write it approves share one critical section.
+	b.storage = newFolderParentGuard(b.storage, &b.parentWrites)
 
 	storage := map[string]rest.Storage{}
 	storage[folders.StoragePath()] = b.storage
