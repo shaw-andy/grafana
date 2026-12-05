@@ -10,7 +10,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sdkhttpclient "github.com/grafana/grafana-plugin-sdk-go/backend/httpclient"
+
 	"github.com/grafana/grafana/pkg/infra/db/dbtest"
+	"github.com/grafana/grafana/pkg/infra/httpclient"
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/stats/statstest"
 	"github.com/grafana/grafana/pkg/setting"
@@ -121,4 +124,28 @@ func TestDetectPrometheusVariant(t *testing.T) {
 	assert.Equal(t, int64(2), flavors["mimir"])
 	assert.Equal(t, int64(1), flavors["vanilla"])
 	assert.Equal(t, int64(3), flavors["cortex-like"])
+}
+
+type panickingTransportDatasourceService struct {
+	mockDatasourceService
+}
+
+func (s panickingTransportDatasourceService) GetHTTPTransport(context.Context, *datasources.DataSource, httpclient.Provider, ...sdkhttpclient.Middleware) (http.RoundTripper, error) {
+	panic("transport failure")
+}
+
+func TestDetectPrometheusVariantsRecoversFromPanic(t *testing.T) {
+	s := createService(
+		t,
+		setting.NewCfg(),
+		dbtest.NewFakeDB(),
+		statstest.NewFakeService(),
+		withDatasources(panickingTransportDatasourceService{mockDatasourceService{datasources: []*datasources.DataSource{
+			{ID: 1, UID: "prom", OrgID: 1, Name: "Prom", Type: "prometheus", Access: "proxy", URL: "http://127.0.0.1:9"},
+		}}}),
+	)
+
+	var err error
+	require.NotPanics(t, func() { _, err = s.detectPrometheusVariants(context.Background()) })
+	require.ErrorContains(t, err, "panicked")
 }

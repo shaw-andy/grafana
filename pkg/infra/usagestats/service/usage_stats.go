@@ -105,14 +105,24 @@ func (uss *UsageStats) gatherMetrics(ctx context.Context, metrics *sync.Map) {
 	metrics.Store("stats.usagestats.debug.collect.error.count", errC)
 }
 
-func (uss *UsageStats) runMetricsFunc(ctx context.Context, fn usagestats.MetricsFunc) (map[string]any, error) {
+func (uss *UsageStats) runMetricsFunc(ctx context.Context, fn usagestats.MetricsFunc) (fnMetrics map[string]any, err error) {
 	start := time.Now()
 	ctx, span := uss.tracer.Start(ctx, "UsageStats.Gather")
 	fnName := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
 	span.SetAttributes(attribute.String("usageStats.function", fnName))
 	defer span.End()
 
-	fnMetrics, err := fn(ctx)
+	// Collectors run on background goroutines, where an unrecovered panic would terminate the process.
+	defer func() {
+		if r := recover(); r != nil {
+			fnMetrics = nil
+			err = fmt.Errorf("usage stats provider panicked: %v", r)
+			uss.log.FromContext(ctx).Error("Usage stats provider panicked", "error", err, "duration", time.Since(start), "function", fnName)
+			span.SetStatus(codes.Error, err.Error())
+		}
+	}()
+
+	fnMetrics, err = fn(ctx)
 	if err != nil {
 		uss.log.FromContext(ctx).Error("Failed to fetch usage stats from provider", "error", err, "duration", time.Since(start), "function", fnName)
 		span.SetStatus(codes.Error, fmt.Sprintf("failed to fetch usage stats from provider: %v", err))
