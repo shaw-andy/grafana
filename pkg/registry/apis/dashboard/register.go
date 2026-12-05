@@ -337,6 +337,20 @@ func (b *DashboardsAPIBuilder) InstallSchema(scheme *runtime.Scheme) error {
 		return err
 	}
 
+	if err := scheme.AddFieldLabelConversionFunc(
+		dashv0.LibraryPanelResourceInfo.GroupVersionKind(),
+		func(label, value string) (string, string, error) {
+			switch label {
+			case "metadata.name", "metadata.namespace", LibraryPanelTitleField:
+				return label, value, nil
+			default:
+				return "", "", fmt.Errorf("field label not supported for LibraryPanel: %s", label)
+			}
+		},
+	); err != nil {
+		return err
+	}
+
 	return scheme.SetVersionPriority(b.GetGroupVersions()...)
 }
 
@@ -1271,8 +1285,7 @@ func (b *DashboardsAPIBuilder) storageForVersion(
 		// Standalone mode has no legacy SQL, so library panels are served from
 		// unified storage directly (no dual writer).
 		if libraryPanels != nil {
-			// status.missing preserves legacy model fields that have no typed spec field.
-			unifiedLibraryStore, storeErr := grafanaregistry.NewCompleteRegistryStore(opts.Scheme, *libraryPanels,
+			unifiedLibraryStore, storeErr := newUnifiedLibraryPanelStore(opts.Scheme, *libraryPanels,
 				opts.StorageOptsGetterFor(*libraryPanels, b.libraryPanelStorageOpts()))
 			if storeErr != nil {
 				return storeErr
@@ -1318,8 +1331,7 @@ func (b *DashboardsAPIBuilder) storageForVersion(
 			service:      b.libraryPanels,
 		}
 
-		// status.missing preserves legacy model fields that have no typed spec field.
-		unifiedLibraryStore, err := grafanaregistry.NewCompleteRegistryStore(opts.Scheme, *libraryPanels,
+		unifiedLibraryStore, err := newUnifiedLibraryPanelStore(opts.Scheme, *libraryPanels,
 			opts.StorageOptsGetterFor(*libraryPanels, b.libraryPanelStorageOpts()))
 		if err != nil {
 			return err

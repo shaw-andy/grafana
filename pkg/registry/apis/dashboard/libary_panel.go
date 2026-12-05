@@ -184,6 +184,15 @@ func (s *LibraryPanelStore) List(ctx context.Context, options *internalversion.L
 	if query.Limit < 1 {
 		query.Limit = 25
 	}
+	if options.FieldSelector != nil {
+		if title, found := options.FieldSelector.RequiresExactMatch(LibraryPanelTitleField); found {
+			if title == "" {
+				// legacy library panels always have a title
+				return s.ResourceInfo.NewListFunc(), nil
+			}
+			query.Name = title
+		}
+	}
 	return s.Access.GetLibraryPanels(ctx, query)
 }
 
