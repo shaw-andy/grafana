@@ -446,8 +446,8 @@ func (fr *FileReader) getOrCreateFolderInternal(ctx context.Context, orgID int64
 		return 0, "", folder.ErrInvalidUID
 	}
 
-	if err == nil && result != nil && result.ManagedBy == "" {
-		result, err = fr.dashboardProvisioningService.UpdateFolderWithManagedByAnnotation(ctx, result, fr.Cfg.Name)
+	if err == nil && result != nil {
+		result, err = fr.dashboardProvisioningService.ClaimFolderForProvisioning(ctx, result, cmd.UID == nil, fr.Cfg.Name)
 		if err != nil {
 			// Preserve the original error so callers can classify transient
 			// failures (e.g. the folder API being unavailable) as retryable.

@@ -72,21 +72,22 @@ func TestFolderConversions(t *testing.T) {
 	require.Equal(t, 1, len(fake.ListUsersByIdOrUidCalls)) // only one call to the user service
 	require.Equal(t, usertest.ListUsersByIdOrUidCall{Uids: []string{"useruid"}, Ids: []int64{2}}, fake.ListUsersByIdOrUidCalls[0])
 	require.Equal(t, folder.Folder{
-		ID:           234,
-		OrgID:        1,
-		Version:      4,
-		UID:          "be79sztagf20wd",
-		ParentUID:    "parent-folder-name",
-		Title:        "test folder",
-		Description:  "Something set in the file",
-		URL:          "/dashboards/f/be79sztagf20wd/test-folder",
-		ManagedBy:    utils.ManagerKindRepo,
-		Created:      created,
-		Updated:      created.Add(time.Hour * 5),
-		CreatedBy:    1,
-		UpdatedBy:    2,
-		CreatedByUID: "useruid",
-		UpdatedByUID: "useruid2",
+		ID:                234,
+		OrgID:             1,
+		Version:           4,
+		UID:               "be79sztagf20wd",
+		ParentUID:         "parent-folder-name",
+		Title:             "test folder",
+		Description:       "Something set in the file",
+		URL:               "/dashboards/f/be79sztagf20wd/test-folder",
+		ManagedBy:         utils.ManagerKindRepo,
+		Created:           created,
+		Updated:           created.Add(time.Hour * 5),
+		CreatedBy:         1,
+		UpdatedBy:         2,
+		CreatedByUID:      "useruid",
+		CreatedByIdentity: "user:useruid",
+		UpdatedByUID:      "useruid2",
 	}, *converted)
 }
 
@@ -228,6 +229,28 @@ func TestFolderListConversions(t *testing.T) {
 			"title": "yuyu",
 			"description": "description yuyu"
 		  }
+		},
+		{
+		  "apiVersion": "folder.grafana.app/v1beta1",
+		  "kind": "Folder",
+		  "metadata": {
+			"annotations": {
+			  "grafana.app/createdBy": "service-account:ssssssssssssss"
+			},
+			"creationTimestamp": "2022-12-02T02:02:02Z",
+			"generation": 1,
+			"labels": {
+			  "grafana.app/deprecatedInternalID": "150"
+			},
+			"name": "foldername7",
+			"namespace": "default",
+			"resourceVersion": "1742998544679984",
+			"uid": "2f6a1c1e-0b7e-4d3f-9a55-0c4b8f3c2d11"
+		  },
+		  "spec": {
+			"title": "yoyoyo",
+			"description": "description yoyoyo"
+		  }
 		}
 	  ],
 	  "kind": "FolderList",
@@ -269,6 +292,11 @@ func TestFolderListConversions(t *testing.T) {
 			ID:  6,
 			UID: "jjjjjjjjjjjjjj",
 		},
+		{
+			ID:               7,
+			UID:              "ssssssssssssss",
+			IsServiceAccount: true,
+		},
 	}
 
 	fs := ProvideUnifiedStore(nil, fake, tracer, setting.NewCfg())
@@ -277,9 +305,9 @@ func TestFolderListConversions(t *testing.T) {
 	converted, err := fs.UnstructuredToLegacyFolderList(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, 1, len(fake.ListUsersByIdOrUidCalls)) // only one call to the user service
-	require.ElementsMatch(t, []string{"uuuuuuuuuuuuuu", "iiiiiiiiiiiiii", "jjjjjjjjjjjjjj"}, fake.ListUsersByIdOrUidCalls[0].Uids)
+	require.ElementsMatch(t, []string{"uuuuuuuuuuuuuu", "iiiiiiiiiiiiii", "jjjjjjjjjjjjjj", "ssssssssssssss"}, fake.ListUsersByIdOrUidCalls[0].Uids)
 	require.ElementsMatch(t, []int64{1, 2, 3}, fake.ListUsersByIdOrUidCalls[0].Ids)
-	require.Equal(t, 6, len(converted))
+	require.Equal(t, 7, len(converted))
 	require.Equal(t, []*folder.Folder{
 		{
 			ID:          4,
@@ -295,6 +323,8 @@ func TestFolderListConversions(t *testing.T) {
 			Updated:     created,
 			CreatedBy:   0, // service account
 			UpdatedBy:   0, // service account,
+
+			CreatedByIdentity: "access-policy:service",
 		},
 		{
 			ID:           149,
@@ -312,6 +342,8 @@ func TestFolderListConversions(t *testing.T) {
 			UpdatedBy:    4,
 			CreatedByUID: "uuuuuuuuuuuuuu",
 			UpdatedByUID: "uuuuuuuuuuuuuu",
+
+			CreatedByIdentity: "user:uuuuuuuuuuuuuu",
 		},
 		{
 			ID:           145,
@@ -329,6 +361,8 @@ func TestFolderListConversions(t *testing.T) {
 			UpdatedBy:    6,
 			CreatedByUID: "iiiiiiiiiiiiii",
 			UpdatedByUID: "jjjjjjjjjjjjjj",
+
+			CreatedByIdentity: "user:iiiiiiiiiiiiii",
 		},
 		{
 			ID:           146,
@@ -346,6 +380,8 @@ func TestFolderListConversions(t *testing.T) {
 			UpdatedBy:    1,
 			CreatedByUID: "aaaaaaaaaaaaaa",
 			UpdatedByUID: "aaaaaaaaaaaaaa",
+
+			CreatedByIdentity: "user:1",
 		},
 		{
 			ID:           147,
@@ -363,6 +399,8 @@ func TestFolderListConversions(t *testing.T) {
 			UpdatedBy:    3,
 			CreatedByUID: "oooooooooooooo",
 			UpdatedByUID: "eeeeeeeeeeeeee",
+
+			CreatedByIdentity: "user:2",
 		},
 		{
 			ID:          148,
@@ -378,6 +416,22 @@ func TestFolderListConversions(t *testing.T) {
 			Updated:     created,
 			CreatedBy:   0, // no createdby
 			UpdatedBy:   0,
+		},
+		{
+			ID:                150,
+			OrgID:             1,
+			Version:           1,
+			UID:               "foldername7",
+			ParentUID:         "",
+			Title:             "yoyoyo",
+			Description:       "description yoyoyo",
+			URL:               "/dashboards/f/foldername7/yoyoyo",
+			ManagedBy:         "",
+			Created:           created,
+			Updated:           created,
+			CreatedBy:         7,
+			CreatedByUID:      "ssssssssssssss",
+			CreatedByIdentity: "service-account:ssssssssssssss",
 		},
 	}, converted)
 }

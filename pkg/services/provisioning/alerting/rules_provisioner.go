@@ -155,7 +155,12 @@ func (prov *defaultAlertRuleProvisioner) getOrCreateFolderByTitle(
 		return f.UID, nil
 	}
 
-	return cmdResult.UID, nil
+	f, err := prov.dashboardProvService.ClaimFolderForProvisioning(ctx, cmdResult, true, "")
+	if err != nil {
+		return "", err
+	}
+
+	return f.UID, nil
 }
 
 var provisionerUser = func(orgID int64) identity.Requester {

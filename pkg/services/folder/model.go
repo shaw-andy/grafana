@@ -98,6 +98,11 @@ type Folder struct {
 	// NOTE: this is only populated when folders are managed by unified storage
 	// This is not ever used by xorm, but the translation functions flow through this type
 	ManagedBy utils.ManagerKind `json:"managedBy,omitempty"`
+
+	// CreatedByIdentity is the identity recorded as the folder's creator, such as
+	// "user:<uid>", "service-account:<uid>" or "access-policy:service". It is empty
+	// when no creator was recorded.
+	CreatedByIdentity string `json:"-" xorm:"-"`
 }
 
 type FolderReference struct {

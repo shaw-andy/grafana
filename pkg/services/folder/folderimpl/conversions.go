@@ -81,10 +81,11 @@ func convertUnstructuredToFolder(item *unstructured.Unstructured, identifiers ma
 		Updated:      *updated,
 		OrgID:        info.OrgID,
 
-		CreatedBy:    createdBy,
-		CreatedByUID: createdByUID,
-		UpdatedBy:    updatedBy,
-		UpdatedByUID: updatedByUID,
+		CreatedBy:         createdBy,
+		CreatedByUID:      createdByUID,
+		CreatedByIdentity: meta.GetCreatedBy(),
+		UpdatedBy:         updatedBy,
+		UpdatedByUID:      updatedByUID,
 	}, nil
 }
 
@@ -161,12 +162,14 @@ func (ss *FolderUnifiedStoreImpl) getFolderIdentifiers(ctx context.Context, iden
 
 	userMap := make(map[string]*user.User, len(users))
 	for _, u := range users {
-		if _, ok := identifierMap[fmt.Sprintf("user:%d", u.ID)]; ok {
-			userMap[fmt.Sprintf("user:%d", u.ID)] = u
-		}
+		for _, typ := range []authlib.IdentityType{authlib.TypeUser, authlib.TypeServiceAccount} {
+			if _, ok := identifierMap[fmt.Sprintf("%s:%d", typ, u.ID)]; ok {
+				userMap[fmt.Sprintf("%s:%d", typ, u.ID)] = u
+			}
 
-		if _, ok := identifierMap[fmt.Sprintf("user:%s", u.UID)]; ok {
-			userMap[fmt.Sprintf("user:%s", u.UID)] = u
+			if _, ok := identifierMap[fmt.Sprintf("%s:%s", typ, u.UID)]; ok {
+				userMap[fmt.Sprintf("%s:%s", typ, u.UID)] = u
+			}
 		}
 	}
 	return userMap, nil
@@ -177,7 +180,7 @@ func parseIdentifier(identifier string) string {
 	if len(parts) < 2 {
 		return ""
 	}
-	if parts[0] != "user" {
+	if parts[0] != string(authlib.TypeUser) && parts[0] != string(authlib.TypeServiceAccount) {
 		return ""
 	}
 	return parts[1]

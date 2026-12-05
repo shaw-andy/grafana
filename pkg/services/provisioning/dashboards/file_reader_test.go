@@ -440,9 +440,9 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 
 			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(nil, nil).Twice()
 			// Folders are pre-seeded in the fake with non-hash UIDs; provisioning must not create folders.
-			// UpdateFolderWithManagedByAnnotation is called for each pre-existing folder that lacks ManagedBy.
-			fakeService.On("UpdateFolderWithManagedByAnnotation", mock.Anything, mock.Anything, configName).
-				Return(func(ctx context.Context, f *folder.Folder, name string) (*folder.Folder, error) {
+			// ClaimFolderForProvisioning is called for each pre-existing folder found by title.
+			fakeService.On("ClaimFolderForProvisioning", mock.Anything, mock.Anything, true, configName).
+				Return(func(ctx context.Context, f *folder.Folder, foundByTitle bool, name string) (*folder.Folder, error) {
 					updated := *f
 					updated.ManagedBy = utils.ManagerKind(name)
 					return &updated, nil
@@ -581,13 +581,13 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			Options: map[string]any{"folder": defaultDashboards},
 		}
 
-		// Pre-existing folder without a ManagedBy annotation triggers the update path.
+		// Pre-existing folder triggers the claim path.
 		fakeFolder := foldertest.NewFakeService()
 		fakeFolder.ExpectedFolder = &folder.Folder{UID: "team-a"}
-		// Dedicated mock: the shared fakeService has a broader UpdateFolderWithManagedByAnnotation
+		// Dedicated mock: the shared fakeService has a broader ClaimFolderForProvisioning
 		// expectation from another subtest that would otherwise swallow this call.
 		localFake := &dashboards.FakeDashboardProvisioning{}
-		localFake.On("UpdateFolderWithManagedByAnnotation", mock.Anything, mock.Anything, configName).
+		localFake.On("ClaimFolderForProvisioning", mock.Anything, mock.Anything, true, configName).
 			Return(nil, apierrors.NewServiceUnavailable("folder API unavailable"))
 
 		r, err := NewDashboardFileReader(cfg, logger, localFake, fakeStore, fakeFolder, cfgT)
