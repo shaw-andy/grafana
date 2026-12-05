@@ -29,4 +29,21 @@ describe('createVizColors', () => {
   it('returns hex for named color that is not a part of named colors palette', () => {
     expect(vizColors.getColorByName('lime')).toBe('#00ff00');
   });
+
+  // A color that is not a single parsed color must not be returned unchanged.
+  // These strings are valid CSS background values, so a panel that copies the
+  // result into the background shorthand makes the browser request the address.
+  it.each([
+    'url(/logout)',
+    'url("/logout")',
+    "url('/logout')",
+    'url(/logout), rgb(0,0,0)',
+    'url("/logout"), rgb(0,0,0)',
+    'image-set(url("/logout") 1x)',
+    'linear-gradient(red, url(/logout))',
+    'red), url("/logout"), hsl(from red',
+    'hsl(0 0% 0%) url(/logout)',
+  ])('rejects a CSS image value %s', (value) => {
+    expect(vizColors.getColorByName(value)).toBe('#808080');
+  });
 });

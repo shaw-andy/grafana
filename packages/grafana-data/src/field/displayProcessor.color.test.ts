@@ -178,3 +178,72 @@ describe('display().color — enum fields', () => {
     expect(colorOf(field, 1)).toEqual(theme.visualization.getColorByName(palette[1]));
   });
 });
+
+describe('display().color — CSS image values', () => {
+  const cssImage = 'url(/logout)';
+  const rgbBypass = 'url(/logout), rgb(0,0,0)';
+
+  it('fixed color mode does not keep a CSS image', () => {
+    const field = makeField({ color: { mode: FieldColorModeId.Fixed, fixedColor: cssImage } });
+    expect(colorOf(field, 1)).toBe('#808080');
+  });
+
+  it('fixed color mode does not keep a CSS image that also contains rgb(', () => {
+    const field = makeField({ color: { mode: FieldColorModeId.Fixed, fixedColor: rgbBypass } });
+    expect(colorOf(field, 1)).toBe('#808080');
+  });
+
+  it('fixed color mode still returns a hex color', () => {
+    const field = makeField({ color: { mode: FieldColorModeId.Fixed, fixedColor: '#73BF69' } });
+    expect(colorOf(field, 1)).toBe('#73BF69');
+  });
+
+  it('shades mode does not keep a CSS image as the base shade', () => {
+    const field = makeField({ color: { mode: FieldColorModeId.Shades, fixedColor: cssImage } });
+    field.state = { seriesIndex: 0 };
+    expect(colorOf(field, 1)).toBe('#808080');
+  });
+
+  it('threshold steps do not keep a CSS image', () => {
+    const field = makeField({
+      thresholds: {
+        mode: ThresholdsMode.Absolute,
+        steps: [
+          { value: -Infinity, color: cssImage },
+          { value: 50, color: rgbBypass },
+        ],
+      },
+    });
+
+    expect(colorOf(field, 10)).toBe('#808080');
+    expect(colorOf(field, 80)).toBe('#808080');
+  });
+
+  it('value mappings do not keep a CSS image', () => {
+    const field = makeField({
+      mappings: [
+        {
+          type: MappingType.ValueToText,
+          options: {
+            '1': { text: 'low', color: cssImage },
+            '2': { text: 'high', color: rgbBypass },
+          },
+        },
+      ],
+    });
+
+    expect(colorOf(field, 1)).toBe('#808080');
+    expect(colorOf(field, 2)).toBe('#808080');
+  });
+
+  it('enum colors do not keep a CSS image', () => {
+    const field = makeField(
+      { type: { enum: { text: ['A', 'B'], color: [cssImage, rgbBypass] } } },
+      FieldType.enum,
+      [0, 1]
+    );
+
+    expect(colorOf(field, 0)).toBe('#808080');
+    expect(colorOf(field, 1)).toBe('#808080');
+  });
+});

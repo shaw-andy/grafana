@@ -2,14 +2,18 @@ import { render, screen } from '@testing-library/react';
 
 import {
   type DataFrame,
+  type FieldConfig,
   type FieldConfigSource,
+  FieldColorModeId,
   FieldType,
   LoadingState,
+  MappingType,
+  ThresholdsMode,
   getDefaultTimeRange,
   toDataFrame,
   VizOrientation,
 } from '@grafana/data';
-import { BigValueGraphMode, BigValueTextMode } from '@grafana/schema';
+import { BigValueColorMode, BigValueGraphMode, BigValueTextMode } from '@grafana/schema';
 
 import { getPanelProps } from '../test-utils';
 
@@ -149,5 +153,98 @@ describe('StatPanel', () => {
     expect(screen.getByText('10')).toBeInTheDocument();
     expect(screen.getByText('20')).toBeInTheDocument();
     expect(screen.getByText('30')).toBeInTheDocument();
+  });
+});
+
+// jsdom serializes a hex background shorthand to rgb(). #808080 is the neutral fallback.
+const neutralBackground = 'rgb(128, 128, 128)';
+const greenBackground = 'rgb(115, 191, 105)';
+const cssImage = 'url(/logout)';
+const rgbBypass = 'url(/logout), rgb(0,0,0)';
+
+function renderedBackgrounds(container: HTMLElement): string {
+  return [...container.querySelectorAll<HTMLElement>('[style]')]
+    .map((element) => element.style.background)
+    .filter((background) => background.length > 0)
+    .join(' ');
+}
+
+function renderColoredStat(config: FieldConfig, options?: Partial<Options>, fieldConfig?: Partial<FieldConfigSource>) {
+  const frame = createNumericFrame([10, 20, 30], { config });
+  return renderStatPanel(
+    { colorMode: BigValueColorMode.BackgroundSolid, graphMode: BigValueGraphMode.None, ...options },
+    { series: [frame] },
+    fieldConfig
+  );
+}
+
+describe('StatPanel series color used as a background', () => {
+  it('solid mode keeps a fixed hex color', () => {
+    const { container } = renderColoredStat({ color: { mode: FieldColorModeId.Fixed, fixedColor: '#73BF69' } });
+
+    expect(renderedBackgrounds(container)).toContain(greenBackground);
+  });
+
+  it.each([cssImage, rgbBypass, 'image-set(url("/logout") 1x)'])(
+    'solid mode does not paint fixed color %s',
+    (fixedColor) => {
+      const { container } = renderColoredStat({ color: { mode: FieldColorModeId.Fixed, fixedColor } });
+      const backgrounds = renderedBackgrounds(container);
+
+      expect(backgrounds).not.toMatch(/url\s*\(/i);
+      expect(backgrounds).not.toContain('/logout');
+      expect(backgrounds).toContain(neutralBackground);
+    }
+  );
+
+  it('solid mode does not paint a threshold CSS image', () => {
+    const { container } = renderColoredStat({
+      thresholds: {
+        mode: ThresholdsMode.Absolute,
+        steps: [
+          { value: -Infinity, color: 'green' },
+          { value: 0, color: cssImage },
+        ],
+      },
+    });
+    const backgrounds = renderedBackgrounds(container);
+
+    expect(backgrounds).not.toMatch(/url\s*\(/i);
+    expect(backgrounds).toContain(neutralBackground);
+  });
+
+  it('solid mode does not paint a value-mapping CSS image', () => {
+    const { container } = renderColoredStat({
+      mappings: [
+        {
+          type: MappingType.ValueToText,
+          options: { '30': { text: 'high', color: cssImage } },
+        },
+      ],
+    });
+    const backgrounds = renderedBackgrounds(container);
+
+    expect(backgrounds).not.toMatch(/url\s*\(/i);
+    expect(backgrounds).toContain(neutralBackground);
+  });
+
+  it('solid mode does not paint an override fixed color that is a CSS image', () => {
+    const { container } = renderColoredStat(
+      { color: { mode: FieldColorModeId.Thresholds } },
+      { reduceOptions: { calcs: [], values: true } },
+      {
+        defaults: {},
+        overrides: [
+          {
+            matcher: { id: 'byName', options: 'value' },
+            properties: [{ id: 'color', value: { mode: FieldColorModeId.Fixed, fixedColor: cssImage } }],
+          },
+        ],
+      }
+    );
+    const backgrounds = renderedBackgrounds(container);
+
+    expect(backgrounds).not.toMatch(/url\s*\(/i);
+    expect(backgrounds).toContain(neutralBackground);
   });
 });

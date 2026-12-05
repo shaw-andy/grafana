@@ -1,6 +1,7 @@
-import { type ActionModel, type DisplayValue, type Field, FieldType, type LinkModel } from '@grafana/data';
+import { type ActionModel, createTheme, type DisplayValue, type Field, FieldType, type LinkModel } from '@grafana/data';
+import { TableCellBackgroundDisplayMode, TableCellDisplayMode } from '@grafana/schema';
 
-import { getAlignmentFactor, getDataLinksActionsTooltipUtils, tooltipOnClickHandler } from './cellUtils';
+import { getAlignmentFactor, getCellColors, getDataLinksActionsTooltipUtils, tooltipOnClickHandler } from './cellUtils';
 
 function makeField(values: unknown[]): Field {
   return {
@@ -12,6 +13,32 @@ function makeField(values: unknown[]): Field {
     state: undefined,
   };
 }
+
+describe('getCellColors CSS image values', () => {
+  const theme = createTheme();
+
+  it.each(['url(/logout)', 'url(/logout), rgb(0,0,0)'])('basic background mode rejects %s', (color) => {
+    const colors = getCellColors(
+      theme,
+      { type: TableCellDisplayMode.ColorBackground, mode: TableCellBackgroundDisplayMode.Basic },
+      { text: '1', numeric: 1, color }
+    );
+
+    expect(colors.bgColor).toBe('#808080');
+    expect(colors.bgHoverColor).toBe('rgb(from #808080 r g b / 1)');
+  });
+
+  it('gradient background mode is built from a neutral color', () => {
+    const colors = getCellColors(
+      theme,
+      { type: TableCellDisplayMode.ColorBackground, mode: TableCellBackgroundDisplayMode.Gradient },
+      { text: '1', numeric: 1, color: 'url(/logout), rgb(0,0,0)' }
+    );
+
+    expect(colors.bgColor).toBe('linear-gradient(120deg, hsl(from #808080 calc(h + 5) s calc(l - 10 * 1)), #808080)');
+    expect(colors.bgHoverColor).not.toMatch(/url\s*\(/i);
+  });
+});
 
 describe('getAlignmentFactor', () => {
   it('initializes field.state and caches the alignmentFactor when the field has no state', () => {
