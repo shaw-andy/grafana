@@ -9,6 +9,7 @@ import (
 	"github.com/grafana/grafana-app-sdk/resource"
 	v0alpha1 "github.com/grafana/grafana/apps/correlations/pkg/apis/correlation/v0alpha1"
 	"github.com/grafana/grafana/pkg/api/routing"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/events"
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/infra/log"
@@ -355,7 +356,9 @@ func (s *CorrelationsK8sService) GetCorrelations(ctx context.Context, cmd GetCor
 }
 
 // if provisioned, use label selector (we cannot use metadata annotations in field selectors), otherwise use field selector
+// Collection deletes are only accepted from the service identity, because they also remove provisioned correlations.
 func (s *CorrelationsK8sService) DeleteCorrelationsBySourceUID(ctx context.Context, cmd DeleteCorrelationsBySourceUIDCommand) error {
+	ctx = identity.WithServiceIdentityContext(ctx, cmd.OrgId)
 	if cmd.OnlyProvisioned {
 		dsLabel := fmt.Sprintf("correlations.grafana.app/sourceDSProv-ref in (%s.%s.%s)", cmd.SourceType, cmd.SourceUID, strconv.FormatBool(cmd.OnlyProvisioned))
 		return s.k8sClient.DeleteCollection(ctx, cmd.OrgId, v1.ListOptions{LabelSelector: dsLabel})
@@ -365,6 +368,7 @@ func (s *CorrelationsK8sService) DeleteCorrelationsBySourceUID(ctx context.Conte
 }
 
 func (s *CorrelationsK8sService) DeleteCorrelationsByTargetUID(ctx context.Context, cmd DeleteCorrelationsByTargetUIDCommand) error {
+	ctx = identity.WithServiceIdentityContext(ctx, cmd.OrgId)
 	return s.k8sClient.DeleteCollection(ctx, cmd.OrgId, v1.ListOptions{FieldSelector: fmt.Sprintf("spec.target.name=%s,spec.target.group=%s", cmd.TargetUID, cmd.TargetType)})
 }
 

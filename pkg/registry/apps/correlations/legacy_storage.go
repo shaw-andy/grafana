@@ -7,13 +7,18 @@ import (
 	"strconv"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apiserver/pkg/registry/rest"
 
 	correlationsV0 "github.com/grafana/grafana/apps/correlations/pkg/apis/correlation/v0alpha1"
+	correlationsapp "github.com/grafana/grafana/apps/correlations/pkg/app"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
 	"github.com/grafana/grafana/pkg/services/correlations"
 )
@@ -234,43 +239,85 @@ func (s *legacyStorage) DeleteCollection(ctx context.Context, deleteValidation r
 		return nil, err
 	}
 
-	//fieldSelectors := listOptions.FieldSelector.Requirements()
-	isSourceDelete := true
-	datasourceToDelete := make(map[string]string)
-	if dsGroup, ok := listOptions.FieldSelector.RequiresExactMatch("spec.source.group"); ok {
-		datasourceToDelete["group"] = dsGroup
-		if dsName, ok := listOptions.FieldSelector.RequiresExactMatch("spec.source.name"); ok {
-			datasourceToDelete["name"] = dsName
-		}
-	}
-	if dsGroup, ok := listOptions.FieldSelector.RequiresExactMatch("spec.target.group"); ok {
-		isSourceDelete = false
-		datasourceToDelete["group"] = dsGroup
-		if dsName, ok := listOptions.FieldSelector.RequiresExactMatch("spec.target.name"); ok {
-			datasourceToDelete["name"] = dsName
-		}
-	}
-	labelSelector, _ := listOptions.LabelSelector.Requirements()
-	if labelSelector[0].Key() == "correlations.grafana.app/sourceDSProv-ref" {
-		datasourceData := strings.Split(labelSelector[0].Values().List()[0], ".")
-		datasourceToDelete["group"] = datasourceData[0]
-		datasourceToDelete["name"] = datasourceData[1]
-		datasourceToDelete["provisioned"] = datasourceData[2]
+	// Collection deletes remove correlations without the read-only check that single deletes apply to
+	// provisioned correlations, so they are reserved for Grafana itself: datasource provisioning and the
+	// cascade that runs when a datasource is deleted.
+	if !identity.IsServiceIdentity(ctx) {
+		return nil, apierrors.NewForbidden(correlationsV0.CorrelationKind().GroupVersionResource().GroupResource(), "",
+			fmt.Errorf("deleting a collection of correlations is only allowed for internal services"))
 	}
 
-	if datasourceToDelete["name"] == "" || datasourceToDelete["group"] == "" {
-		return nil, fmt.Errorf("deleteCollection to legacy passed invalid field or label selectors")
+	sel, err := parseDeleteCollectionSelector(listOptions)
+	if err != nil {
+		return nil, apierrors.NewBadRequest(err.Error())
 	}
 
-	if isSourceDelete {
-		isProvisioned := true
-		if datasourceToDelete["provisioned"] == "false" {
-			isProvisioned = false
-		}
-		return nil, s.service.DeleteCorrelationsBySourceUID(ctx, correlations.DeleteCorrelationsBySourceUIDCommand{SourceUID: datasourceToDelete["name"], SourceType: datasourceToDelete["group"], OrgId: orgID, OnlyProvisioned: isProvisioned})
-	} else {
-		return nil, s.service.DeleteCorrelationsByTargetUID(ctx, correlations.DeleteCorrelationsByTargetUIDCommand{TargetUID: datasourceToDelete["name"], TargetType: datasourceToDelete["group"], OrgId: orgID})
+	if sel.byTarget {
+		return nil, s.service.DeleteCorrelationsByTargetUID(ctx, correlations.DeleteCorrelationsByTargetUIDCommand{TargetUID: sel.dsUID, TargetType: sel.dsType, OrgId: orgID})
 	}
+	return nil, s.service.DeleteCorrelationsBySourceUID(ctx, correlations.DeleteCorrelationsBySourceUIDCommand{SourceUID: sel.dsUID, SourceType: sel.dsType, OrgId: orgID, OnlyProvisioned: sel.onlyProvisioned})
+}
+
+type deleteCollectionSelector struct {
+	byTarget        bool
+	dsType          string
+	dsUID           string
+	onlyProvisioned bool
+}
+
+var errInvalidDeleteCollectionSelector = fmt.Errorf("deleteCollection to legacy passed invalid field or label selectors")
+
+// parseDeleteCollectionSelector accepts exactly the selectors CorrelationsK8sService sends: the provisioned
+// source label with a "true" suffix, or an equality field selector naming both the group and name of
+// either the source or the target datasource. Anything else is rejected so it cannot widen the delete.
+func parseDeleteCollectionSelector(listOptions *internalversion.ListOptions) (deleteCollectionSelector, error) {
+	var labelReqs labels.Requirements
+	var fieldReqs fields.Requirements
+	if listOptions != nil {
+		if listOptions.LabelSelector != nil {
+			reqs, selectable := listOptions.LabelSelector.Requirements()
+			if !selectable {
+				return deleteCollectionSelector{}, errInvalidDeleteCollectionSelector
+			}
+			labelReqs = reqs
+		}
+		if listOptions.FieldSelector != nil {
+			fieldReqs = listOptions.FieldSelector.Requirements()
+		}
+	}
+
+	switch {
+	case len(labelReqs) == 1 && len(fieldReqs) == 0:
+		r := labelReqs[0]
+		if r.Key() != correlationsapp.SourceRefProvLabelKey || !isEqualityOperator(r.Operator()) || r.Values().Len() != 1 {
+			return deleteCollectionSelector{}, errInvalidDeleteCollectionSelector
+		}
+		parts := strings.Split(r.Values().List()[0], ".")
+		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] != "true" {
+			return deleteCollectionSelector{}, errInvalidDeleteCollectionSelector
+		}
+		return deleteCollectionSelector{dsType: parts[0], dsUID: parts[1], onlyProvisioned: true}, nil
+
+	case len(labelReqs) == 0 && len(fieldReqs) == 2:
+		values := make(map[string]string, len(fieldReqs))
+		for _, r := range fieldReqs {
+			if !isEqualityOperator(r.Operator) {
+				return deleteCollectionSelector{}, errInvalidDeleteCollectionSelector
+			}
+			values[r.Field] = r.Value
+		}
+		for _, prefix := range []string{"spec.source", "spec.target"} {
+			group, name := values[prefix+".group"], values[prefix+".name"]
+			if group != "" && name != "" {
+				return deleteCollectionSelector{byTarget: prefix == "spec.target", dsType: group, dsUID: name}, nil
+			}
+		}
+	}
+	return deleteCollectionSelector{}, errInvalidDeleteCollectionSelector
+}
+
+func isEqualityOperator(op selection.Operator) bool {
+	return op == selection.Equals || op == selection.DoubleEquals || op == selection.In
 }
 
 type continueToken struct {
