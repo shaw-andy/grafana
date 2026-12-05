@@ -62,10 +62,11 @@ func folderServiceForFoldersFromFilesStructure() folder.Service {
 func folderServiceWithPreexistingFilesStructureHierarchy() folder.Service {
 	fakeFolder := foldertest.NewFakeService()
 	const orgID int64 = 1
-	fakeFolder.AddFolder(&folder.Folder{OrgID: orgID, UID: "preexist-folderOne", Title: "folderOne", ParentUID: ""})
-	fakeFolder.AddFolder(&folder.Folder{OrgID: orgID, UID: "preexist-folderTwo", Title: "folderTwo", ParentUID: ""})
-	fakeFolder.AddFolder(&folder.Folder{OrgID: orgID, UID: "preexist-folderThree", Title: "folderThree", ParentUID: "preexist-folderTwo"})
-	fakeFolder.AddFolder(&folder.Folder{OrgID: orgID, UID: "preexist-folderFour", Title: "folderFour", ParentUID: "preexist-folderThree"})
+	managedByFileProvisioning := utils.ManagerKindClassicFP //nolint:staticcheck
+	fakeFolder.AddFolder(&folder.Folder{OrgID: orgID, UID: "preexist-folderOne", Title: "folderOne", ParentUID: "", ManagedBy: managedByFileProvisioning})
+	fakeFolder.AddFolder(&folder.Folder{OrgID: orgID, UID: "preexist-folderTwo", Title: "folderTwo", ParentUID: "", ManagedBy: managedByFileProvisioning})
+	fakeFolder.AddFolder(&folder.Folder{OrgID: orgID, UID: "preexist-folderThree", Title: "folderThree", ParentUID: "preexist-folderTwo", ManagedBy: managedByFileProvisioning})
+	fakeFolder.AddFolder(&folder.Folder{OrgID: orgID, UID: "preexist-folderFour", Title: "folderFour", ParentUID: "preexist-folderThree", ManagedBy: managedByFileProvisioning})
 	fakeFolder.ExpectedFolder = nil
 	fakeFolder.ExpectedError = dashboards.ErrFolderNotFound
 	return fakeFolder
@@ -439,14 +440,8 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			cfg.Options["foldersFromFilesStructure"] = true
 
 			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(nil, nil).Twice()
-			// Folders are pre-seeded in the fake with non-hash UIDs; provisioning must not create folders.
-			// UpdateFolderWithManagedByAnnotation is called for each pre-existing folder that lacks ManagedBy.
-			fakeService.On("UpdateFolderWithManagedByAnnotation", mock.Anything, mock.Anything, configName).
-				Return(func(ctx context.Context, f *folder.Folder, name string) (*folder.Folder, error) {
-					updated := *f
-					updated.ManagedBy = utils.ManagerKind(name)
-					return &updated, nil
-				})
+			// Folders managed by file provisioning are pre-seeded in the fake with non-hash UIDs;
+			// provisioning must not create folders.
 			fakeService.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil).Times(10)
 
 			reader, err := NewDashboardFileReader(cfg, logger, fakeService, fakeStore, folderServiceWithPreexistingFilesStructureHierarchy(), cfgT)
@@ -574,14 +569,15 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 	t.Run("transient folder update failure preserves the API error for retry", func(t *testing.T) {
 		setup()
 		cfg := &config{
-			Name:    configName,
-			Type:    "file",
-			OrgID:   1,
-			Folder:  "TEAM A",
-			Options: map[string]any{"folder": defaultDashboards},
+			Name:      configName,
+			Type:      "file",
+			OrgID:     1,
+			Folder:    "TEAM A",
+			FolderUID: "team-a",
+			Options:   map[string]any{"folder": defaultDashboards},
 		}
 
-		// Pre-existing folder without a ManagedBy annotation triggers the update path.
+		// Pre-existing folder with the configured UID and without a ManagedBy annotation triggers the update path.
 		fakeFolder := foldertest.NewFakeService()
 		fakeFolder.ExpectedFolder = &folder.Folder{UID: "team-a"}
 		// Dedicated mock: the shared fakeService has a broader UpdateFolderWithManagedByAnnotation

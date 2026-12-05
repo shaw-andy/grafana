@@ -13,6 +13,7 @@ import (
 
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository/local"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
+	apiutils "github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/components/simplejson"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/metrics"
@@ -429,16 +430,24 @@ func (fr *FileReader) getOrCreateFolderInternal(ctx context.Context, orgID int64
 		SignedInUser: user,
 	}
 
-	if explicitUID != nil && *explicitUID != "" {
-		cmd.UID = explicitUID
-	} else {
+	lookupByTitle := explicitUID == nil || *explicitUID == ""
+	if lookupByTitle {
+		// Any user who can create folders can create one with this title and keep
+		// admin on it, so a title only resolves to a folder file provisioning manages.
+		// Users cannot mark a folder that way; otherwise a new folder is created.
 		cmd.Title = &folderName
 		cmd.ParentUID = parentUID
+		cmd.ManagedBy = apiutils.ManagerKindClassicFP //nolint:staticcheck
+	} else {
+		cmd.UID = explicitUID
 	}
 
 	result, err := fr.folderService.Get(ctx, cmd)
 	if err != nil && !errors.Is(err, dashboards.ErrFolderNotFound) {
 		return 0, "", err
+	}
+	if err == nil && lookupByTitle && (result == nil || result.ManagedBy != apiutils.ManagerKindClassicFP) { //nolint:staticcheck
+		result, err = nil, dashboards.ErrFolderNotFound
 	}
 
 	// do not allow the creation of folder with uid "general"
