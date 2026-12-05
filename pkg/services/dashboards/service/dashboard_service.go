@@ -610,32 +610,40 @@ func (dr *DashboardServiceImpl) GetProvisionedDashboardData(ctx context.Context,
 	return results, nil
 }
 
+// GetProvisionedDashboardDataByDashboardID looks up provisioning data only in the requester's organization.
+// Dashboard IDs are unique per organization, not across organizations.
 func (dr *DashboardServiceImpl) GetProvisionedDashboardDataByDashboardID(ctx context.Context, dashboardID int64) (*dashboards.DashboardProvisioning, error) {
 	// if dashboard id is 0, it is a new dashboard
 	if dashboardID == 0 {
 		return nil, nil
 	}
 
-	orgs, err := dr.orgService.Search(ctx, &org.SearchOrgsQuery{})
+	requester, err := identity.GetRequester(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, org := range orgs {
-		res, err := dr.searchProvisionedDashboardsThroughK8s(ctx, &dashboards.FindPersistedDashboardsQuery{
-			ManagedBy:    utils.ManagerKindClassicFP, // nolint:staticcheck
-			OrgId:        org.ID,
-			DashboardIds: []int64{dashboardID},
-		})
-		if err != nil {
-			return nil, err
-		}
+	return dr.getProvisionedDashboardDataByDashboardID(ctx, requester.GetOrgID(), dashboardID)
+}
 
-		if len(res) == 1 {
-			return &res[0].DashboardProvisioning, nil
-		} else if len(res) > 1 {
-			return nil, fmt.Errorf("found more than one provisioned dashboard with ID %d", dashboardID)
-		}
+func (dr *DashboardServiceImpl) getProvisionedDashboardDataByDashboardID(ctx context.Context, orgID int64, dashboardID int64) (*dashboards.DashboardProvisioning, error) {
+	if dashboardID == 0 {
+		return nil, nil
+	}
+
+	res, err := dr.searchProvisionedDashboardsThroughK8s(ctx, &dashboards.FindPersistedDashboardsQuery{
+		ManagedBy:    utils.ManagerKindClassicFP, // nolint:staticcheck
+		OrgId:        orgID,
+		DashboardIds: []int64{dashboardID},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(res) == 1 {
+		return &res[0].DashboardProvisioning, nil
+	} else if len(res) > 1 {
+		return nil, fmt.Errorf("found more than one provisioned dashboard with ID %d", dashboardID)
 	}
 
 	return nil, nil
@@ -770,7 +778,7 @@ func (dr *DashboardServiceImpl) BuildSaveDashboardCommand(ctx context.Context, d
 	}
 
 	if validateProvisionedDashboard {
-		provisionedData, err := dr.GetProvisionedDashboardDataByDashboardID(ctx, dash.ID)
+		provisionedData, err := dr.getProvisionedDashboardDataByDashboardID(ctx, dash.OrgID, dash.ID)
 		if err != nil {
 			return nil, err
 		}
