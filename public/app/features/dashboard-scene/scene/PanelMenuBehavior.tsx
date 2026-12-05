@@ -501,9 +501,7 @@ export function panelLinksBehavior(panelLinksMenu: VizPanelLinksMenu) {
 }
 
 export function getPanelLinks(panel: VizPanel) {
-  const interpolate: InterpolateFunction = (v, scopedVars) => {
-    return sceneGraph.interpolate(panel, v, scopedVars);
-  };
+  const interpolate: InterpolateFunction = panel.interpolate;
 
   const linkSupplier = getScenePanelLinksSupplier(panel, interpolate);
 
