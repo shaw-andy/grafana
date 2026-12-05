@@ -313,4 +313,35 @@ describe('useSearch', () => {
       expect(filters.find((f) => f.key === 'tag4')?.operator).toBe('!~');
     });
   });
+
+  it('filters during render when a text search meets a status code outside 0, 1, and 2', () => {
+    const store = createMockStore();
+    const wrapper = createWrapper(store);
+    const poisoned = [
+      {
+        spanID: 'span-code-99',
+        operationName: 'alpha',
+        kind: 'internal',
+        statusCode: 99,
+        process: { serviceName: 'svc', tags: [] },
+        tags: [],
+        logs: [],
+      },
+      {
+        spanID: 'span-code-2',
+        operationName: 'beta',
+        kind: 'internal',
+        statusCode: 2,
+        process: { serviceName: 'svc', tags: [] },
+        tags: [],
+        logs: [],
+      },
+    ] as unknown as TraceSpan[];
+
+    const { result } = renderHook(() => useSearch(undefined, poisoned, { ...DEFAULT_SPAN_FILTERS, query: 'error' }), {
+      wrapper,
+    });
+
+    expect(result.current.spanFilterMatches).toEqual(new Set(['span-code-2']));
+  });
 });
