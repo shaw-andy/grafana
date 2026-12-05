@@ -68,6 +68,28 @@ function photoSrc(layer: VectorImage, feature: Feature): string {
   return ensureInstanceOf(styles[styles.length - 1].getImage(), Photo).getPhoto().src;
 }
 
+/**
+ * Side length of every canvas the style function builds for one feature.
+ * OpenLayers calls this same function while drawing the layer.
+ */
+function markerCanvasSizes(layer: VectorImage, feature: Feature): Array<[number, number]> {
+  const styles = layer.getStyleFunction()!(feature, 1);
+  if (!Array.isArray(styles)) {
+    throw new Error('expected a stack of styles');
+  }
+  return styles.map((style) => {
+    const canvas = ensureInstanceOf(style.getImage(), Photo).getImage(1);
+    return [canvas.width, canvas.height];
+  });
+}
+
+async function renderMarkerCanvases(config: Partial<PhotoConfig>): Promise<Array<[number, number]>> {
+  const { handler, layer } = await setup(config);
+  handler.update!(photoData(['https://example.com/point.png']));
+  const [feature] = layer.getSource()!.getFeatures();
+  return markerCanvasSizes(layer, feature);
+}
+
 describe('photosLayer', () => {
   it('update() adds one feature per row', async () => {
     const { handler, layer } = await setup();
@@ -97,5 +119,118 @@ describe('photosLayer', () => {
 
     const [first] = layer.getSource()!.getFeatures();
     expect(photoSrc(layer, first)).toBe('https://example.com/a.png');
+  });
+});
+
+describe('photosLayer marker canvas limits', () => {
+  const originalRatio = window.devicePixelRatio;
+
+  beforeAll(() => {
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+  });
+
+  afterAll(() => {
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: originalRatio });
+  });
+
+  // Square and circle share the same symbol radius. Anchored adds the pin, folio adds its frame.
+  // Blank marker is first and includes the border; the error and photo markers follow it.
+  const limited: Record<PhotoConfig['kind'], Array<[number, number]>> = {
+    square: [
+      [222, 222],
+      [200, 200],
+      [200, 200],
+    ],
+    circle: [
+      [222, 222],
+      [200, 200],
+      [200, 200],
+    ],
+    anchored: [
+      [230, 230],
+      [208, 208],
+      [208, 208],
+    ],
+    folio: [
+      [234, 234],
+      [212, 212],
+      [212, 212],
+    ],
+  };
+
+  it.each(['square', 'circle', 'anchored', 'folio'] as const)(
+    'draws a %s marker at the radius and border caps when the saved values are larger',
+    async (kind) => {
+      await expect(renderMarkerCanvases({ kind, radius: 40_000, border: 8_000, shadow: true })).resolves.toEqual(
+        limited[kind]
+      );
+    }
+  );
+
+  it('draws at the caps when the saved radius or border is only just past the slider max', async () => {
+    await expect(renderMarkerCanvases({ radius: 100.5, border: 10.2, shadow: true })).resolves.toEqual(limited.square);
+  });
+
+  it('keeps an in-range radius and border', async () => {
+    await expect(renderMarkerCanvases({ radius: 100, border: 10, shadow: true })).resolves.toEqual(limited.square);
+    await expect(renderMarkerCanvases({ radius: 20.5, border: 2.5, shadow: true })).resolves.toEqual([
+      [48, 48],
+      [41, 41],
+      [41, 41],
+    ]);
+  });
+
+  it('keeps the smallest allowed radius and a zero border', async () => {
+    await expect(renderMarkerCanvases({ radius: 1, border: 0, shadow: true })).resolves.toEqual([
+      [4, 4],
+      [2, 2],
+      [2, 2],
+    ]);
+  });
+
+  it('replaces a non-finite radius with the default and keeps a finite border', async () => {
+    await expect(renderMarkerCanvases({ radius: Number.NaN, border: 4, shadow: true })).resolves.toEqual([
+      [50, 50],
+      [40, 40],
+      [40, 40],
+    ]);
+    await expect(renderMarkerCanvases({ radius: Number.POSITIVE_INFINITY, border: 4, shadow: true })).resolves.toEqual([
+      [50, 50],
+      [40, 40],
+      [40, 40],
+    ]);
+    await expect(renderMarkerCanvases({ radius: Number.NEGATIVE_INFINITY, border: 4, shadow: true })).resolves.toEqual([
+      [50, 50],
+      [40, 40],
+      [40, 40],
+    ]);
+  });
+
+  it('replaces a non-finite border with the default and keeps a finite radius', async () => {
+    await expect(renderMarkerCanvases({ radius: 30, border: Number.NaN, shadow: true })).resolves.toEqual([
+      [66, 66],
+      [60, 60],
+      [60, 60],
+    ]);
+    await expect(renderMarkerCanvases({ radius: 30, border: Number.POSITIVE_INFINITY, shadow: true })).resolves.toEqual(
+      [
+        [66, 66],
+        [60, 60],
+        [60, 60],
+      ]
+    );
+  });
+
+  it('clamps a negative radius up to 1 and a negative border down to 0', async () => {
+    await expect(renderMarkerCanvases({ radius: -20, border: -4, shadow: true })).resolves.toEqual([
+      [4, 4],
+      [2, 2],
+      [2, 2],
+    ]);
+    await expect(renderMarkerCanvases({ radius: 0, border: 0, shadow: true })).resolves.toEqual([
+      [4, 4],
+      [2, 2],
+      [2, 2],
+    ]);
   });
 });
