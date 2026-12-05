@@ -36,6 +36,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/apiserver/builder"
 	"github.com/grafana/grafana/pkg/services/apiserver/kindstore"
 	"github.com/grafana/grafana/pkg/services/apiserver/options"
+	"github.com/grafana/grafana/pkg/services/contexthandler"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginsettings"
 	"github.com/grafana/grafana/pkg/setting"
@@ -71,6 +72,10 @@ type AppPluginRunnerOptions struct {
 	DataProxyLogging         bool // from cfg
 	SendUserHeader           bool // from cfg
 	PluginsAppsSkipVerifyTLS bool // from cfg
+
+	// Configured headers a caller authenticates with, which custom routes must
+	// not forward to the plugin.
+	AuthHTTPHeaders []string // from cfg
 
 	SearchAPIEnabled bool
 	TrashAPIEnabled  bool
@@ -220,6 +225,7 @@ func RegisterAPIService(
 				DataProxyLogging:         cfg.DataProxyLogging,
 				SendUserHeader:           cfg.SendUserHeader,
 				PluginsAppsSkipVerifyTLS: cfg.PluginsAppsSkipVerifyTLS,
+				AuthHTTPHeaders:          contexthandler.GetAuthHTTPHeaders(&cfg.JWTAuth, &cfg.AuthProxy),
 
 				SearchAPIEnabled: searchAPIEnabled,
 				TrashAPIEnabled:  trashAPIEnabled,
