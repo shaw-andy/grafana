@@ -205,6 +205,9 @@ func (ss *SqlStore) DeleteDataSource(ctx context.Context, cmd *datasources.Delet
 			}
 
 			cmd.DeletedDatasourcesCount, _ = result.RowsAffected()
+			if cmd.DeletedDatasourcesCount > 0 {
+				cmd.DeletedDatasourceID = ds.ID
+			}
 		}
 
 		if cmd.UpdateSecretFn != nil {
