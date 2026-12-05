@@ -29,6 +29,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/apiserver/builder"
 	"github.com/grafana/grafana/pkg/services/apiserver/options"
 	"github.com/grafana/grafana/pkg/services/apiserver/restcfg"
+	"github.com/grafana/grafana/pkg/services/contexthandler"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginroute"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginsettings"
@@ -266,6 +267,7 @@ func (b *PluginBackend) Load(ctx context.Context) (http.Handler, error) {
 			DataProxyLogging:         cfg.DataProxyLogging,
 			SendUserHeader:           cfg.SendUserHeader,
 			PluginsAppsSkipVerifyTLS: cfg.PluginsAppsSkipVerifyTLS,
+			AuthHTTPHeaders:          contexthandler.GetAuthHTTPHeaders(&cfg.JWTAuth, &cfg.AuthProxy),
 			SearchAPIEnabled:         apiserverSection.Key(searchapi.ConfigKey).MustBool(true),
 			TrashAPIEnabled:          apiserverSection.Key(searchapi.ConfigKeyTrash).MustBool(true),
 			KeysAPIEnabled:           apiserverSection.Key(keysapi.ConfigKey).MustBool(false),

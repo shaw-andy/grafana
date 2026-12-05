@@ -26,6 +26,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/apiserver/keysroutes"
 	"github.com/grafana/grafana/pkg/services/apiserver/kindstore"
 	"github.com/grafana/grafana/pkg/services/apiserver/searchroutes"
+	"github.com/grafana/grafana/pkg/services/contexthandler"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/util/errhttp"
 	"github.com/grafana/grafana/pkg/util/proxyutil"
@@ -299,11 +300,42 @@ func (b *AppPluginAPIBuilder) routeHandler(gv schema.GroupVersion, resource, pat
 			info.Parent = parent
 		}
 		req := r.Clone(httpadapter.WithRouteInfo(ctx, info))
+		// Route calls do not pass through the plugin client middleware that
+		// clears credentials on resource calls, so they are cleared here.
+		dropCallerCredentials(req, b.opts.AuthHTTPHeaders)
 		req.Header.Del(proxyutil.IDHeaderName)
 		if requester, err := identity.GetRequester(ctx); err == nil {
 			proxyutil.ApplyForwardIDHeader(req, requester)
 		}
 		httpadapter.HandlerFunc(b.clientV3).ServeHTTP(w, req)
+	}
+}
+
+// routeCredentialHeaders are the headers a caller can authenticate to Grafana
+// with whatever the configuration. The plugin identifies the caller by the
+// signed ID header alone, so it must never receive anything it could replay.
+var routeCredentialHeaders = []string{
+	"Cookie",
+	"Authorization",
+	"X-Grafana-Device-Id",
+	"X-Access-Token",
+}
+
+// dropCallerCredentials removes the caller's authentication headers from a
+// request bound for the plugin: the fixed set above, the configured JWT and
+// auth proxy headers, and any header recorded on the context while the request
+// was authenticated.
+func dropCallerCredentials(req *http.Request, configured []string) {
+	for _, name := range routeCredentialHeaders {
+		req.Header.Del(name)
+	}
+	for _, name := range configured {
+		req.Header.Del(name)
+	}
+	if list := contexthandler.AuthHTTPHeaderListFromContext(req.Context()); list != nil {
+		for _, name := range list.Items {
+			req.Header.Del(name)
+		}
 	}
 }
 
