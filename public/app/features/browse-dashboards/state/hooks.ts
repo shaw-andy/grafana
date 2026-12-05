@@ -138,13 +138,15 @@ export function useLoadNextChildrenPage(
  * @param childrenByUID Arrays of children keyed by their parent UID
  * @param openFolders Object of UID to whether that item is expanded or not
  * @param level level of item in the tree. Only to be specified when called recursively.
+ * @param branchUIDs UIDs of the folders between the viewed folder and this level. Only to be specified when called recursively.
  */
 function createFlatTree(
   folderUID: string | undefined,
   rootCollection: BrowseDashboardsState['rootItems'],
   childrenByUID: BrowseDashboardsState['childrenByParentUID'],
   openFolders: Record<string, boolean>,
-  level = 0
+  level = 0,
+  branchUIDs: Set<string> = new Set(folderUID ? [folderUID] : [])
 ): DashboardsTreeItem[] {
   function mapItem(item: DashboardViewItem, parentUID: string | undefined, level: number): DashboardsTreeItem[] {
     // Only folders have children
@@ -152,7 +154,14 @@ function createFlatTree(
       return [{ item, parentUID, level, isOpen: false }];
     }
 
-    const mappedChildren = createFlatTree(item.uid, rootCollection, childrenByUID, openFolders, level + 1);
+    // Stored folder parents can form a cycle, so never descend into a folder that is already on this branch
+    if (branchUIDs.has(item.uid)) {
+      return [];
+    }
+
+    branchUIDs.add(item.uid);
+    const mappedChildren = createFlatTree(item.uid, rootCollection, childrenByUID, openFolders, level + 1, branchUIDs);
+    branchUIDs.delete(item.uid);
 
     const isOpen = Boolean(openFolders[item.uid]);
     const emptyFolder = childrenByUID[item.uid]?.items.length === 0;

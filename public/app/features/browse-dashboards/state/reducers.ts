@@ -98,12 +98,15 @@ export function setItemSelectionState(
 
   // Selecting a folder selects all children, and unselecting a folder deselects all children
   // so propagate the new selection state to all descendants
+  // Stored folder parents can form a cycle, so each folder's children are visited once
+  const visitedFolders = new Set<string>();
   function markChildren(kind: DashboardViewItemKind, uid: string) {
     state.selectedItems[kind][uid] = isSelected;
 
-    if (kind !== 'folder') {
+    if (kind !== 'folder' || visitedFolders.has(uid)) {
       return;
     }
+    visitedFolders.add(uid);
 
     let collection = state.childrenByParentUID[uid];
     for (const child of collection?.items ?? []) {
@@ -145,11 +148,21 @@ export function setAllSelection(
   //    redux, so we just need to iterate over the selected items to flip them to false
 
   if (isSelected) {
+    // Stored folder parents can form a cycle, so each folder's children are visited once
+    const visitedFolders = new Set<string>();
+
     // Recursively select the children of the folder in view
     function selectChildrenOfFolder(folderUID: string | undefined) {
       // Don't descend into the sharedwithme or teamfolders folder
       if (folderUID && isNonSelectableVirtualFolder(folderUID)) {
         return;
+      }
+
+      if (folderUID !== undefined) {
+        if (visitedFolders.has(folderUID)) {
+          return;
+        }
+        visitedFolders.add(folderUID);
       }
 
       const collection = folderUID ? state.childrenByParentUID[folderUID] : state.rootItems;

@@ -247,12 +247,15 @@ export function BrowseView({
 function hasSelectedDescendants(
   item: DashboardViewItem,
   childrenByParentUID: BrowseDashboardsState['childrenByParentUID'],
-  selectedItems: DashboardTreeSelection
+  selectedItems: DashboardTreeSelection,
+  // Stored folder parents can form a cycle, so each folder's children are checked once
+  visitedFolders = new Set<string>()
 ): boolean {
   // Only folders have children
-  if (item.kind !== 'folder') {
+  if (item.kind !== 'folder' || visitedFolders.has(item.uid)) {
     return false;
   }
+  visitedFolders.add(item.uid);
 
   const collection = childrenByParentUID[item.uid];
   if (!collection) {
@@ -265,7 +268,7 @@ function hasSelectedDescendants(
       return thisIsSelected;
     }
 
-    return hasSelectedDescendants(v, childrenByParentUID, selectedItems);
+    return hasSelectedDescendants(v, childrenByParentUID, selectedItems, visitedFolders);
   });
 }
 

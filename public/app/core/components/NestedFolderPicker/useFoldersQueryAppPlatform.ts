@@ -137,7 +137,8 @@ export function useFoldersQueryAppPlatform({
     function createFlatList(
       parentUid: string | undefined,
       response: GetFolderChildrenQuery | undefined,
-      level: number
+      level: number,
+      branchUIDs: Set<string>
     ): Array<DashboardsTreeItem<DashboardViewItemWithUIItems>> {
       let folders = response?.data?.hits ? [...response.data.hits] : [];
       folders.sort((a, b) => collator.compare(a.title, b.title));
@@ -151,6 +152,11 @@ export function useFoldersQueryAppPlatform({
 
       const list: DashboardsTreeItem[] = folders.flatMap((item) => {
         const name = item.name;
+        // Stored folder parents can form a cycle, so never list a folder that is already on this branch
+        if (branchUIDs.has(name)) {
+          return [];
+        }
+
         const folderIsOpen = openFolders[name];
         const flatItem: DashboardsTreeItem = {
           isOpen: Boolean(folderIsOpen),
@@ -176,7 +182,9 @@ export function useFoldersQueryAppPlatform({
           if (isEmptyResponse(childResponse)) {
             addEmptyFolder(name);
           }
-          const childFlatItems = createFlatList(name, childResponse, level + 1);
+          branchUIDs.add(name);
+          const childFlatItems = createFlatList(name, childResponse, level + 1, branchUIDs);
+          branchUIDs.delete(name);
           return [flatItem, ...childFlatItems];
         }
 
@@ -194,7 +202,12 @@ export function useFoldersQueryAppPlatform({
     }
 
     const startingToken = rootFolderUID ?? rootFolderToken;
-    const rootFlatTree = createFlatList(startingToken, state.responseByParent[startingToken], 1);
+    const rootFlatTree = createFlatList(
+      startingToken,
+      state.responseByParent[startingToken],
+      1,
+      new Set([startingToken])
+    );
     rootFlatTree.unshift(rootFolderItem || getRootFolderItem());
 
     return rootFlatTree;
