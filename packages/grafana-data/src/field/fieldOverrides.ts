@@ -36,6 +36,7 @@ import { type TimeZone } from '../types/time';
 import { type FieldMatcher } from '../types/transformations';
 import { mapInternalLinkToExplore } from '../utils/dataLinks';
 import { locationUtil } from '../utils/location';
+import { interpolateUrlTemplate } from '../utils/urlTemplate';
 
 import { type FieldConfigOptionsRegistry } from './FieldConfigOptionsRegistry';
 import { getDisplayProcessor, getRawDisplayProcessor } from './displayProcessor';
@@ -564,7 +565,11 @@ export const getLinksSupplier =
 
       if (href) {
         href = locationUtil.assureBaseUrl(href.replace(/\n/g, ''));
-        href = replaceVariables(href, dataLinkScopedVars, VariableFormatID.UriEncode);
+        href = interpolateUrlTemplate(
+          href,
+          (target, format) => replaceVariables(target, dataLinkScopedVars, format),
+          VariableFormatID.UriEncode
+        );
 
         if (href?.length > 0) {
           href = locationUtil.processUrl(href);

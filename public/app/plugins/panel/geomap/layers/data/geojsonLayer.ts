@@ -8,6 +8,7 @@ import { ReplaySubject } from 'rxjs';
 import { map as rxjsmap, first } from 'rxjs/operators';
 
 import { type MapLayerRegistryItem } from '@grafana/data';
+import { interpolateUrlTemplate } from '@grafana/data/internal';
 import { getTemplateSrv } from '@grafana/runtime';
 import { ComparisonOperation } from '@grafana/schema';
 
@@ -76,7 +77,8 @@ export const geojsonLayer: MapLayerRegistryItem<GeoJSONMapperConfig> = {
     const config = { ...defaultOptions, ...options.config };
 
     // Interpolate variables in the URL
-    const interpolatedUrl = getTemplateSrv().replace(config.src || '');
+    const templateSrv = getTemplateSrv();
+    const interpolatedUrl = interpolateUrlTemplate(config.src || '', (target) => templateSrv.replace(target));
     const isAbsoluteUrl = interpolatedUrl.startsWith('http');
     const layerUrl = isAbsoluteUrl
       ? interpolatedUrl

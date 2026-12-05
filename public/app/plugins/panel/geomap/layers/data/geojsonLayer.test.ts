@@ -45,7 +45,7 @@ describe('geojsonLayer', () => {
   it('interpolates dashboard variables in the url', async () => {
     replaceMock.mockImplementation((text) => text.replace('$region', 'emea'));
     expect(await layerUrl({ src: 'https://example.com/$region.geojson' })).toBe('https://example.com/emea.geojson');
-    expect(replaceMock).toHaveBeenCalledWith('https://example.com/$region.geojson');
+    expect(replaceMock).toHaveBeenCalledWith('$region');
   });
 
   it('falls back to an empty src rather than interpolating undefined', async () => {
