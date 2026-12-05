@@ -520,3 +520,70 @@ describe('Graphite actions', () => {
     });
   });
 });
+
+describe('repeated mutual series references in the query editor', () => {
+  const copies = 100;
+  const maxRenderedLength = 8 * 1024;
+  const queryA = '#B'.repeat(copies);
+  const queryB = '#A'.repeat(copies);
+
+  async function editorWithQueries() {
+    const instanceSettings = {
+      url: '/api/datasources/proxy/1',
+      name: 'graphiteProd',
+      jsonData: {},
+    };
+    const datasource = new GraphiteDatasource(instanceSettings);
+    datasource.metricFindQuery = jest.fn(() => Promise.resolve([]));
+    datasource.getFuncDefs = jest.fn(() => Promise.resolve(gfunc.getFuncDefs('1.0')));
+    datasource.getFuncDef = gfunc.getFuncDef;
+    datasource.waitForFuncDefsLoaded = jest.fn(() => Promise.resolve(null));
+    datasource.createFuncInstance = gfunc.createFuncInstance;
+
+    let state: any;
+    const dispatch = createStore((next) => {
+      state = next;
+    });
+
+    const queries = [
+      { refId: 'A', target: queryA, textEditor: true },
+      { refId: 'B', target: queryB, textEditor: true },
+    ];
+
+    await dispatch(
+      actions.init({
+        datasource,
+        target: { refId: 'A', target: queryA, textEditor: true },
+        refresh: jest.fn(),
+        queries,
+        // @ts-expect-error test template service only needs replace
+        templateSrv: { replace: (value: string) => value },
+      })
+    );
+
+    return { dispatch, getState: () => state };
+  }
+
+  it('bounds expansion when the editor receives an updated query list', async () => {
+    const { dispatch, getState } = await editorWithQueries();
+
+    await dispatch(
+      actions.queriesChanged([
+        { refId: 'A', target: queryA, textEditor: true },
+        { refId: 'B', target: queryB, textEditor: true },
+      ])
+    );
+
+    const rendered = getState().target.targetFull ?? getState().target.target;
+    expect(rendered.length).toBeLessThanOrEqual(maxRenderedLength);
+  });
+
+  it('bounds expansion when a Graphite query option changes', async () => {
+    const { dispatch, getState } = await editorWithQueries();
+
+    await dispatch(actions.updateQuery({ query: queryA }));
+
+    const rendered = getState().target.targetFull ?? getState().target.target;
+    expect(rendered.length).toBeLessThanOrEqual(maxRenderedLength);
+  });
+});

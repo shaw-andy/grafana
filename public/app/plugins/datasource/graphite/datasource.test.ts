@@ -1855,6 +1855,122 @@ describe('graphiteDatasource', () => {
       expect(updatedDate).toBe('');
     });
   });
+
+  describe('repeated mutual series references', () => {
+    const copies = 100;
+    const maxRenderedLength = 8 * 1024;
+    const queryA = '#B'.repeat(copies);
+    const queryB = '#A'.repeat(copies);
+
+    const range = {
+      from: dateTime('2022-04-01T00:00:00'),
+      to: dateTime('2022-07-01T00:00:00'),
+      raw: {
+        from: '1648789200',
+        to: '1656655200',
+      },
+    };
+
+    function queryRequest(): DataQueryRequest<GraphiteQuery> {
+      return {
+        panelId: 3,
+        dashboardUID: '5',
+        range,
+        targets: [
+          { target: queryA, refId: 'A' },
+          { target: queryB, refId: 'B' },
+        ],
+        maxDataPoints: 500,
+        requestId: '',
+        interval: '1m',
+        intervalMs: 60000,
+        scopedVars: {},
+        timezone: 'utc',
+        app: CoreApp.Dashboard,
+        startTime: 0,
+      };
+    }
+
+    it('bounds series expansion in the dashboard query that viewers run', () => {
+      let requestData = '';
+      fetchMock.mockImplementation((options: BackendSrvRequest) => {
+        requestData = String(options.data ?? '');
+        return of(createFetchResponse([]));
+      });
+
+      ctx.ds.query(queryRequest());
+
+      const renderedTargets = requestData
+        .split('&')
+        .filter((part) => part.startsWith('target='))
+        .map((part) => decodeURIComponent(part.slice('target='.length)));
+      expect(renderedTargets).toHaveLength(2);
+      for (const rendered of renderedTargets) {
+        expect(rendered.length).toBeLessThanOrEqual(maxRenderedLength);
+      }
+    });
+
+    it('bounds series expansion while building frontend Graphite params', () => {
+      const params = ctx.ds.buildGraphiteParams(
+        {
+          from: '1648789200',
+          until: '1656655200',
+          targets: [
+            { target: queryA, refId: 'A' },
+            { target: queryB, refId: 'B' },
+          ],
+        },
+        { A: queryA, B: queryB }
+      );
+
+      const renderedTargets = params
+        .filter((part) => part.startsWith('target='))
+        .map((part) => decodeURIComponent(part.slice('target='.length)));
+      expect(renderedTargets).toHaveLength(2);
+      for (const rendered of renderedTargets) {
+        expect(rendered.length).toBeLessThanOrEqual(maxRenderedLength);
+      }
+    });
+
+    it('bounds series expansion while building backend-mode Graphite queries', () => {
+      const results = ctx.ds.backendBuildGraphiteQueries(
+        {
+          ...queryRequest(),
+          targets: [
+            { target: queryA, refId: 'A' },
+            { target: queryB, refId: 'B' },
+          ],
+        },
+        { A: queryA, B: queryB }
+      );
+
+      expect(results).toHaveLength(2);
+      for (const result of results) {
+        expect((result.target ?? '').length).toBeLessThanOrEqual(maxRenderedLength);
+        expect((result.targetFull ?? '').length).toBeLessThanOrEqual(maxRenderedLength);
+      }
+    });
+
+    it('bounds series expansion when a dashboard query runs in backend mode', () => {
+      config.featureToggles.graphiteBackendMode = true;
+      const request = queryRequest();
+      const expand = jest.spyOn(ctx.ds, 'backendBuildGraphiteQueries');
+      try {
+        ctx.ds.query(request);
+      } catch {
+        // super.query may reject this request after expansion has already run.
+      } finally {
+        config.featureToggles.graphiteBackendMode = false;
+      }
+
+      expect(expand).toHaveBeenCalled();
+      expect(request.targets).toHaveLength(2);
+      for (const target of request.targets) {
+        const rendered = target.targetFull ?? target.target ?? '';
+        expect(rendered.length).toBeLessThanOrEqual(maxRenderedLength);
+      }
+    });
+  });
 });
 
 describe('access scenarios', () => {

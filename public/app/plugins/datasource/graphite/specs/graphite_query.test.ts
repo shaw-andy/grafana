@@ -78,6 +78,41 @@ describe('Graphite query model', () => {
       // Just ensure updateRenderedTarget() is completed and doesn't hang
       expect(ctx.queryModel.target.targetFull).toBeDefined();
     });
+
+    it('keeps many mutual series references within a fixed rendered length', () => {
+      const copies = 100;
+      const queryA = '#B'.repeat(copies);
+      const queryB = '#A'.repeat(copies);
+      const maxRenderedLength = 8 * 1024;
+      const target = { refId: 'A', target: queryA, textEditor: true };
+      const targets = [
+        { refId: 'A', target: queryA },
+        { refId: 'B', target: queryB },
+      ];
+      const queryModel = new GraphiteQuery(ctx.datasource, target, ctx.templateSrv);
+
+      queryModel.updateRenderedTarget(target, targets);
+
+      const rendered = target.targetFull ?? target.target;
+      expect(rendered.length).toBeLessThanOrEqual(maxRenderedLength);
+    });
+
+    it('keeps many mutual series references bounded when every target is rendered', () => {
+      const copies = 100;
+      const queryA = '#B'.repeat(copies);
+      const queryB = '#A'.repeat(copies);
+      const maxRenderedLength = 8 * 1024;
+      const target = { refId: 'A', target: queryA, textEditor: true };
+      const targets = [target, { refId: 'B', target: queryB, textEditor: true }];
+      const queryModel = new GraphiteQuery(ctx.datasource, target, ctx.templateSrv);
+
+      queryModel.updateModelTarget(targets);
+
+      for (const renderedTarget of targets) {
+        const rendered = renderedTarget.targetFull ?? renderedTarget.target;
+        expect(rendered.length).toBeLessThanOrEqual(maxRenderedLength);
+      }
+    });
   });
 
   describe('when query seriesByTag and series ref', () => {
