@@ -2,6 +2,7 @@ package secretscan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 )
 
 const defaultURL = "https://secret-scanning.grafana.net"
+
+var ErrUnknownLeakHash = errors.New("secretscan returned an unknown token hash")
 
 type Checker interface {
 	CheckTokens(ctx context.Context) error
@@ -112,34 +115,69 @@ func (s *Service) CheckTokens(ctx context.Context) error {
 		return fmt.Errorf("failed to check tokens: %w", err)
 	}
 
-	// Revoke leaked tokens.
-	// Could be done in bulk but we don't expect more than 1 or 2 tokens to be leaked per check.
+	// The whole response is rejected before acting on any of it: a hash we did not upload
+	// means the response cannot be trusted, so none of its entries may revoke a token.
+	leaks := make([]leak, 0, len(secretscanTokens))
 	for _, secretscanToken := range secretscanTokens {
-		leakedToken := hashMap[secretscanToken.Hash]
-
-		if s.revoke {
-			if err := s.store.RevokeServiceAccountToken(
-				ctx, leakedToken.OrgID, *leakedToken.ServiceAccountId, leakedToken.ID); err != nil {
-				s.logger.Error("Failed to delete leaked token. Revoke manually.",
-					"error", err, "url", secretscanToken.URL, "reported_at", secretscanToken.ReportedAt,
-					"token_id", leakedToken.ID, "token", leakedToken.Name, "org", leakedToken.OrgID,
-					"serviceAccount", *leakedToken.ServiceAccountId)
-			}
+		leakedToken, ok := hashMap[secretscanToken.Hash]
+		if !ok {
+			return fmt.Errorf("%w: response contains a hash that was not part of the request", ErrUnknownLeakHash)
 		}
 
+		leaks = append(leaks, leak{report: secretscanToken, token: leakedToken})
+	}
+
+	// Revoke leaked tokens.
+	// Could be done in bulk but we don't expect more than 1 or 2 tokens to be leaked per check.
+	for i := range leaks {
+		s.handleLeak(ctx, &leaks[i].report, leaks[i].token)
+	}
+
+	return nil
+}
+
+type leak struct {
+	report Token
+	token  apikey.APIKey
+}
+
+func (s *Service) handleLeak(ctx context.Context, secretscanToken *Token, leakedToken apikey.APIKey) {
+	if leakedToken.ServiceAccountId == nil {
+		s.logger.Error("Found leaked token without a service account. Revoke manually.",
+			"url", secretscanToken.URL, "reported_at", secretscanToken.ReportedAt,
+			"token_id", leakedToken.ID, "token", leakedToken.Name, "org", leakedToken.OrgID)
+
 		if s.webHookNotify {
-			if err := s.webHookClient.Notify(ctx, &secretscanToken, leakedToken.Name, s.revoke); err != nil {
+			if err := s.webHookClient.Notify(ctx, secretscanToken, leakedToken.Name, false); err != nil {
 				s.logger.Warn("Failed to call token leak webhook", "error", err)
 			}
 		}
 
-		s.logger.Warn("Found leaked token",
-			"url", secretscanToken.URL, "reported_at", secretscanToken.ReportedAt,
-			"token_id", leakedToken.ID, "token", leakedToken.Name, "org", leakedToken.OrgID,
-			"serviceAccount", *leakedToken.ServiceAccountId, "revoked", s.revoke)
+		return
 	}
 
-	return nil
+	serviceAccountID := *leakedToken.ServiceAccountId
+
+	if s.revoke {
+		if err := s.store.RevokeServiceAccountToken(
+			ctx, leakedToken.OrgID, serviceAccountID, leakedToken.ID); err != nil {
+			s.logger.Error("Failed to delete leaked token. Revoke manually.",
+				"error", err, "url", secretscanToken.URL, "reported_at", secretscanToken.ReportedAt,
+				"token_id", leakedToken.ID, "token", leakedToken.Name, "org", leakedToken.OrgID,
+				"serviceAccount", serviceAccountID)
+		}
+	}
+
+	if s.webHookNotify {
+		if err := s.webHookClient.Notify(ctx, secretscanToken, leakedToken.Name, s.revoke); err != nil {
+			s.logger.Warn("Failed to call token leak webhook", "error", err)
+		}
+	}
+
+	s.logger.Warn("Found leaked token",
+		"url", secretscanToken.URL, "reported_at", secretscanToken.ReportedAt,
+		"token_id", leakedToken.ID, "token", leakedToken.Name, "org", leakedToken.OrgID,
+		"serviceAccount", serviceAccountID, "revoked", s.revoke)
 }
 
 // filterCheckableTokens returns a list of tokens that can be checked and a map of tokens to their hashes.
@@ -148,7 +186,7 @@ func (*Service) filterCheckableTokens(tokens []apikey.APIKey) ([]string, map[str
 	hashMap := make(map[string]apikey.APIKey)
 
 	for _, token := range tokens {
-		if hasExpired(token.Expires) || (token.IsRevoked != nil && *token.IsRevoked) {
+		if token.Key == "" || hasExpired(token.Expires) || (token.IsRevoked != nil && *token.IsRevoked) {
 			continue
 		}
 
