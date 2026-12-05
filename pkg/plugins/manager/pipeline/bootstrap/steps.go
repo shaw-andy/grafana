@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"path"
 	"slices"
 
 	"github.com/Machiel/slugify"
@@ -93,7 +92,7 @@ func TemplateDecorateFunc(_ context.Context, p *plugins.Plugin) (*plugins.Plugin
 func setDefaultNavURL(p *plugins.Plugin) {
 	// slugify pages
 	for _, include := range p.Includes {
-		if include.Slug == "" {
+		if !plugins.IsSafeURLPathSegment(include.Slug) {
 			include.Slug = slugify.Slugify(include.Name)
 		}
 
@@ -102,12 +101,18 @@ func setDefaultNavURL(p *plugins.Plugin) {
 		}
 
 		if include.Type == "page" {
-			p.DefaultNavURL = path.Join("/plugins/", p.ID, "/page/", include.Slug)
+			if pageURL := plugins.PluginPageURLPath(p.ID, include.Slug); pageURL != "" {
+				p.DefaultNavURL = pageURL
+			}
 		}
 		if include.Type == "dashboard" {
 			dboardURL := include.DashboardURLPath()
 			if dboardURL == "" {
-				p.Logger().Warn("Included dashboard is missing a UID field")
+				if include.UID == "" {
+					p.Logger().Warn("Included dashboard is missing a UID field")
+				} else {
+					p.Logger().Warn("Included dashboard has an invalid UID field")
+				}
 				continue
 			}
 
