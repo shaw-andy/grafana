@@ -29,6 +29,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/datasources"
 	dsfakes "github.com/grafana/grafana/pkg/services/datasources/fakes"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
+	"github.com/grafana/grafana/pkg/services/ngalert/dsproxyclient"
 	"github.com/grafana/grafana/pkg/services/ngalert/metrics"
 	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 	v1 "github.com/grafana/grafana/pkg/services/ngalert/notifier/legacy_storage/v1"
@@ -218,7 +219,7 @@ func buildSyncTestMOA(
 	featureEnabled bool,
 	operatorUID string,
 	orgIDs []int64,
-	proxy *fakeDatasourceProxy,
+	proxy dsproxyclient.Proxy,
 ) (*MultiOrgAlertmanager, *fakeConfigStore) {
 	t.Helper()
 
