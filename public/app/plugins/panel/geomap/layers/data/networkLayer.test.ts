@@ -2,6 +2,8 @@ import type OpenLayersMap from 'ol/Map';
 import { LineString, Point } from 'ol/geom';
 import VectorImage from 'ol/layer/VectorImage';
 import { toLonLat } from 'ol/proj';
+import { createElement } from 'react';
+import { render, waitFor } from 'test/test-utils';
 
 import {
   createTheme,
@@ -104,5 +106,19 @@ describe('networkLayer', () => {
     const { handler: without } = await setup({ showLegend: false });
     expect(withLegend.legend).not.toBeNull();
     expect(without.legend).toBeNull();
+  });
+
+  it('does not paint a saved css url as the legend symbol when the legend is enabled', async () => {
+    const { handler } = await setup({
+      showLegend: true,
+      style: { ...defaultStyleConfig, color: { fixed: 'url("/logout")' } },
+    });
+    handler.update!(graphData([nodeFrame, edgeFrame]));
+
+    const { container } = render(createElement('div', null, handler.legend));
+    await waitFor(() => expect(container.querySelector('svg')).not.toBeNull());
+    const svg = container.querySelector('svg')!;
+    const declared = `${svg.style.cssText} ${svg.getAttribute('style') ?? ''}`;
+    expect(declared).not.toMatch(/url\s*\(/i);
   });
 });
