@@ -14,6 +14,36 @@ type FakeDashboardProvisioning struct {
 	mock.Mock
 }
 
+// ClaimFolderForProvisioning provides a mock function with given fields: ctx, _a1, foundByTitle, managerIdentity
+func (_m *FakeDashboardProvisioning) ClaimFolderForProvisioning(ctx context.Context, _a1 *folder.Folder, foundByTitle bool, managerIdentity string) (*folder.Folder, error) {
+	ret := _m.Called(ctx, _a1, foundByTitle, managerIdentity)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ClaimFolderForProvisioning")
+	}
+
+	var r0 *folder.Folder
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, *folder.Folder, bool, string) (*folder.Folder, error)); ok {
+		return rf(ctx, _a1, foundByTitle, managerIdentity)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, *folder.Folder, bool, string) *folder.Folder); ok {
+		r0 = rf(ctx, _a1, foundByTitle, managerIdentity)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*folder.Folder)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, *folder.Folder, bool, string) error); ok {
+		r1 = rf(ctx, _a1, foundByTitle, managerIdentity)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // DeleteOrphanedProvisionedDashboards provides a mock function with given fields: ctx, cmd
 func (_m *FakeDashboardProvisioning) DeleteOrphanedProvisionedDashboards(ctx context.Context, cmd *DeleteOrphanedProvisionedDashboardsCommand) error {
 	ret := _m.Called(ctx, cmd)

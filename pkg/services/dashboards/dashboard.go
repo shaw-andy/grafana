@@ -72,6 +72,12 @@ type DashboardProvisioningService interface {
 	GetProvisionedDashboardDataByDashboardUID(ctx context.Context, orgID int64, dashboardUID string) (*DashboardProvisioning, error)
 	SaveFolderForProvisionedDashboards(ctx context.Context, cmd *folder.CreateFolderCommand, managerIdentity string) (*folder.Folder, error)
 	UpdateFolderWithManagedByAnnotation(ctx context.Context, folder *folder.Folder, managerIdentity string) (*folder.Folder, error)
+	// ClaimFolderForProvisioning takes an existing folder that file provisioning found by title
+	// (foundByTitle) or by UID and returns the folder that provisioned resources should be written
+	// into. A folder whose creator could not administer every folder in the org is not trusted: the
+	// provisioner resets its permissions to the defaults it applies to folders it creates. A non-empty
+	// managerIdentity marks an unmanaged folder as managed by that file provisioner.
+	ClaimFolderForProvisioning(ctx context.Context, folder *folder.Folder, foundByTitle bool, managerIdentity string) (*folder.Folder, error)
 	SaveProvisionedDashboard(ctx context.Context, dto *SaveDashboardDTO, provisioning *DashboardProvisioning) (*Dashboard, error)
 	UnprovisionDashboard(ctx context.Context, dashboardID int64) error
 }
