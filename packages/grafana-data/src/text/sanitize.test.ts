@@ -1,4 +1,4 @@
-import { sanitizeTextPanelContent, sanitizeUrl, sanitize, validatePath, PathValidationError } from './sanitize';
+import { sanitizeTextPanelContent, sanitizeUrl, sanitize, validatePath, PathValidationError, textUtil } from './sanitize';
 
 describe('sanitizeTextPanelContent', () => {
   it('should allow whitelisted styles in text panel', () => {
@@ -205,5 +205,52 @@ describe('validatePath', () => {
     it('should handle URLs with backslashes and dots in the path', () => {
       expect(() => validatePath('https://api.example.com/\\..\\/admin')).toThrow(PathValidationError);
     });
+  });
+});
+
+const inlineIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24">
+  <path d="M0 0 L10 10"/>
+  <image href="/logout" width="1" height="1"/>
+  <image xlink:href="/logout?next=/login" width="1" height="1"/>
+  <image href="https://icons.example/logout" width="1" height="1"/>
+  <image href="http://icons.example/logout" width="1" height="1"/>
+  <image href="//icons.example/logout" width="1" height="1"/>
+  <image href="javascript:alert(1)" width="1" height="1"/>
+  <filter id="logoutFilter">
+    <feImage href="/logout" xlink:href="https://icons.example/logout" width="1" height="1"/>
+  </filter>
+  <rect filter="url(#logoutFilter)" width="1" height="1"/>
+</svg>`;
+
+function externalSvgResourceAddresses(markup: string): string[] {
+  const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+  return Array.from(doc.querySelectorAll('image, feImage')).flatMap((element) =>
+    ['href', 'xlink:href'].flatMap((name) => {
+      const value = element.getAttribute(name);
+      if (!value || value.startsWith('#')) {
+        return [];
+      }
+      return [value];
+    })
+  );
+}
+
+describe('sanitizeSVGContent', () => {
+  it('keeps a plain icon path', () => {
+    const clean = textUtil.sanitizeSVGContent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0 L10 10"/></svg>'
+    );
+    expect(clean).toContain('<path');
+    expect(clean).toContain('M0 0 L10 10');
+  });
+
+  it('does not leave same-server or remote addresses on image or feImage', () => {
+    const clean = textUtil.sanitizeSVGContent(inlineIconSvg);
+
+    expect(externalSvgResourceAddresses(clean)).toEqual([]);
+    expect(clean).not.toContain('/logout');
+    expect(clean).not.toContain('icons.example');
+    expect(clean).not.toContain('javascript:');
+    expect(clean).toContain('<path');
   });
 });

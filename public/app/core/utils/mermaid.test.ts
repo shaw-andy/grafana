@@ -183,4 +183,31 @@ describe('renderMermaidDiagrams', () => {
     expect(initialize).not.toHaveBeenCalled();
     expect(render).not.toHaveBeenCalled();
   });
+
+  it('does not insert image or feImage addresses that the browser will request', async () => {
+    render.mockResolvedValue({
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+        <path d="M0 0"/>
+        <image href="/logout" width="1" height="1"/>
+        <image xlink:href="https://icons.example/logout" width="1" height="1"/>
+        <filter id="f"><feImage href="//icons.example/logout"/></filter>
+        <rect filter="url(#f)" width="1" height="1"/>
+      </svg>`,
+    });
+
+    const el = await hydrate(FENCE);
+    const diagram = el.querySelector('.mermaid-diagram');
+    expect(diagram).not.toBeNull();
+
+    const addresses = Array.from(diagram!.querySelectorAll('image, feImage')).flatMap((element) =>
+      ['href', 'xlink:href'].flatMap((name) => {
+        const value = element.getAttribute(name);
+        return value && !value.startsWith('#') ? [value] : [];
+      })
+    );
+    expect(addresses).toEqual([]);
+    expect(diagram!.innerHTML).not.toContain('/logout');
+    expect(diagram!.innerHTML).not.toContain('icons.example');
+    expect(diagram!.querySelector('path')).not.toBeNull();
+  });
 });
