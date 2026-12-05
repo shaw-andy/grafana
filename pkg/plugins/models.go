@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 )
@@ -164,10 +165,66 @@ type Includes struct {
 }
 
 func (e Includes) DashboardURLPath() string {
-	if e.Type != "dashboard" || len(e.UID) == 0 {
+	if e.Type != "dashboard" || !IsSafeURLPathSegment(e.UID) {
 		return ""
 	}
 	return "/d/" + e.UID
+}
+
+// IsSafeURLPathSegment reports whether s can be used verbatim as one URL path
+// segment. Only unreserved characters are accepted, and dot segments are
+// rejected, so neither the browser's path resolution nor the frontend router's
+// percent-decoding can turn the value into a different path.
+func IsSafeURLPathSegment(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isUnreserved(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// PluginPageURLPath returns the /plugins/{pluginID}/page/{slug} path, or "" if
+// either value is not a safe path segment.
+func PluginPageURLPath(pluginID, slug string) string {
+	if !IsSafeURLPathSegment(pluginID) || !IsSafeURLPathSegment(slug) {
+		return ""
+	}
+	return "/plugins/" + pluginID + "/page/" + slug
+}
+
+// IsPluginRoutePath reports whether p is a root-relative URL whose path stays
+// under a plugin route (/a/{pluginID} or /plugins/{pluginID}) once resolved.
+// Anything after the first '?' or '#' does not affect the resolved path.
+func IsPluginRoutePath(p string) bool {
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	segments := strings.Split(p, "/")
+	if len(segments) < 3 || segments[0] != "" || (segments[1] != "a" && segments[1] != "plugins") || !IsSafeURLPathSegment(segments[2]) {
+		return false
+	}
+	for _, segment := range segments[3:] {
+		if segment == "" {
+			continue
+		}
+		if segment == "." || segment == ".." {
+			return false
+		}
+		for i := 0; i < len(segment); i++ {
+			if !isUnreserved(segment[i]) && !strings.ContainsRune("!$&'()*+,;=:@", rune(segment[i])) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isUnreserved(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
 }
 
 func (e Includes) RequiresRBACAction() bool {

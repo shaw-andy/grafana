@@ -43,7 +43,7 @@ func TestSetDefaultNavURL(t *testing.T) {
 
 	t.Run("When including a page with DefaultNav: true", func(t *testing.T) {
 		pluginWithPage := &plugins.Plugin{
-			JSONData: plugins.JSONData{Includes: []*plugins.Includes{
+			JSONData: plugins.JSONData{ID: "test-app", Includes: []*plugins.Includes{
 				{
 					Type:       "page",
 					DefaultNav: true,
@@ -54,7 +54,7 @@ func TestSetDefaultNavURL(t *testing.T) {
 
 		t.Run("Default nav URL is set using slug", func(t *testing.T) {
 			setDefaultNavURL(pluginWithPage)
-			require.Equal(t, "/plugins/page/testPage", pluginWithPage.DefaultNavURL)
+			require.Equal(t, "/plugins/test-app/page/testPage", pluginWithPage.DefaultNavURL)
 		})
 
 		t.Run("Default nav URL is set using slugified Name field if Slug field is empty", func(t *testing.T) {
@@ -62,7 +62,7 @@ func TestSetDefaultNavURL(t *testing.T) {
 			pluginWithPage.Includes[0].Name = "My Test Page"
 
 			setDefaultNavURL(pluginWithPage)
-			require.Equal(t, "/plugins/page/my-test-page", pluginWithPage.DefaultNavURL)
+			require.Equal(t, "/plugins/test-app/page/my-test-page", pluginWithPage.DefaultNavURL)
 		})
 	})
 }

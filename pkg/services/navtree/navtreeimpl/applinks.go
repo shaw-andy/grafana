@@ -166,6 +166,11 @@ type pendingInclude struct {
 }
 
 func (s *ServiceImpl) processAppPlugin(plugin pluginstore.Plugin, c *contextmodel.ReqContext, treeRoot *navtree.NavTreeRoot) *navtree.NavLink {
+	if !plugins.IsSafeURLPathSegment(plugin.ID) {
+		s.log.Debug("Skipping app plugin nav: plugin id is not a valid URL path segment", "pluginId", plugin.ID)
+		return nil
+	}
+
 	hasAccessToInclude := s.hasAccessToInclude(c, plugin.ID)
 	assistantTrialMode := s.isAssistantTrialMode(plugin, c)
 	assistantOSSMode, assistantOSSModeSet := s.assistantOSSMode(plugin, c)
@@ -207,12 +212,24 @@ func (s *ServiceImpl) processAppPlugin(plugin pluginstore.Plugin, c *contextmode
 			}
 
 			if len(include.Path) > 0 {
+				// Paths outside plugin routes are only honored when the operator
+				// mapped them as standalone pages.
+				_, isStandalonePage := s.navigationAppPathConfig[include.Path]
+				if !isStandalonePage && !plugins.IsPluginRoutePath(include.Path) {
+					s.log.Debug("Skipping plugin page nav: path is outside plugin routes", "pluginId", plugin.ID, "include", include.Name)
+					continue
+				}
 				link.Url = s.cfg.AppSubURL + include.Path
 				if include.DefaultNav && include.AddToNav {
 					appLink.Url = link.Url
 				}
 			} else {
-				link.Url = s.cfg.AppSubURL + "/plugins/" + plugin.ID + "/page/" + include.Slug
+				pageURL := plugins.PluginPageURLPath(plugin.ID, include.Slug)
+				if pageURL == "" {
+					s.log.Debug("Skipping plugin page nav: slug is not a valid URL path segment", "pluginId", plugin.ID, "include", include.Name)
+					continue
+				}
+				link.Url = s.cfg.AppSubURL + pageURL
 			}
 
 			// Register standalone plugin pages to certain sections using the Grafana config
