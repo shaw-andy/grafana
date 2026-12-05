@@ -283,7 +283,7 @@ func applyChange(
 			ensureOpts = append(ensureOpts, resources.WithRelocatingUIDs(m.Path, m.UID))
 		}
 
-		folder, err := repositoryResources.EnsureFolderPathExist(ensureFolderCtx, change.Path, currentRef, ensureOpts...)
+		folder, err := ensureFolderPath(ensureFolderCtx, change, currentRef, repositoryResources, quotaTracker, ensureOpts)
 		if err != nil {
 			resultBuilder.WithError(fmt.Errorf("ensuring folder exists at path %s: %w", change.Path, err))
 			ensureFolderSpan.RecordError(err)
@@ -346,6 +346,27 @@ func applyChange(
 	return false
 }
 
+// ensureFolderPath ensures the folder for a folder change. A folder whose UID
+// changed (FolderRenamed) is a net-zero replacement: the new folder is created
+// here and the old one is deleted in the deferred cleanup. Its creation may go
+// one slot over the limit, but only while this ensure runs, so the slot is
+// spent only if the replacement is actually created and cannot be used by any
+// other create in the pull.
+func ensureFolderPath(
+	ctx context.Context,
+	change ResourceFileChange,
+	currentRef string,
+	repositoryResources resources.RepositoryResources,
+	quotaTracker quotas.QuotaTracker,
+	ensureOpts []resources.EnsurePathOption,
+) (string, error) {
+	if change.FolderRenamed {
+		revoke := quotaTracker.AllowOverLimit(1)
+		defer revoke()
+	}
+	return repositoryResources.EnsureFolderPathExist(ctx, change.Path, currentRef, ensureOpts...)
+}
+
 // instrumentedFullSyncPhase records timing metrics around a full-sync phase.
 func instrumentedFullSyncPhase(phase jobs.FullSyncPhase, fn func() error, metrics jobs.JobMetrics) error {
 	phaseStart := time.Now()
@@ -385,13 +406,6 @@ func applyChanges(
 	// no longer fails when the child's ancestor walk resolves the parent's
 	// still-old-path UID.
 	folderMoves := collectFolderMoves(buckets.folderCreations)
-
-	// Folder renames (FolderRenamed) are net-zero: each creates a new folder
-	// and deletes the old one in the cleanup phase. Temporarily raise the
-	// quota limit so the creations succeed before the deletions free the slots.
-	if buckets.folderRenames > 0 {
-		quotaTracker.AllowOverLimit(buckets.folderRenames)
-	}
 
 	applyChangesSpan.SetAttributes(
 		attribute.Int("file_renames", len(buckets.fileRenames)),
@@ -541,8 +555,7 @@ type changeBuckets struct {
 // 4. Folder deletions for folders that are already empty
 // 5. File creations/updates (must happen after folder creations)
 // 6. Deferred folder deletions (must happen after all children have been re-parented)
-// It also counts folder renames so callers can temporarily lift the quota for the
-// creation phase (the matching deletions happen later in the old-folder cleanup).
+// It also counts folder renames, whose old folders are deleted in the old-folder cleanup.
 func categorizeChanges(changes []ResourceFileChange) changeBuckets {
 	var buckets changeBuckets
 	for _, change := range changes {
