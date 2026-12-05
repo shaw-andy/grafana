@@ -10,9 +10,11 @@ type QuotaTracker interface {
 	TryAcquire() bool
 	// Release decrements the resource counter, e.g. after a successful deletion.
 	Release()
-	// AllowOverLimit raises the quota limit by n for the remaining lifetime of
-	// the tracker. This is useful for situations where counting may be inaccurate.
-	AllowOverLimit(n int)
+	// AllowOverLimit raises the quota limit by n until the returned revoke
+	// function is called. Any TryAcquire made while the allowance is in place
+	// can spend it, so callers must revoke it as soon as the operation it was
+	// granted for has finished. Slots acquired meanwhile stay counted.
+	AllowOverLimit(n int) (revoke func())
 }
 
 // inMemoryQuotaTracker provides best-effort, in-memory quota enforcement.
@@ -59,11 +61,20 @@ func (q *inMemoryQuotaTracker) Release() {
 	}
 }
 
-func (q *inMemoryQuotaTracker) AllowOverLimit(n int) {
+func (q *inMemoryQuotaTracker) AllowOverLimit(n int) func() {
 	if q.limit == 0 || n <= 0 {
-		return
+		return func() {}
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	q.extra += int64(n)
+	q.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			q.extra -= int64(n)
+		})
+	}
 }

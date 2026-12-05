@@ -18,8 +18,23 @@ func (_m *MockQuotaTracker) EXPECT() *MockQuotaTracker_Expecter {
 }
 
 // AllowOverLimit provides a mock function with given fields: n
-func (_m *MockQuotaTracker) AllowOverLimit(n int) {
-	_m.Called(n)
+func (_m *MockQuotaTracker) AllowOverLimit(n int) func() {
+	ret := _m.Called(n)
+
+	if len(ret) == 0 {
+		panic("no return value specified for AllowOverLimit")
+	}
+
+	var r0 func()
+	if rf, ok := ret.Get(0).(func(int) func()); ok {
+		r0 = rf(n)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(func())
+		}
+	}
+
+	return r0
 }
 
 // MockQuotaTracker_AllowOverLimit_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AllowOverLimit'
@@ -40,13 +55,13 @@ func (_c *MockQuotaTracker_AllowOverLimit_Call) Run(run func(n int)) *MockQuotaT
 	return _c
 }
 
-func (_c *MockQuotaTracker_AllowOverLimit_Call) Return() *MockQuotaTracker_AllowOverLimit_Call {
-	_c.Call.Return()
+func (_c *MockQuotaTracker_AllowOverLimit_Call) Return(revoke func()) *MockQuotaTracker_AllowOverLimit_Call {
+	_c.Call.Return(revoke)
 	return _c
 }
 
-func (_c *MockQuotaTracker_AllowOverLimit_Call) RunAndReturn(run func(int)) *MockQuotaTracker_AllowOverLimit_Call {
-	_c.Run(run)
+func (_c *MockQuotaTracker_AllowOverLimit_Call) RunAndReturn(run func(int) func()) *MockQuotaTracker_AllowOverLimit_Call {
+	_c.Call.Return(run)
 	return _c
 }
 

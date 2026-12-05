@@ -104,17 +104,17 @@ func IncrementalSync(ctx context.Context, repo repository.Versioned, previousRef
 		repositoryResources.SetTree(tree)
 	}
 
-	// Temporarily raise the quota limit for net-zero folder replacements so
-	// TryAcquire succeeds when creating the new folder before the old one is
-	// deleted in the cleanup phase.
-	if len(replaced) > 0 {
-		quotaTracker.AllowOverLimit(len(replaced))
+	// Folder replacements are net-zero: the new folder is created at the
+	// replaced path before the old one is deleted in the cleanup phase.
+	replacementPaths := make(map[string]struct{}, len(replaced))
+	for _, r := range replaced {
+		replacementPaths[safepath.EnsureTrailingSlash(r.Path)] = struct{}{}
 	}
 
 	progress.SetTotal(ctx, len(diff))
 	progress.SetMessage(ctx, "replicating versioned changes")
 	applyStart := time.Now()
-	affectedFolders, err := applyIncrementalChanges(ctx, diff, repositoryResources, progress, tracer, span, quotaTracker, folderMetadataEnabled, relocations, existingHashes)
+	affectedFolders, err := applyIncrementalChanges(ctx, diff, repositoryResources, progress, tracer, span, quotaTracker, folderMetadataEnabled, relocations, existingHashes, replacementPaths)
 	metrics.RecordIncrementalSyncPhase(jobs.IncrementalSyncPhaseApply, time.Since(applyStart))
 	if err != nil {
 		return err
@@ -165,6 +165,7 @@ func applyIncrementalChanges(
 	folderMetadataEnabled bool,
 	relocations map[string][]string,
 	existingHashes map[string]string,
+	replacementPaths map[string]struct{},
 ) (affectedFolders map[string]string, err error) {
 	// this will keep track of any folders that had resources deleted from it
 	// with key-value as path:grafana uid.
@@ -248,7 +249,9 @@ func applyIncrementalChanges(
 				if uids, ok := relocations[change.Path]; ok {
 					ensureOpts = append(ensureOpts, resources.WithRelocatingUIDs(change.Path, uids...))
 				}
+				revoke := allowReplacementFolder(change.Path, replacementPaths, quotaTracker)
 				folder, fErr := repositoryResources.EnsureFolderPathExist(folderCtx, change.Path, change.Ref, ensureOpts...)
+				revoke()
 				if fErr != nil {
 					folderSpan.RecordError(fErr)
 					folderResultBuilder.WithError(fmt.Errorf("re-parenting child folder at %s: %w", change.Path, fErr))
@@ -338,7 +341,9 @@ func applyIncrementalChanges(
 						folderRenameOpts = append(folderRenameOpts, resources.WithRelocatingUIDs(dir, uids...))
 					}
 				}
+				revoke := allowReplacementFolder(change.Path, replacementPaths, quotaTracker)
 				oldFolderID, err := repositoryResources.RenameFolderPath(renameFolderCtx, change.PreviousPath, change.PreviousRef, change.Path, change.Ref, folderRenameOpts...)
+				revoke()
 				if err != nil {
 					renameFolderSpan.RecordError(err)
 					resultBuilder.WithError(fmt.Errorf("renaming folder from %s to %s: %w", change.PreviousPath, change.Path, err))
@@ -375,6 +380,19 @@ func applyIncrementalChanges(
 	}
 
 	return affectedFolders, nil
+}
+
+// allowReplacementFolder lets the folder that replaces a superseded folder at
+// path go one slot over the quota limit, for the single call made while the
+// returned revoke function has not been called. Each replaced path gets the
+// allowance once, so it cannot be spent by later creates in the same sync.
+func allowReplacementFolder(path string, replacementPaths map[string]struct{}, quotaTracker quotas.QuotaTracker) (revoke func()) {
+	path = safepath.EnsureTrailingSlash(path)
+	if _, ok := replacementPaths[path]; !ok {
+		return func() {}
+	}
+	delete(replacementPaths, path)
+	return quotaTracker.AllowOverLimit(1)
 }
 
 // sortChangesByActionPriority reorders changes so deletions are processed before creations.

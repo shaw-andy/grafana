@@ -147,6 +147,41 @@ func TestQuotaTracker_AllowOverLimit(t *testing.T) {
 	require.False(t, tracker.TryAcquire()) // 12 >= 12, rejected
 }
 
+func TestQuotaTracker_AllowOverLimitRevoke(t *testing.T) {
+	t.Run("unused allowance is withdrawn", func(t *testing.T) {
+		tracker := NewInMemoryQuotaTracker(10, 10)
+
+		revoke := tracker.AllowOverLimit(1)
+		revoke()
+		require.False(t, tracker.TryAcquire())
+	})
+
+	t.Run("spent allowance stays counted", func(t *testing.T) {
+		tracker := NewInMemoryQuotaTracker(10, 10)
+
+		revoke := tracker.AllowOverLimit(1)
+		require.True(t, tracker.TryAcquire()) // 10 -> 11
+		revoke()
+
+		// One release brings usage back to the limit, not under it.
+		tracker.Release() // 11 -> 10
+		require.False(t, tracker.TryAcquire())
+	})
+
+	t.Run("revoke is idempotent", func(t *testing.T) {
+		tracker := NewInMemoryQuotaTracker(10, 10)
+
+		keep := tracker.AllowOverLimit(1)
+		revoke := tracker.AllowOverLimit(1)
+		revoke()
+		revoke()
+
+		require.True(t, tracker.TryAcquire()) // 10 -> 11, allowed by keep
+		require.False(t, tracker.TryAcquire())
+		keep()
+	})
+}
+
 func TestQuotaTracker_AllowOverLimitUnlimited(t *testing.T) {
 	tracker := NewInMemoryQuotaTracker(0, 0)
 
