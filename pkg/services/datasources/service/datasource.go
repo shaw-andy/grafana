@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,15 +65,6 @@ type Service struct {
 
 	ptc proxyTransportCache
 }
-type proxyTransportCache struct {
-	cache map[int64]cachedRoundTripper
-	sync.Mutex
-}
-
-type cachedRoundTripper struct {
-	updated      time.Time
-	roundTripper http.RoundTripper
-}
 
 func ProvideService(
 	db db.DB,
@@ -88,12 +78,10 @@ func ProvideService(
 	dslogger := log.New("datasources")
 	store := &SqlStore{db: db, logger: dslogger, features: features}
 	s := &Service{
-		SQLStore:       store,
-		SecretsStore:   secretsStore,
-		SecretsService: secretsService,
-		ptc: proxyTransportCache{
-			cache: make(map[int64]cachedRoundTripper),
-		},
+		SQLStore:                  store,
+		SecretsStore:              secretsStore,
+		SecretsService:            secretsService,
+		ptc:                       newProxyTransportCache(),
 		cfg:                       cfg,
 		features:                  features,
 		permissionsService:        datasourcePermissionsService,
@@ -579,7 +567,7 @@ func getAvailableName(dsType string, dataSources []*datasources.DataSource) stri
 }
 
 func (s *Service) DeleteDataSource(ctx context.Context, cmd *datasources.DeleteDataSourceCommand) error {
-	return s.db.InTransaction(ctx, func(ctx context.Context) error {
+	err := s.db.InTransaction(ctx, func(ctx context.Context) error {
 		cmd.UpdateSecretFn = func() error {
 			return s.SecretsStore.Del(ctx, cmd.OrgID, cmd.Name, kvstore.DataSourceSecretType)
 		}
@@ -590,6 +578,10 @@ func (s *Service) DeleteDataSource(ctx context.Context, cmd *datasources.DeleteD
 
 		return s.permissionsService.DeleteResourcePermissions(ctx, cmd.OrgID, cmd.UID)
 	})
+	if err == nil && cmd.DeletedDatasourceID != 0 {
+		s.ptc.markDeleted(cmd.DeletedDatasourceID)
+	}
+	return err
 }
 
 func (s *Service) decryptSecureJsonDataFn(ctx context.Context) func(ds *datasources.DataSource) (map[string]string, error) {
@@ -599,9 +591,17 @@ func (s *Service) decryptSecureJsonDataFn(ctx context.Context) func(ds *datasour
 }
 
 func (s *Service) UpdateDataSource(ctx context.Context, cmd *datasources.UpdateDataSourceCommand) (*datasources.DataSource, error) {
+	dataSource, err := s.updateDataSource(ctx, cmd)
+	if err == nil && dataSource != nil {
+		s.ptc.remove(dataSource.ID)
+	}
+	return dataSource, err
+}
+
+func (s *Service) updateDataSource(ctx context.Context, cmd *datasources.UpdateDataSourceCommand) (*datasources.DataSource, error) {
 	var dataSource *datasources.DataSource
 
-	return dataSource, s.db.InTransaction(ctx, func(ctx context.Context) error {
+	err := s.db.InTransaction(ctx, func(ctx context.Context) error {
 		var err error
 
 		query := &datasources.GetDataSourceQuery{
@@ -719,15 +719,13 @@ func (s *Service) UpdateDataSource(ctx context.Context, cmd *datasources.UpdateD
 		dataSource, err = s.SQLStore.UpdateDataSource(ctx, cmd)
 		return err
 	})
+	return dataSource, err
 }
 
 func (s *Service) GetHTTPTransport(ctx context.Context, ds *datasources.DataSource, provider httpclient.Provider,
 	customMiddlewares ...sdkhttpclient.Middleware) (http.RoundTripper, error) {
-	s.ptc.Lock()
-	defer s.ptc.Unlock()
-
-	if t, present := s.ptc.cache[ds.ID]; present && ds.Updated.Equal(t.updated) {
-		return t.roundTripper, nil
+	if rt, ok := s.ptc.get(ds.ID, ds.Updated); ok {
+		return rt, nil
 	}
 
 	opts, err := s.httpClientOptions(ctx, ds)
@@ -737,21 +735,31 @@ func (s *Service) GetHTTPTransport(ctx context.Context, ds *datasources.DataSour
 
 	opts.Middlewares = append(opts.Middlewares, customMiddlewares...)
 
+	var baseTransport *http.Transport
+	configureTransport := opts.ConfigureTransport
+	opts.ConfigureTransport = func(o sdkhttpclient.Options, t *http.Transport) {
+		baseTransport = t
+		if configureTransport != nil {
+			configureTransport(o, t)
+		}
+	}
+
 	rt, err := provider.GetTransport(*opts)
 	if err != nil {
 		return nil, err
 	}
 
-	s.ptc.cache[ds.ID] = cachedRoundTripper{
-		roundTripper: rt,
-		updated:      ds.Updated,
-	}
-
-	return rt, nil
+	return s.ptc.put(ds.ID, ds.Updated, rt, baseTransport), nil
 }
 
 func (s *Service) DecryptedValues(ctx context.Context, ds *datasources.DataSource) (map[string]string, error) {
 	decryptedValues := make(map[string]string)
+	// A copy of a deleted datasource still carries its encrypted legacy secrets;
+	// they must not be decrypted once the datasource is gone.
+	if s.ptc.isDeleted(ds.ID, ds.Updated) {
+		return decryptedValues, nil
+	}
+
 	secret, exist, err := s.SecretsStore.Get(ctx, ds.OrgID, ds.Name, kvstore.DataSourceSecretType)
 	if err != nil {
 		return nil, err

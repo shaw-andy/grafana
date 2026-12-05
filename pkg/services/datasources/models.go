@@ -236,6 +236,8 @@ type DeleteDataSourceCommand struct {
 	OrgID int64
 
 	DeletedDatasourcesCount int64
+	// DeletedDatasourceID is set by the store to the id of the row it deleted.
+	DeletedDatasourceID int64
 
 	UpdateSecretFn UpdateSecretFn
 
