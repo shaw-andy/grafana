@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	claims "github.com/grafana/authlib/types"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -246,6 +247,50 @@ func TestGetParents(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, result, 1)
 		require.Equal(t, "parenttwo", result[0].UID)
+	})
+
+	t.Run("stops when two folders are each other's parent", func(t *testing.T) {
+		// A stored parent cycle must not keep walking. GetParents is what folder
+		// reads use to build the parent chain, including after a move.
+		mockCli.On("Get", mock.Anything, "cycle-a", orgID, mock.Anything, mock.Anything).Return(&unstructured.Unstructured{
+			Object: map[string]interface{}{
+				"metadata": map[string]interface{}{
+					"name":        "cycle-a",
+					"annotations": map[string]interface{}{"grafana.app/folder": "cycle-b"},
+				},
+				"spec": map[string]interface{}{"title": "Cycle A"},
+			},
+		}, nil)
+		mockCli.On("Get", mock.Anything, "cycle-b", orgID, mock.Anything, mock.Anything).Return(&unstructured.Unstructured{
+			Object: map[string]interface{}{
+				"metadata": map[string]interface{}{
+					"name":        "cycle-b",
+					"annotations": map[string]interface{}{"grafana.app/folder": "cycle-a"},
+				},
+				"spec": map[string]interface{}{"title": "Cycle B"},
+			},
+		}, nil)
+
+		type parentsResult struct {
+			parents []*folder.Folder
+			err     error
+		}
+		done := make(chan parentsResult, 1)
+		go func() {
+			parents, err := store.GetParents(ctx, folder.GetParentsQuery{
+				UID:   "cycle-a",
+				OrgID: orgID,
+			})
+			done <- parentsResult{parents: parents, err: err}
+		}()
+
+		select {
+		case res := <-done:
+			require.ErrorIs(t, res.err, folder.ErrCyclicReference)
+			require.LessOrEqual(t, len(res.parents), 2)
+		case <-time.After(2 * time.Second):
+			t.Fatal("GetParents walked a folder parent cycle without returning")
+		}
 	})
 
 	t.Run("should stop if parent folder is not found", func(t *testing.T) {

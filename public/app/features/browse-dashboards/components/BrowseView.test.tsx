@@ -171,6 +171,30 @@ describe('browse-dashboards BrowseView', () => {
     expect(screen.getByRole('row', { name: dashboard.title })).toBeInTheDocument();
   });
 
+  it('renders both folders when they are expanded and each is the parent of the other', async () => {
+    const folderA: DashboardViewItem = { kind: 'folder', uid: 'folder-a', title: 'Folder A' };
+    const folderB: DashboardViewItem = { kind: 'folder', uid: 'folder-b', title: 'Folder B' };
+
+    render(<BrowseView permissions={mockPermissions} folderUID={undefined} width={WIDTH} height={HEIGHT} />, {
+      preloadedState: {
+        browseDashboards: {
+          rootItems: fullyLoadedViewItemCollection([folderA, folderB]),
+          childrenByParentUID: {
+            'folder-a': fullyLoadedViewItemCollection([folderB]),
+            'folder-b': fullyLoadedViewItemCollection([folderA]),
+          },
+          openFolders: { 'folder-a': true, 'folder-b': true },
+          selectedItems: { $all: false, dashboard: {}, folder: {}, panel: {} },
+        },
+      },
+    });
+
+    // Each folder is a root row and the other's child. Checkbox state walks the same children,
+    // so a parent cycle must not keep the tree or the selection walk running.
+    expect(await screen.findAllByRole('row', { name: 'Folder A' })).toHaveLength(2);
+    expect(screen.getAllByRole('row', { name: 'Folder B' })).toHaveLength(2);
+  });
+
   describe('when there is no item in the folder', () => {
     it('shows a CTA for creating a dashboard if the user has editor rights', async () => {
       render(
