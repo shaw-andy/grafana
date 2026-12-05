@@ -1,5 +1,5 @@
 import { sanitizeUrl as braintreeSanitizeUrl } from '@braintree/sanitize-url';
-import DOMPurify from 'dompurify';
+import DOMPurify, { type UponSanitizeAttributeHookEvent, type UponSanitizeElementHookEvent } from 'dompurify';
 import * as xss from 'xss';
 
 const XSSWL = Object.keys(xss.whiteList).reduce<xss.IWhiteList>((acc, element) => {
@@ -108,9 +108,67 @@ export function sanitizeTextPanelContent(unsanitizedString: string): string {
   }
 }
 
-// Returns sanitized SVG, free from XSS attacks to be used when rendering SVG content.
+// Inline SVG is part of the page, so any resource it references is requested with the viewer's session.
+// Only references to elements inside the same document are allowed to remain.
+const CSS_EXTERNAL_RESOURCE =
+  /@import|(?:image-set|image|cross-fade|src)[ \t\n\r\f]*\(|url\((?![ \t\n\r\f]*['"]?[ \t\n\r\f]*#)/i;
+
+// CSS escapes are resolved by the browser, so `\75 rl(` is still a url() function.
+function decodeCssEscapes(css: string): string {
+  return css.replace(/\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|([^\n\r\f]))/g, (_match, hex?: string, char?: string) => {
+    if (hex === undefined) {
+      return char ?? '';
+    }
+    const codePoint = parseInt(hex, 16);
+    return codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ? '\uFFFD'
+      : String.fromCodePoint(codePoint);
+  });
+}
+
+function referencesExternalCssResource(css: string): boolean {
+  return CSS_EXTERNAL_RESOURCE.test(decodeCssEscapes(css));
+}
+
+function restrictSVGAttributeReferences(node: Element, data: UponSanitizeAttributeHookEvent) {
+  if (data.attrName === 'href' || data.attrName.endsWith(':href')) {
+    const tagName = node.nodeName.toLowerCase();
+    if (tagName === 'a') {
+      return;
+    }
+    data.keepAttr = tagName === 'image' ? /^data:image\//i.test(data.attrValue) : data.attrValue.startsWith('#');
+    return;
+  }
+
+  // Presentation attributes such as fill, filter, mask and style are parsed as CSS.
+  if (referencesExternalCssResource(data.attrValue)) {
+    data.keepAttr = false;
+  }
+}
+
+function restrictSVGStyleElements(node: Node, data: UponSanitizeElementHookEvent) {
+  if (data.tagName !== 'style' || !(node instanceof Element)) {
+    return;
+  }
+
+  // The stylesheet is built from the text children only, so markup inside it could split a url() apart.
+  if (node.firstElementChild || referencesExternalCssResource(node.textContent ?? '')) {
+    node.textContent = '';
+  }
+}
+
+// Returns sanitized SVG, free from XSS attacks and from references to external resources,
+// to be used when rendering SVG content.
 function sanitizeSVGContent(unsanitizedString: string): string {
-  return DOMPurify.sanitize(unsanitizedString, { USE_PROFILES: { svg: true, svgFilters: true } });
+  try {
+    DOMPurify.addHook('uponSanitizeAttribute', restrictSVGAttributeReferences);
+    DOMPurify.addHook('uponSanitizeElement', restrictSVGStyleElements);
+
+    return DOMPurify.sanitize(unsanitizedString, { USE_PROFILES: { svg: true, svgFilters: true } });
+  } finally {
+    DOMPurify.removeHook('uponSanitizeAttribute', restrictSVGAttributeReferences);
+    DOMPurify.removeHook('uponSanitizeElement', restrictSVGStyleElements);
+  }
 }
 
 // Return a sanitized URL, free from XSS attacks, such as javascript:alert(1)
