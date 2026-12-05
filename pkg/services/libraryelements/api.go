@@ -21,7 +21,6 @@ import (
 
 	dashboardV0 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v0alpha1"
 	folderV1 "github.com/grafana/grafana/apps/folder/pkg/apis/folder/v1"
-	"github.com/grafana/grafana/pkg/api/dtos"
 	"github.com/grafana/grafana/pkg/api/response"
 	"github.com/grafana/grafana/pkg/api/routing"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
@@ -1364,18 +1363,10 @@ func (lk8s *libraryElementsK8sHandler) unstructuredToLegacyLibraryPanelDTO(c *co
 		}
 	}
 	if user := users[createdBy]; user != nil {
-		dto.Meta.CreatedBy = model.LibraryElementDTOMetaUser{
-			Id:        user.ID,
-			Name:      user.Login,
-			AvatarUrl: dtos.GetGravatarUrl(lk8s.cfg, user.Email),
-		}
+		dto.Meta.CreatedBy = libraryElementMetaUser(lk8s.cfg, c.SignedInUser, user.ID, user.Login, user.Email)
 	}
 	if user := users[updatedBy]; user != nil {
-		dto.Meta.UpdatedBy = model.LibraryElementDTOMetaUser{
-			Id:        user.ID,
-			Name:      user.Login,
-			AvatarUrl: dtos.GetGravatarUrl(lk8s.cfg, user.Email),
-		}
+		dto.Meta.UpdatedBy = libraryElementMetaUser(lk8s.cfg, c.SignedInUser, user.ID, user.Login, user.Email)
 	}
 
 	return dto, nil
