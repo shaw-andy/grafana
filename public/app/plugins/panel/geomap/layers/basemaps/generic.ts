@@ -40,6 +40,20 @@ export function resolveXYZConfig<T extends XYZConfig = XYZConfig>(
   return { ...config, url: config.url, attribution: config.attribution ?? '' };
 }
 
+const MIN_ZOOM_LIMIT = 0;
+const MAX_ZOOM_LIMIT = 30;
+
+/**
+ * Saved panel JSON bypasses the editor's zoom limits, and OpenLayers allocates one tile-grid
+ * resolution per zoom level, so an unbounded value can hang the viewer's tab.
+ */
+function clampZoom(zoom: unknown): number | undefined {
+  if (typeof zoom !== 'number' || !Number.isFinite(zoom)) {
+    return undefined;
+  }
+  return Math.trunc(Math.min(Math.max(zoom, MIN_ZOOM_LIMIT), MAX_ZOOM_LIMIT));
+}
+
 export const xyzTiles: MapLayerRegistryItem<UnresolvedXYZConfig<XYZConfig>> = {
   id: 'xyz',
   name: 'XYZ Tile layer',
@@ -52,6 +66,8 @@ export const xyzTiles: MapLayerRegistryItem<UnresolvedXYZConfig<XYZConfig>> = {
       const noRepeat = options.noRepeat ?? false;
       const interpolatedUrl = textUtil.sanitizeUrl(getTemplateSrv().replace(cfg.url));
       const interpolatedAttribution = textUtil.sanitizeTextPanelContent(getTemplateSrv().replace(cfg.attribution));
+      const minZoom = clampZoom(cfg.minZoom);
+      const maxZoom = clampZoom(cfg.maxZoom);
 
       return new TileLayer({
         source: new XYZ({
@@ -59,10 +75,10 @@ export const xyzTiles: MapLayerRegistryItem<UnresolvedXYZConfig<XYZConfig>> = {
           // An empty string would add a blank entry to the attribution control
           attributions: interpolatedAttribution || undefined,
           wrapX: !noRepeat,
-          minZoom: cfg.minZoom,
-          maxZoom: cfg.maxZoom,
+          minZoom,
+          maxZoom,
         }),
-        minZoom: cfg.minZoom,
+        minZoom,
       });
     },
     registerOptionsUI: (builder) => {
@@ -88,8 +104,8 @@ export const xyzTiles: MapLayerRegistryItem<UnresolvedXYZConfig<XYZConfig>> = {
           description: 'Minimum zoom level. Tiles are not loaded below this level.',
           settings: {
             placeholder: '0',
-            min: 0,
-            max: 30,
+            min: MIN_ZOOM_LIMIT,
+            max: MAX_ZOOM_LIMIT,
           },
         })
         .addNumberInput({
@@ -98,8 +114,8 @@ export const xyzTiles: MapLayerRegistryItem<UnresolvedXYZConfig<XYZConfig>> = {
           description: 'Maximum zoom level provided by the server. Beyond this level, tiles are upscaled.',
           settings: {
             placeholder: '18',
-            min: 0,
-            max: 30,
+            min: MIN_ZOOM_LIMIT,
+            max: MAX_ZOOM_LIMIT,
           },
         });
     },
