@@ -716,6 +716,7 @@ func TestUnprovisionDashboard(t *testing.T) {
 	err := service.UnprovisionDashboard(ctx, 1)
 	require.NoError(t, err)
 	k8sCliMock.AssertExpectations(t)
+	k8sCliMock.AssertNotCalled(t, "Search", mock.Anything, int64(2), mock.Anything)
 }
 
 func TestGetDashboardsByPluginID(t *testing.T) {

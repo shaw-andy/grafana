@@ -1168,36 +1168,29 @@ func (dr *DashboardServiceImpl) ImportDashboard(ctx context.Context, dto *dashbo
 
 // UnprovisionDashboard removes info about dashboard being provisioned. Used after provisioning configs are changed
 // and provisioned dashboards are left behind but not deleted.
+// The dashboard is looked up only in the requester's organization, since dashboard IDs are unique per organization.
 func (dr *DashboardServiceImpl) UnprovisionDashboard(ctx context.Context, dashboardId int64) error {
-	orgs, err := dr.orgService.Search(ctx, &org.SearchOrgsQuery{})
+	requester, err := identity.GetRequester(ctx)
+	if err != nil {
+		return err
+	}
+	orgID := requester.GetOrgID()
+
+	ctx, _ = identity.WithServiceIdentity(ctx, orgID)
+	dash, err := dr.getDashboardThroughK8s(ctx, &dashboards.GetDashboardQuery{OrgID: orgID, ID: dashboardId})
 	if err != nil {
 		return err
 	}
 
-	for _, org := range orgs {
-		ctx, _ = identity.WithServiceIdentity(ctx, org.ID)
-		dash, err := dr.getDashboardThroughK8s(ctx, &dashboards.GetDashboardQuery{OrgID: org.ID, ID: dashboardId})
-		if err != nil {
-			// if we can't find it in this org, try the next one
-			continue
-		}
-
-		_, err = dr.saveProvisionedDashboardThroughK8s(ctx, &dashboards.SaveDashboardCommand{
-			OrgID:     org.ID,
-			PluginID:  dash.PluginID,
-			FolderUID: dash.FolderUID,
-			FolderID:  dash.FolderID, // nolint:staticcheck
-			UpdatedAt: time.Now(),
-			Dashboard: dash.Data,
-		}, nil, true)
-		if err != nil {
-			return err
-		}
-
-		return nil
-	}
-
-	return dashboards.ErrDashboardNotFound
+	_, err = dr.saveProvisionedDashboardThroughK8s(ctx, &dashboards.SaveDashboardCommand{
+		OrgID:     orgID,
+		PluginID:  dash.PluginID,
+		FolderUID: dash.FolderUID,
+		FolderID:  dash.FolderID, // nolint:staticcheck
+		UpdatedAt: time.Now(),
+		Dashboard: dash.Data,
+	}, nil, true)
+	return err
 }
 
 func (dr *DashboardServiceImpl) GetDashboardsByPluginID(ctx context.Context, query *dashboards.GetDashboardsByPluginIDQuery) ([]*dashboards.Dashboard, error) {
