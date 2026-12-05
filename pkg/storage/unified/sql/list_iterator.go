@@ -5,7 +5,10 @@ import (
 	"github.com/grafana/grafana/pkg/storage/unified/sql/db"
 )
 
-var _ resource.ListIterator = (*listIter)(nil)
+var (
+	_ resource.ListIterator          = (*listIter)(nil)
+	_ resource.TruncatedListIterator = (*listIter)(nil)
+)
 
 type listIter struct {
 	rows         db.Rows
@@ -16,6 +19,13 @@ type listIter struct {
 	keysOnly     bool
 	clusterWide  bool
 	listScope    string
+	// withCursor adds the current row's namespace and name to the continue
+	// token. Only lists ordered by namespace and name can seek on them.
+	withCursor bool
+
+	// limit is the row cap of the query behind rows, zero when uncapped.
+	limit int64
+	read  int64
 
 	// any error
 	err error
@@ -43,7 +53,16 @@ func (l *listIter) ContinueToken() string {
 		token.ClusterWide = l.clusterWide
 		token.Namespace = l.listScope
 	}
+	if l.withCursor && l.name != "" {
+		token.ContinueNamespace = l.namespace
+		token.ContinueName = l.name
+	}
 	return token.String()
+}
+
+// Truncated implements resource.TruncatedListIterator.
+func (l *listIter) Truncated() bool {
+	return l.limit > 0 && l.read >= l.limit
 }
 
 func (l *listIter) Error() error {
@@ -76,6 +95,7 @@ func (l *listIter) Value() []byte {
 func (l *listIter) Next() bool {
 	if l.rows.Next() {
 		l.offset++
+		l.read++
 		l.err = l.rows.Scan(&l.guid, &l.rv, &l.namespace, &l.group, &l.resource, &l.name, &l.folder, &l.value)
 		return true
 	}

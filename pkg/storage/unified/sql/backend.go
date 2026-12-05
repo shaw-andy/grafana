@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"math"
 	"math/rand"
 	"path/filepath"
 	"sync"
@@ -1201,6 +1200,7 @@ func (b *backend) listLatest(ctx context.Context, req *resourcepb.ListRequest, c
 		keysOnly:    req.KeysOnly,
 		listScope:   req.Options.Key.Namespace,
 		clusterWide: req.KeysOnly && req.Options.Key.Namespace == "",
+		withCursor:  true,
 	}
 	err := b.db.WithTx(ctx, ReadCommittedRO, func(ctx context.Context, tx db.Tx) error {
 		var err error
@@ -1326,6 +1326,28 @@ func continueTokenMatchesListRequest(token *ContinueToken, req *resourcepb.ListR
 	return !token.ClusterWide && token.Namespace == req.Options.Key.Namespace
 }
 
+const (
+	defaultVersionedListPageSize  = 500
+	maxVersionedListPageSize      = 1000
+	maxVersionedListKeysPageSize  = 10000
+	maxVersionedListContinuePages = 10
+)
+
+// versionedListPageSize bounds the rows a versioned list reads from
+// resource_history, whatever page size the client asked for. A short page
+// still carries a continue token, see resource.TruncatedListIterator.
+func versionedListPageSize(req *resourcepb.ListRequest) int64 {
+	limit := req.Limit
+	if limit <= 0 {
+		limit = defaultVersionedListPageSize
+	}
+	maxLimit := int64(maxVersionedListPageSize)
+	if req.KeysOnly {
+		maxLimit = maxVersionedListKeysPageSize
+	}
+	return min(limit, maxLimit)
+}
+
 // listAtRevision fetches the resources from the resource_history table at a specific revision.
 func (b *backend) listAtRevision(ctx context.Context, req *resourcepb.ListRequest, cb func(resource.ListIterator) error) (int64, error) {
 	ctx, span := tracer.Start(ctx, "sql.backend.listAtRevision")
@@ -1338,7 +1360,13 @@ func (b *backend) listAtRevision(ctx context.Context, req *resourcepb.ListReques
 		keysOnly:    req.KeysOnly,
 		listScope:   req.Options.Key.Namespace,
 		clusterWide: req.KeysOnly && req.Options.Key.Namespace == "",
+		withCursor:  true,
 	}
+	pageSize := versionedListPageSize(req)
+	var (
+		offset int64
+		after  *historyListCursor
+	)
 	if req.NextPageToken != "" {
 		continueToken, err := GetContinueToken(req.NextPageToken)
 		if err != nil {
@@ -1353,6 +1381,19 @@ func (b *backend) listAtRevision(ctx context.Context, req *resourcepb.ListReques
 		if req.ResourceVersion != 0 && req.ResourceVersion != iter.listRV {
 			return 0, apierrors.NewBadRequest("request resource version does not match token")
 		}
+		if iter.offset < 0 {
+			return 0, apierrors.NewBadRequest("invalid continue token offset")
+		}
+		if continueToken.ContinueName != "" {
+			after = &historyListCursor{Namespace: continueToken.ContinueNamespace, Name: continueToken.ContinueName}
+		} else {
+			// Tokens without a cursor make the database read and discard every
+			// skipped row, and the offset is client supplied.
+			if iter.offset > pageSize*maxVersionedListContinuePages {
+				return 0, apierrors.NewResourceExpired("continue token offset is too large, restart the list")
+			}
+			offset = iter.offset
+		}
 	}
 	if iter.listRV < 1 {
 		return 0, apierrors.NewBadRequest("expecting an explicit resource version query")
@@ -1362,18 +1403,17 @@ func (b *backend) listAtRevision(ctx context.Context, req *resourcepb.ListReques
 	// which stack is calling this.
 	b.log.Debug("listAtRevision", "ns", req.Options.Key.Namespace, "group", req.Options.Key.Group, "resource", req.Options.Key.Resource, "rv", iter.listRV)
 
+	// One row past the page tells the caller whether another page exists.
+	iter.limit = pageSize + 1
 	err := b.db.WithTx(ctx, ReadCommittedRO, func(ctx context.Context, tx db.Tx) error {
-		limit := int64(0) // ignore limit
-		if iter.offset > 0 {
-			limit = math.MaxInt64 // a limit is required for offset
-		}
 		listReq := sqlResourceHistoryListRequest{
 			SQLTemplate: sqltemplate.New(b.dialect),
 			Request: &historyListRequest{
 				ResourceVersion: iter.listRV,
-				Limit:           limit,
-				Offset:          iter.offset,
+				Limit:           iter.limit,
+				Offset:          offset,
 				Options:         req.Options,
+				After:           after,
 			},
 		}
 

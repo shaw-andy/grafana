@@ -13,6 +13,10 @@ type ContinueToken struct {
 	KeysOnly        bool   `json:"ko,omitempty"`
 	ClusterWide     bool   `json:"cw,omitempty"`
 	Namespace       string `json:"ns,omitempty"`
+	// ContinueNamespace and ContinueName identify the last row handed out, so
+	// the next page seeks past it instead of skipping StartOffset rows.
+	ContinueNamespace string `json:"cns,omitempty"`
+	ContinueName      string `json:"cn,omitempty"`
 }
 
 func (c ContinueToken) String() string {

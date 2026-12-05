@@ -146,6 +146,15 @@ type ListIterator interface {
 	Value() []byte
 }
 
+// TruncatedListIterator is implemented by iterators whose backend caps the rows
+// it reads per request. Truncated reports, once Next has returned false, that
+// the cap was reached and more rows may follow the last one read, so the list
+// must hand out a continue token even when the page is not full.
+type TruncatedListIterator interface {
+	ListIterator
+	Truncated() bool
+}
+
 type BackendReadResponse struct {
 	// Metadata
 	Key    *resourcepb.ResourceKey
@@ -1850,7 +1859,17 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 			lastContinueToken = item.continueToken
 		}
 
-		return iter.Error()
+		if err := iter.Error(); err != nil {
+			return err
+		}
+		// Rows the caller may not see still count against the backend's cap, so
+		// a capped read can end before the page fills.
+		if nextToken == "" {
+			if t, ok := iter.(TruncatedListIterator); ok && t.Truncated() {
+				nextToken = iter.ContinueToken()
+			}
+		}
+		return nil
 	})
 
 	return s.finalizeListResponse(ctx, rsp, rv, err, nextToken, req.Options.Key)

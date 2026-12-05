@@ -350,6 +350,12 @@ type historyListRequest struct {
 	ResourceVersion, Limit, Offset int64
 	Folder                         string
 	Options                        *resourcepb.ListOptions
+	// After, when set, starts the list strictly after this namespace and name.
+	After *historyListCursor
+}
+
+type historyListCursor struct {
+	Namespace, Name string
 }
 type sqlResourceHistoryListRequest struct {
 	sqltemplate.SQLTemplate

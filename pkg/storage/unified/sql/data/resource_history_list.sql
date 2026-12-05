@@ -27,6 +27,9 @@ SELECT
                 AND {{ .Ident "name" }}      = {{ .Arg .Request.Options.Key.Name }}
                 {{ end }}
             {{ end }}
+            {{ if .Request.After }}
+                AND ({{ .Ident "namespace" }} > {{ .Arg .Request.After.Namespace }} OR ({{ .Ident "namespace" }} = {{ .Arg .Request.After.Namespace }} AND {{ .Ident "name" }} > {{ .Arg .Request.After.Name }}))
+            {{ end }}
         GROUP BY mkv.{{ .Ident "namespace" }}, mkv.{{ .Ident "group" }}, mkv.{{ .Ident "resource" }}, mkv.{{ .Ident "name" }}
     ) AS maxkv
     ON
@@ -50,8 +53,9 @@ SELECT
         AND kv.{{ .Ident "name" }}      = {{ .Arg .Request.Options.Key.Name }}
         {{ end }}
     {{ end }}
-    ORDER BY kv.{{ .Ident "namespace" }} ASC, kv.{{ .Ident "name" }} ASC
-    {{ if (gt .Request.Limit 0) }}
-    LIMIT {{ .Arg .Request.Limit }} OFFSET {{ .Arg .Request.Offset }}
+    {{ if .Request.After }}
+        AND (kv.{{ .Ident "namespace" }} > {{ .Arg .Request.After.Namespace }} OR (kv.{{ .Ident "namespace" }} = {{ .Arg .Request.After.Namespace }} AND kv.{{ .Ident "name" }} > {{ .Arg .Request.After.Name }}))
     {{ end }}
+    ORDER BY kv.{{ .Ident "namespace" }} ASC, kv.{{ .Ident "name" }} ASC
+    LIMIT {{ .Arg .Request.Limit }} OFFSET {{ .Arg .Request.Offset }}
 ;
