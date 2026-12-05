@@ -53,7 +53,7 @@ import {
   type MetricTankRequestMeta,
   type MetricTankSeriesMeta,
 } from './types';
-import { reduceError } from './utils';
+import { expandSeriesReferences, reduceError } from './utils';
 import { DEFAULT_GRAPHITE_VERSION } from './versions';
 
 const GRAPHITE_TAG_COMPARATORS = {
@@ -269,7 +269,7 @@ export class GraphiteDatasource
   ): GraphiteQuery[] {
     const referenceTargets: Record<string, string> = {};
     const finalTargets: GraphiteQuery[] = [];
-    let target: GraphiteQuery, targetValue, i, targetFullValue;
+    let target: GraphiteQuery, i;
 
     for (i = 0; i < options.targets.length; i++) {
       target = options.targets[i];
@@ -284,18 +284,6 @@ export class GraphiteDatasource
       referenceTargets[target.refId] = target.target;
     }
 
-    const seriesReferenceRegex = /\#([A-Z])/g;
-
-    function nestedSeriesRegexReplacer(match: string, g1: string) {
-      // Handle the case where a query references itself to prevent infinite recursion
-      if (target.refId === g1) {
-        return referenceTargets[g1] || match;
-      }
-
-      // Recursively replace all nested series references
-      return originalTargetMap[g1].replace(seriesReferenceRegex, nestedSeriesRegexReplacer) || match;
-    }
-
     for (i = 0; i < options.targets.length; i++) {
       const targetClone = { ...options.targets[i] };
       target = options.targets[i];
@@ -303,17 +291,13 @@ export class GraphiteDatasource
         continue;
       }
 
-      targetValue = this.templateSrv.replace(
-        referenceTargets[target.refId].replace(seriesReferenceRegex, nestedSeriesRegexReplacer),
-        options.scopedVars
-      );
-      targetFullValue = this.templateSrv.replace(
-        referenceTargets[target.refId].replace(seriesReferenceRegex, nestedSeriesRegexReplacer),
+      const targetValue = this.templateSrv.replace(
+        expandTargetSeriesReferences(referenceTargets[target.refId], target.refId, originalTargetMap),
         options.scopedVars
       );
 
       targetClone.target = targetValue;
-      targetClone.targetFull = targetFullValue;
+      targetClone.targetFull = targetValue;
       if (this.isMetricTank) {
         targetClone.isMetricTank = true;
       }
@@ -1186,18 +1170,6 @@ export class GraphiteDatasource
       targets[target.refId] = targetValue;
     }
 
-    const regex = /\#([A-Z])/g;
-
-    function nestedSeriesRegexReplacer(match: string, g1: string) {
-      // Handle the case where a query references itself to prevent infinite recursion
-      if (target.refId === g1) {
-        return targets[g1] || match;
-      }
-
-      // Recursively replace all nested series references
-      return originalTargetMap[g1].replace(regex, nestedSeriesRegexReplacer) || match;
-    }
-
     for (i = 0; i < options.targets.length; i++) {
       target = options.targets[i];
       if (!target.target) {
@@ -1205,7 +1177,10 @@ export class GraphiteDatasource
       }
 
       targetValue = targets[target.refId];
-      targetValue = this.templateSrv.replace(targetValue.replace(regex, nestedSeriesRegexReplacer), scopedVars);
+      targetValue = this.templateSrv.replace(
+        expandTargetSeriesReferences(targetValue, target.refId, originalTargetMap),
+        scopedVars
+      );
       targets[target.refId] = targetValue;
 
       if (!target.hide) {
@@ -1229,6 +1204,16 @@ export class GraphiteDatasource
 
     return cleanOptions;
   }
+}
+
+// A query that references itself gets its own text substituted once, unexpanded.
+// A query whose expansion is too large is sent with its references unexpanded.
+function expandTargetSeriesReferences(
+  target: string,
+  refId: string,
+  originalTargetMap: { [key: string]: string }
+): string {
+  return expandSeriesReferences(target, (ref) => originalTargetMap[ref] || undefined, { refId, target }) ?? target;
 }
 
 function supportsTags(version: string): boolean {

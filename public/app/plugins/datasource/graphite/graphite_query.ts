@@ -7,7 +7,7 @@ import { type GraphiteDatasource } from './datasource';
 import { type FuncInstance } from './gfunc';
 import { type AstNode, Parser } from './parser';
 import { type GraphiteSegment } from './types';
-import { arrayMove } from './utils';
+import { arrayMove, expandSeriesReferences } from './utils';
 
 export type GraphiteTagOperator = '=' | '=~' | '!=' | '!=~';
 
@@ -227,50 +227,13 @@ export default class GraphiteQuery {
   updateRenderedTarget(target: { refId: string | number; target: string; targetFull: any }, targets: any) {
     // render nested query
     const targetsByRefId = keyBy(targets, 'refId');
-
-    const nestedSeriesRefRegex = /\#([A-Z])/g;
-    let targetWithNestedQueries = target.target;
-
-    // Use ref count to track circular references
-    each(targetsByRefId, (t, id) => {
-      const regex = RegExp(`\#(${id})`, 'g');
-      let refCount = 0;
-      each(targetsByRefId, (t2, id2) => {
-        if (id2 !== id) {
-          const refMatches = t2.target.match(regex);
-          refCount += refMatches?.length ?? 0;
-        }
-      });
-      t.refCount = refCount;
+    const targetWithNestedQueries = expandSeriesReferences(target.target, (refId) => {
+      const referenced = targetsByRefId[refId]?.target;
+      return typeof referenced === 'string' ? referenced : undefined;
     });
 
-    // Keep interpolating until there are no query references
-    // The reason for the loop is that the referenced query might contain another reference to another query
-    while (targetWithNestedQueries.match(nestedSeriesRefRegex)) {
-      const updated = targetWithNestedQueries.replace(nestedSeriesRefRegex, (match: string, g1: string) => {
-        const t = targetsByRefId[g1];
-        if (!t) {
-          return match;
-        }
-
-        // no circular references
-        if (t.refCount === 0) {
-          delete targetsByRefId[g1];
-        }
-        t.refCount--;
-
-        return t.target;
-      });
-
-      if (updated === targetWithNestedQueries) {
-        break;
-      }
-
-      targetWithNestedQueries = updated;
-    }
-
     delete target.targetFull;
-    if (target.target !== targetWithNestedQueries) {
+    if (targetWithNestedQueries !== undefined && target.target !== targetWithNestedQueries) {
       target.targetFull = targetWithNestedQueries;
     }
   }
