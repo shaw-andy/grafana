@@ -2,6 +2,7 @@ import { type Property } from 'csstype';
 
 import {
   type ActionModel,
+  colorManipulator,
   type DisplayValue,
   type DisplayValueAlignmentFactors,
   type Field,
@@ -174,6 +175,10 @@ export function getCellColors(
   let textColor: string | undefined = undefined;
   let bgColor: string | undefined = undefined;
   let bgHoverColor: string | undefined = undefined;
+
+  if (!colorManipulator.isSafeCssColor(displayValue.color)) {
+    return { textColor, bgColor, bgHoverColor };
+  }
 
   if (cellOptions.type === TableCellDisplayMode.ColorText) {
     textColor = displayValue.color;

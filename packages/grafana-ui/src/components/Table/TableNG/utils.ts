@@ -5,6 +5,7 @@ import tinycolor from 'tinycolor2';
 import { type Count, type uWrap, varPreLine } from 'uwrap';
 
 import {
+  colorManipulator,
   FieldType,
   type Field,
   fieldReducers,
@@ -763,7 +764,7 @@ export function getCellColorInlineStylesFactory(theme: GrafanaTheme2) {
     const result: CSSProperties = {};
     const displayValueColor = displayValue.color;
 
-    if (!displayValueColor) {
+    if (!colorManipulator.isSafeCssColor(displayValueColor)) {
       return result;
     }
 
@@ -2074,13 +2075,28 @@ export function getSummaryCellTextAlign(textAlign: TextAlign, cellType: TableCel
 // we keep this set to avoid spamming the heck out of the console, since it's quite likely that if we fail to parse
 // a value once, it'll happen again and again for many rows in a table, and spamming the console is slow.
 let warnedAboutStyleJsonSet = new Set<string>();
+
+// Style values come from query data, so drop any that would make the browser fetch a resource.
+// Backslashes are rejected because a CSS escape can spell one of these function names.
+const RESOURCE_CSS_VALUE = /\\|(?:url|src|image|image-set|cross-fade)\s*\(/i;
+
+function sanitizeStyleJson(style: object): CSSProperties {
+  const result: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(style)) {
+    if (typeof value === 'number' || (typeof value === 'string' && !RESOURCE_CSS_VALUE.test(value))) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 export function parseStyleJson(rawValue: unknown): CSSProperties | void {
   // confirms existence of value and serves as a type guard
   if (typeof rawValue === 'string') {
     try {
       const parsedJsonValue = JSON.parse(rawValue);
       if (parsedJsonValue != null && typeof parsedJsonValue === 'object' && !Array.isArray(parsedJsonValue)) {
-        return parsedJsonValue;
+        return sanitizeStyleJson(parsedJsonValue);
       }
     } catch (e) {
       if (!warnedAboutStyleJsonSet.has(rawValue)) {

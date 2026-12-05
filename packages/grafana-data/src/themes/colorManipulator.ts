@@ -398,7 +398,26 @@ interface DecomposeColor {
   colorSpace?: string;
 }
 
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+// No parentheses, quotes or backslashes inside, so nothing like url() or a CSS escape can be nested or appended.
+const FUNCTIONAL_COLOR = /^(?:rgba?|hsla?)\([\w\s.,%/+-]*\)$/i;
+const KEYWORD_COLOR = /^[a-z]+(?:-[a-z]+)*$/i;
+
+/**
+ * Returns true when the value is a single hex, rgb(a), hsl(a) or keyword color that can be placed
+ * in a CSS property (including inside a gradient) without adding any other value, such as an image.
+ * @beta
+ */
+export function isSafeCssColor(color: unknown): color is string {
+  if (typeof color !== 'string') {
+    return false;
+  }
+  const value = color.trim();
+  return HEX_COLOR.test(value) || FUNCTIONAL_COLOR.test(value) || KEYWORD_COLOR.test(value);
+}
+
 export const colorManipulator = {
+  isSafeCssColor,
   clamp,
   hexToRgb,
   rgbToHex,
