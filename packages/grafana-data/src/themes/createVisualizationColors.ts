@@ -67,6 +67,14 @@ export const ThemeVisualizationColorsInputSchema = z.object({
 
 export type ThemeVisualizationColorsInput = z.infer<typeof ThemeVisualizationColorsInputSchema>;
 
+// Resolved colors are painted into CSS fill/background, where any other value (e.g. url(), image-set(),
+// or a shorthand with extra layers) can make the browser fetch a resource with the viewer's cookies.
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+// Arguments must not contain parentheses, quotes or escapes so no nested function can be smuggled in.
+const COLOR_FUNCTION = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([\w\s.,%/+-]*\)$/i;
+// A single identifier cannot load anything, so unknown names (e.g. "currentColor") still pass through.
+const COLOR_KEYWORD = /^[a-z][\w-]*$/i;
+
 /**
  * @internal
  */
@@ -119,12 +127,10 @@ export function createVisualizationColors(
       return realColor;
     }
 
-    if (colorName[0] === '#') {
-      return colorName;
-    }
+    const trimmed = colorName.trim();
 
-    if (colorName.indexOf('rgb') > -1) {
-      return colorName;
+    if (HEX_COLOR.test(trimmed) || COLOR_FUNCTION.test(trimmed)) {
+      return trimmed;
     }
 
     const nativeColor = nativeColorNames[colorName.toLowerCase()];
@@ -133,7 +139,11 @@ export function createVisualizationColors(
       return nativeColor;
     }
 
-    return colorName;
+    if (COLOR_KEYWORD.test(trimmed)) {
+      return trimmed;
+    }
+
+    return FALLBACK_COLOR;
   };
 
   return {
