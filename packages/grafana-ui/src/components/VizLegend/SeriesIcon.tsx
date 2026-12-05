@@ -6,6 +6,7 @@ import { type GrafanaTheme2, fieldColorModeRegistry } from '@grafana/data';
 import { type LineStyle } from '@grafana/schema';
 
 import { useTheme2, useStyles2 } from '../../themes/ThemeContext';
+import { getCssColorOrFallback } from '../../utils/colors';
 
 export interface Props extends React.HTMLAttributes<HTMLDivElement> {
   color?: string;
@@ -17,6 +18,7 @@ export const SeriesIcon = React.memo(
   React.forwardRef<HTMLDivElement, Props>(({ color, className, gradient, lineStyle, ...restProps }, ref) => {
     const theme = useTheme2();
     const styles = useStyles2(getStyles);
+    const seriesColor = color && getCssColorOrFallback(color);
 
     let cssColor: string;
 
@@ -29,7 +31,7 @@ export const SeriesIcon = React.memo(
         cssColor = theme.visualization.getColorByName('');
       }
     } else {
-      cssColor = color!;
+      cssColor = seriesColor!;
     }
 
     let customStyle: CSSProperties;
@@ -37,14 +39,14 @@ export const SeriesIcon = React.memo(
     if (lineStyle?.fill === 'dot' && !gradient) {
       // make a circle bg image and repeat it
       customStyle = {
-        backgroundImage: `radial-gradient(circle at 2px 2px, ${color} 2px, transparent 0)`,
+        backgroundImage: `radial-gradient(circle at 2px 2px, ${seriesColor} 2px, transparent 0)`,
         backgroundSize: '4px 4px',
         backgroundRepeat: 'space',
       };
     } else if (lineStyle?.fill === 'dash' && !gradient) {
       // make a rectangle bg image and repeat it
       customStyle = {
-        backgroundImage: `linear-gradient(to right, ${color} 100%, transparent 0%)`,
+        backgroundImage: `linear-gradient(to right, ${seriesColor} 100%, transparent 0%)`,
         backgroundSize: '6px 4px',
         backgroundRepeat: 'space',
       };

@@ -1,6 +1,8 @@
 import { map, sortBy, flattenDeep, chunk, zip } from 'lodash';
 import tinycolor from 'tinycolor2';
 
+import { colorManipulator, FALLBACK_COLOR } from '@grafana/data';
+
 const PALETTE_ROWS = 4;
 
 /**
@@ -128,6 +130,14 @@ export function getTextColorForAlphaBackground(color: string, themeIsDark: boole
   }
 
   return b > 180 ? 'rgb(32, 34, 38)' : 'rgb(247, 248, 250)';
+}
+
+/**
+ * Returns the color when it is a single CSS color, otherwise the fallback color.
+ * Use before interpolating a value color into a CSS background.
+ */
+export function getCssColorOrFallback(color: string | null | undefined, fallback = FALLBACK_COLOR): string {
+  return color && colorManipulator.isCssColor(color) ? color : fallback;
 }
 
 export let sortedColors = sortColorsByHue(colors);
