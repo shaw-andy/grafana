@@ -696,4 +696,122 @@ describe('filterSpans', () => {
     // When no criticalPath is provided, filtering should not be applied
     expect(filterSpans({ ...DEFAULT_SPAN_FILTERS, criticalPathOnly: true }, spans)).toEqual(undefined);
   });
+
+  describe('status codes outside the OpenTelemetry enum', () => {
+    const namedStatus = {
+      ...span0,
+      spanID: 'span-named-status',
+      operationName: 'alpha',
+      kind: 'internal',
+      statusCode: 'ERROR',
+      statusMessage: 'statusMessage0',
+      process: { serviceName: 'svc', tags: [] },
+      tags: [],
+      logs: [],
+    } as unknown as TraceSpan;
+    const outOfRange = {
+      ...span0,
+      spanID: 'span-code-99',
+      operationName: 'alpha',
+      kind: 'internal',
+      statusCode: 99,
+      statusMessage: 'statusMessage0',
+      process: { serviceName: 'svc', tags: [] },
+      tags: [],
+      logs: [],
+    } as TraceSpan;
+    const errored = {
+      ...span2,
+      spanID: 'span-code-2',
+      operationName: 'beta',
+      kind: 'internal',
+      statusCode: 2,
+      statusMessage: 'statusMessage2',
+      process: { serviceName: 'svc', tags: [] },
+      tags: [],
+      logs: [],
+    } as TraceSpan;
+
+    it('still returns the error span when a text query reaches an out-of-range status code', () => {
+      expect(filterSpans({ ...DEFAULT_SPAN_FILTERS, query: 'error' }, [outOfRange, errored])).toEqual(
+        new Set(['span-code-2'])
+      );
+    });
+
+    it('still returns the error span when a text query reaches a status name', () => {
+      expect(filterSpans({ ...DEFAULT_SPAN_FILTERS, query: 'error' }, [namedStatus, errored])).toEqual(
+        new Set(['span-code-2'])
+      );
+    });
+
+    it('still returns the error span when an adhoc text search reaches an out-of-range status code', () => {
+      expect(
+        filterSpans(
+          {
+            ...DEFAULT_SPAN_FILTERS,
+            adhocFilters: [{ key: '_textSearch_', operator: '=', value: 'error' }],
+          },
+          [outOfRange, errored]
+        )
+      ).toEqual(new Set(['span-code-2']));
+    });
+
+    it('still returns the error span when an adhoc text search reaches a status name', () => {
+      expect(
+        filterSpans(
+          {
+            ...DEFAULT_SPAN_FILTERS,
+            adhocFilters: [{ key: '_textSearch_', operator: '=', value: 'error' }],
+          },
+          [namedStatus, errored]
+        )
+      ).toEqual(new Set(['span-code-2']));
+    });
+
+    it('matches only defined status labels for an exact status filter', () => {
+      expect(
+        filterSpans({ ...DEFAULT_SPAN_FILTERS, tags: [{ ...DEFAULT_TAG_FILTERS, key: 'status', value: 'error' }] }, [
+          outOfRange,
+          namedStatus,
+          errored,
+        ])
+      ).toEqual(new Set(['span-code-2']));
+    });
+
+    it('matches only defined status labels for a status regex filter', () => {
+      expect(
+        filterSpans(
+          {
+            ...DEFAULT_SPAN_FILTERS,
+            tags: [{ ...DEFAULT_TAG_FILTERS, key: 'status', value: 'err', operator: '=~' }],
+          },
+          [outOfRange, namedStatus, errored]
+        )
+      ).toEqual(new Set(['span-code-2']));
+    });
+
+    it('matches only defined status labels for an adhoc status filter', () => {
+      expect(
+        filterSpans(
+          {
+            ...DEFAULT_SPAN_FILTERS,
+            adhocFilters: [{ key: 'status', operator: '=', value: 'error' }],
+          },
+          [outOfRange, namedStatus, errored]
+        )
+      ).toEqual(new Set(['span-code-2']));
+    });
+
+    it('matches only defined status labels for an adhoc status regex filter', () => {
+      expect(
+        filterSpans(
+          {
+            ...DEFAULT_SPAN_FILTERS,
+            adhocFilters: [{ key: 'status', operator: '=~', value: 'err' }],
+          },
+          [outOfRange, namedStatus, errored]
+        )
+      ).toEqual(new Set(['span-code-2']));
+    });
+  });
 });

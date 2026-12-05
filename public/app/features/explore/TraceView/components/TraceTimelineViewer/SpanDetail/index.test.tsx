@@ -37,12 +37,14 @@ import userEvent from '@testing-library/user-event';
 import { createDataFrame, type DataSourceInstanceSettings, dateTime } from '@grafana/data';
 import { data } from '@grafana/flamegraph';
 import { type DataSourceSrv, setDataSourceSrv, setPluginLinksHook } from '@grafana/runtime';
+import { ErrorBoundaryAlert } from '@grafana/ui';
 
 import { pyroscopeProfileIdTagKey } from '../../../createSpanLink';
 import traceGenerator from '../../demo/trace-generators';
 import transformTraceData from '../../model/transform-trace-data';
 import { type TraceSpanReference } from '../../types/trace';
 import { formatDuration } from '../../utils/date';
+import { transformDataFrames } from '../../../utils/transform';
 
 import DetailState from './DetailState';
 
@@ -472,6 +474,116 @@ describe('<SpanDetail>', () => {
 
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
+  });
+
+  it.each([
+    [0, 'unset'],
+    [1, 'ok'],
+    [2, 'error'],
+  ])('labels OpenTelemetry status code %s as %s', (statusCode, label) => {
+    render(<SpanDetail {...(props as unknown as SpanDetailProps)} span={{ ...span, statusCode }} />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.getByText('Status:')).toBeInTheDocument();
+  });
+
+  it.each([99, 'ERROR'])('keeps the span detail in place when the status code is %s', (statusCode) => {
+    render(
+      <ErrorBoundaryAlert boundaryName="explore-trace-view-panel">
+        <SpanDetail {...(props as unknown as SpanDetailProps)} span={{ ...span, statusCode: statusCode as number }} />
+      </ErrorBoundaryAlert>
+    );
+
+    // The Explore trace panel uses this boundary. A throw replaces the trace with the alert.
+    expect(screen.queryByText('An unexpected error happened')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: span.operationName })).toBeInTheDocument();
+    expect(screen.getByText('Service:')).toBeInTheDocument();
+    expect(screen.getByText('test-message')).toBeInTheDocument();
+    if (screen.queryByText('Status:')) {
+      expect(screen.getByText(String(statusCode))).toBeInTheDocument();
+    }
+  });
+
+  it('keeps span detail usable after a trace dataframe carries a status code outside 0, 1, and 2', () => {
+    const frame = createDataFrame({
+      refId: 'A',
+      fields: [
+        { name: 'traceID', values: ['trace-99'] },
+        { name: 'spanID', values: ['span-99'] },
+        { name: 'parentSpanID', values: [''] },
+        { name: 'operationName', values: ['charge-card'] },
+        { name: 'serviceName', values: ['payments'] },
+        { name: 'serviceTags', values: [[{ key: 'service.name', value: 'payments' }]] },
+        { name: 'startTime', values: [1_700_000_000] },
+        { name: 'duration', values: [15] },
+        { name: 'tags', values: [[{ key: 'error', value: true }]] },
+        { name: 'logs', values: [[]] },
+        { name: 'kind', values: ['server'] },
+        { name: 'statusCode', values: [99] },
+        { name: 'statusMessage', values: ['declined'] },
+      ],
+    });
+    const trace = transformDataFrames(frame);
+    expect(trace?.spans[0].statusCode).toBe(99);
+
+    render(
+      <ErrorBoundaryAlert boundaryName="panel-renderer">
+        <SpanDetail {...(props as unknown as SpanDetailProps)} span={trace!.spans[0]} />
+      </ErrorBoundaryAlert>
+    );
+
+    expect(screen.queryByText('An unexpected error happened')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'charge-card' })).toBeInTheDocument();
+    expect(screen.getByText('payments')).toBeInTheDocument();
+    expect(screen.getByText('declined')).toBeInTheDocument();
+    if (screen.queryByText('Status:')) {
+      expect(screen.getByText('99')).toBeInTheDocument();
+    }
+  });
+
+  it('keeps span detail usable when a single-field trace response names the status', () => {
+    const frame = createDataFrame({
+      fields: [
+        {
+          name: 'trace',
+          values: [
+            {
+              traceID: 'trace-named',
+              processes: { p1: { serviceName: 'payments', tags: [] } },
+              spans: [
+                {
+                  traceID: 'trace-named',
+                  spanID: 'span-named',
+                  processID: 'p1',
+                  operationName: 'charge-card',
+                  startTime: 1000,
+                  duration: 1000,
+                  logs: [],
+                  tags: [{ key: 'error', value: true }],
+                  statusCode: 'ERROR',
+                  statusMessage: 'declined',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const trace = transformDataFrames(frame);
+    expect(trace?.spans[0].statusCode).toBe('ERROR');
+
+    render(
+      <ErrorBoundaryAlert boundaryName="explore-trace-view-panel">
+        <SpanDetail {...(props as unknown as SpanDetailProps)} span={trace!.spans[0]} />
+      </ErrorBoundaryAlert>
+    );
+
+    expect(screen.queryByText('An unexpected error happened')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'charge-card' })).toBeInTheDocument();
+    expect(screen.getByText('payments')).toBeInTheDocument();
+    expect(screen.getByText('declined')).toBeInTheDocument();
+    if (screen.queryByText('Status:')) {
+      expect(screen.getByText('ERROR')).toBeInTheDocument();
+    }
   });
 
   it('should load plugin links for resource attributes', () => {
