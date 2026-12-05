@@ -16,6 +16,7 @@ import {
   textUtil,
   type ValueLinkConfig,
 } from '@grafana/data';
+import { interpolateUrlTemplate } from '@grafana/data/internal';
 import { type BackendSrvRequest, config as grafanaConfig, getBackendSrv } from '@grafana/runtime';
 import { appEvents } from 'app/core/app_events';
 
@@ -152,7 +153,9 @@ const processActionConfig = (action: Action, replaceVariables: InterpolateFuncti
     throw new Error('Action does not have the correct configuration');
   }
 
-  const url = new URL(getUrl(replaceVariables(config.url)));
+  const url = new URL(
+    getUrl(interpolateUrlTemplate(config.url, (target, format) => replaceVariables(target, undefined, format)))
+  );
   const data = config.method === HttpRequestMethod.GET ? undefined : config.body ? replaceVariables(config.body) : '{}';
 
   const processedHeaders: Array<[string, string]> = [];

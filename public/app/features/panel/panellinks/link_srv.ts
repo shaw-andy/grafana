@@ -20,6 +20,7 @@ import {
   type VariableSuggestion,
   VariableSuggestionsScope,
 } from '@grafana/data';
+import { interpolateUrlTemplate } from '@grafana/data/internal';
 import { t } from '@grafana/i18n';
 import { getTemplateSrv } from '@grafana/runtime';
 import { type DashboardLink, VariableFormatID } from '@grafana/schema';
@@ -293,7 +294,8 @@ export class LinkSrv implements LinkService {
       url = urlUtil.appendQueryToUrl(url, `\$${DataLinkBuiltInVars.includeVars}`);
     }
 
-    url = getTemplateSrv().replace(url);
+    const templateSrv = getTemplateSrv();
+    url = interpolateUrlTemplate(url, (target, format) => templateSrv.replace(target, undefined, format));
     url = locationUtil.assureBaseUrl(url);
 
     return getConfig().disableSanitizeHtml ? url : textUtil.sanitizeUrl(url);
@@ -333,7 +335,11 @@ export class LinkSrv implements LinkService {
     };
 
     if (replaceVariables) {
-      info.href = replaceVariables(info.href, undefined, VariableFormatID.UriEncode);
+      info.href = interpolateUrlTemplate(
+        info.href,
+        (target, format) => replaceVariables(target, undefined, format),
+        VariableFormatID.UriEncode
+      );
       info.title = replaceVariables(link.title);
     }
 

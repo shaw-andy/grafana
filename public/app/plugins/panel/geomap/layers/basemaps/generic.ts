@@ -2,6 +2,7 @@ import TileLayer from 'ol/layer/Tile';
 import XYZ from 'ol/source/XYZ';
 
 import { type MapLayerRegistryItem, textUtil } from '@grafana/data';
+import { interpolateUrlTemplate } from '@grafana/data/internal';
 import { getTemplateSrv } from '@grafana/runtime';
 
 export interface XYZConfig {
@@ -50,8 +51,11 @@ export const xyzTiles: MapLayerRegistryItem<UnresolvedXYZConfig<XYZConfig>> = {
     init: () => {
       const cfg = resolveXYZConfig(options.config ?? {});
       const noRepeat = options.noRepeat ?? false;
-      const interpolatedUrl = textUtil.sanitizeUrl(getTemplateSrv().replace(cfg.url));
-      const interpolatedAttribution = textUtil.sanitizeTextPanelContent(getTemplateSrv().replace(cfg.attribution));
+      const templateSrv = getTemplateSrv();
+      const interpolatedUrl = textUtil.sanitizeUrl(
+        interpolateUrlTemplate(cfg.url, (target) => templateSrv.replace(target))
+      );
+      const interpolatedAttribution = textUtil.sanitizeTextPanelContent(templateSrv.replace(cfg.attribution));
 
       return new TileLayer({
         source: new XYZ({

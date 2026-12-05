@@ -35,8 +35,8 @@ describe('XYZ tile layer', () => {
     const interpolatedAttr = 'Map version v1';
 
     replaceMock.mockImplementation((text) => {
-      if (text === rawUrl) {
-        return interpolatedUrl;
+      if (text === '$version') {
+        return 'v1';
       }
       if (text === rawAttr) {
         return interpolatedAttr;
@@ -57,7 +57,7 @@ describe('XYZ tile layer', () => {
     const layer = result.init();
     const source = getTileSource(layer, XYZ);
 
-    expect(replaceMock).toHaveBeenCalledWith(rawUrl);
+    expect(replaceMock).toHaveBeenCalledWith('$version');
     expect(replaceMock).toHaveBeenCalledWith(rawAttr);
     expect(source.getUrls()).toContain(interpolatedUrl);
     // attribution and url are normalized before use

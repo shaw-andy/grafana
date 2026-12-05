@@ -1,4 +1,5 @@
 import { AppEvents, textUtil } from '@grafana/data';
+import { interpolateUrlTemplate } from '@grafana/data/internal';
 import { type BackendSrvRequest, getBackendSrv, getTemplateSrv } from '@grafana/runtime';
 import { appEvents } from 'app/core/app_events';
 import { createAbsoluteUrl, type RelativeUrl } from 'app/features/alerting/unified/utils/url';
@@ -40,7 +41,7 @@ export const interpolateVariables = (text: string) => {
 };
 
 export const getRequest = (api: APIEditorConfig) => {
-  const endpoint = getEndpoint(interpolateVariables(api.endpoint));
+  const endpoint = getEndpoint(interpolateUrlTemplate(api.endpoint, interpolateVariables));
   const url = new URL(endpoint);
 
   const requestHeaders: Record<string, string> = {};
