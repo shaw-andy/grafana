@@ -61,4 +61,37 @@ describe('esri (ArcGIS MapServer) basemap', () => {
     expect(layer).toBeInstanceOf(TileLayer);
     expect(getTileSource(layer, XYZ)).toBeInstanceOf(XYZ);
   });
+
+  it.each([
+    ['custom', 100_000],
+    ['streets', 100_000],
+    ['world-imagery', 31],
+  ] as const)(
+    'caps the %s MapServer saved max zoom %s at the editor limit of 30',
+    async (server, maxZoom) => {
+      const source = await initSource({
+        server,
+        url: 'https://tiles.example.com/{z}/{x}/{y}.png',
+        maxZoom,
+      });
+      const grid = source.getTileGrid();
+
+      expect(grid?.getMaxZoom()).toBe(30);
+      expect(grid?.getResolutions().length).toBe(31);
+      expect(Number.isFinite(grid?.getResolution(30))).toBe(true);
+    }
+  );
+
+  it('clamps a saved min zoom on a custom MapServer into the editor range', async () => {
+    const source = await initSource({
+      server: 'custom',
+      url: 'https://tiles.example.com/{z}/{x}/{y}.png',
+      minZoom: -5,
+      maxZoom: 18,
+    });
+    const grid = source.getTileGrid();
+
+    expect(grid?.getMinZoom()).toBe(0);
+    expect(grid?.getMaxZoom()).toBe(18);
+  });
 });
