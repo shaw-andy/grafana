@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/grafana/grafana/pkg/api/routing"
+	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/components/simplejson"
 	"github.com/grafana/grafana/pkg/infra/db"
@@ -66,11 +67,27 @@ func isLibraryPanelOrRow(panel *simplejson.Json, panelType string) bool {
 }
 
 // ImportLibraryPanelsForDashboard loops through all panels in dashboard JSON and creates any missing library panels in the database.
+// An existing library panel is only reused when it lives in the folder the dashboard is imported into: whoever can edit a
+// library panel changes what the dashboard shows, so reusing a panel from another folder would let its editors change a
+// dashboard they cannot write. Every reference is checked before any library panel is created.
 func (lps *LibraryPanelService) ImportLibraryPanelsForDashboard(c context.Context, signedInUser identity.Requester, libraryPanels *simplejson.Json, panels []any, folderID int64, folderUID string) error {
-	return importLibraryPanelsRecursively(c, lps.LibraryElementService, signedInUser, libraryPanels, panels, folderID, folderUID)
+	var toCreate []model.CreateLibraryElementCommand
+	if err := collectLibraryPanelImports(c, lps.LibraryElementService, signedInUser, libraryPanels, panels, folderID, folderUID, map[string]struct{}{}, &toCreate); err != nil {
+		return err
+	}
+
+	for _, cmd := range toCreate {
+		metrics.MFolderIDsServiceCount.WithLabelValues(metrics.LibraryPanels).Inc()
+		// CreateElement fails if the uid was taken after it was checked; that error must abort the import.
+		if _, err := lps.LibraryElementService.CreateElement(c, signedInUser, cmd); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
-func importLibraryPanelsRecursively(c context.Context, service libraryelements.Service, signedInUser identity.Requester, libraryPanels *simplejson.Json, panels []any, folderID int64, folderUID string) error {
+func collectLibraryPanelImports(c context.Context, service libraryelements.Service, signedInUser identity.Requester, libraryPanels *simplejson.Json, panels []any, folderID int64, folderUID string, seen map[string]struct{}, toCreate *[]model.CreateLibraryElementCommand) error {
 	for _, panel := range panels {
 		panelAsJSON := simplejson.NewFromAny(panel)
 		libraryPanel := panelAsJSON.Get("libraryPanel")
@@ -81,7 +98,7 @@ func importLibraryPanelsRecursively(c context.Context, service libraryelements.S
 
 		// we have a row
 		if panelType == "row" {
-			err := importLibraryPanelsRecursively(c, service, signedInUser, libraryPanels, panelAsJSON.Get("panels").MustArray(), folderID, folderUID)
+			err := collectLibraryPanelImports(c, service, signedInUser, libraryPanels, panelAsJSON.Get("panels").MustArray(), folderID, folderUID, seen, toCreate)
 			if err != nil {
 				return err
 			}
@@ -93,49 +110,58 @@ func importLibraryPanelsRecursively(c context.Context, service libraryelements.S
 		if len(UID) == 0 {
 			return errLibraryPanelHeaderUIDMissing
 		}
+		if _, ok := seen[UID]; ok {
+			continue
+		}
+		seen[UID] = struct{}{}
 
-		_, err := service.GetElement(c, signedInUser, model.GetLibraryElementCommand{UID: UID, FolderName: dashboards.RootFolderName})
+		existing, err := service.GetElement(c, signedInUser, model.GetLibraryElementCommand{UID: UID, FolderName: dashboards.RootFolderName})
 		if err == nil {
+			if !isSameFolder(existing.FolderUID, folderUID) {
+				return ErrLibraryPanelUIDInOtherFolder.Build(errutil.TemplateData{
+					Public: map[string]any{"uid": UID, "folderUid": existing.FolderUID},
+				})
+			}
 			continue
 		}
 
-		if errors.Is(err, model.ErrLibraryElementNotFound) {
-			name := libraryPanel.Get("name").MustString()
-			if len(name) == 0 {
-				return errLibraryPanelHeaderNameMissing
-			}
-
-			elementModel := libraryPanels.Get(UID).Get("model")
-			elementModel.Set("libraryPanel", map[string]any{
-				"uid": UID,
-			})
-
-			Model, err := json.Marshal(&elementModel)
-			if err != nil {
-				return err
-			}
-
-			metrics.MFolderIDsServiceCount.WithLabelValues(metrics.LibraryPanels).Inc()
-			var cmd = model.CreateLibraryElementCommand{
-				FolderID:  folderID, // nolint:staticcheck
-				FolderUID: &folderUID,
-				Name:      name,
-				Model:     Model,
-				Kind:      int64(model.PanelElement),
-				UID:       UID,
-			}
-			_, err = service.CreateElement(c, signedInUser, cmd)
-			if err != nil {
-				return err
-			}
-
-			continue
+		if !errors.Is(err, model.ErrLibraryElementNotFound) {
+			return err
 		}
 
-		return err
+		name := libraryPanel.Get("name").MustString()
+		if len(name) == 0 {
+			return errLibraryPanelHeaderNameMissing
+		}
+
+		elementModel := libraryPanels.Get(UID).Get("model")
+		elementModel.Set("libraryPanel", map[string]any{
+			"uid": UID,
+		})
+
+		Model, err := json.Marshal(&elementModel)
+		if err != nil {
+			return err
+		}
+
+		*toCreate = append(*toCreate, model.CreateLibraryElementCommand{
+			FolderID:  folderID, // nolint:staticcheck
+			FolderUID: &folderUID,
+			Name:      name,
+			Model:     Model,
+			Kind:      int64(model.PanelElement),
+			UID:       UID,
+		})
 	}
 
 	return nil
+}
+
+func isSameFolder(a, b string) bool {
+	if folder.IsRootFolderUID(a) && folder.IsRootFolderUID(b) {
+		return true
+	}
+	return a == b
 }
 
 // CountInFolder is a handler for retrieving the number of library panels contained
