@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -12,6 +13,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	dashboardv0 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v0alpha1"
+	dashboardv1 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v1"
+	dashboardv1beta1 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v1beta1"
+	dashboardv2 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v2"
+	dashboardv2alpha1 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v2alpha1"
+	dashboardv2beta1 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v2beta1"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/services/apiserver"
@@ -32,6 +38,24 @@ const (
 	// TODO: do we need to make this configurable via config.ini?
 	maxConcurrentGetRequests = 10
 )
+
+// supportedAPIVersions bounds the client cache: versions can come from request input,
+// so only versions served by the dashboard API may ever be used as a cache key.
+var supportedAPIVersions = map[string]struct{}{
+	dashboardv0.VERSION:       {},
+	dashboardv1.VERSION:       {},
+	dashboardv1beta1.VERSION:  {},
+	dashboardv2alpha1.VERSION: {},
+	dashboardv2beta1.VERSION:  {},
+	dashboardv2.VERSION:       {},
+}
+
+var errUnsupportedAPIVersion = errors.New("unsupported dashboard API version")
+
+func isSupportedAPIVersion(version string) bool {
+	_, ok := supportedAPIVersions[version]
+	return ok
+}
 
 // K8sHandlerWithFallback is a wrapper around the K8sHandler that provides a fallback to the stored version.
 type K8sHandlerWithFallback interface {
@@ -115,6 +139,11 @@ func (h *K8sClientWithFallback) Get(
 		return result, nil
 	}
 
+	storedClient, err := h.clientForVersion(spanCtx, storedVersion)
+	if err != nil {
+		return nil, tracing.Error(span, fmt.Errorf("dashboard %s: stored version: %w", name, err))
+	}
+
 	h.log.Info("falling back to stored version", "name", name, "storedVersion", storedVersion, "conversionErr", conversionErr)
 	h.metrics.fallbackCounter.WithLabelValues(storedVersion).Inc()
 
@@ -125,7 +154,20 @@ func (h *K8sClientWithFallback) Get(
 	)
 
 	span.AddEvent(fmt.Sprintf("%s Get", storedVersion))
-	return h.newClientFunc(spanCtx, storedVersion).Get(spanCtx, name, orgID, options, subresources...)
+	return storedClient.Get(spanCtx, name, orgID, options, subresources...)
+}
+
+// clientForVersion returns the client for a supported dashboard API version and refuses any other version
+// before a client is built or cached.
+func (h *K8sClientWithFallback) clientForVersion(ctx context.Context, version string) (client.K8sHandler, error) {
+	if !isSupportedAPIVersion(version) {
+		return nil, errUnsupportedAPIVersion
+	}
+	c := h.newClientFunc(ctx, version)
+	if c == nil {
+		return nil, errUnsupportedAPIVersion
+	}
+	return c, nil
 }
 
 // GetWithPreferredAPIVersion loads using the requested API version first. When preferredVersion is empty, delegates to Get.
@@ -133,6 +175,12 @@ func (h *K8sClientWithFallback) GetWithPreferredAPIVersion(
 	ctx context.Context, name string, orgID int64, options metav1.GetOptions, preferredVersion string, subresources ...string,
 ) (*unstructured.Unstructured, error) {
 	if preferredVersion == "" {
+		return h.Get(ctx, name, orgID, options, subresources...)
+	}
+
+	preferredClient, err := h.clientForVersion(ctx, preferredVersion)
+	if err != nil {
+		h.log.Debug("ignoring unsupported preferred API version", "name", name)
 		return h.Get(ctx, name, orgID, options, subresources...)
 	}
 
@@ -146,7 +194,7 @@ func (h *K8sClientWithFallback) GetWithPreferredAPIVersion(
 		attribute.Bool("fallback", false),
 	)
 
-	result, err := h.newClientFunc(spanCtx, preferredVersion).Get(spanCtx, name, orgID, options, subresources...)
+	result, err := preferredClient.Get(spanCtx, name, orgID, options, subresources...)
 	if err != nil {
 		h.log.Info("falling back to default API version after preferred get failed", "name", name, "preferredVersion", preferredVersion, "err", err)
 		span.SetAttributes(attribute.Bool("preferred_get_failed", true))
@@ -158,6 +206,11 @@ func (h *K8sClientWithFallback) GetWithPreferredAPIVersion(
 		return result, nil
 	}
 
+	storedClient, err := h.clientForVersion(spanCtx, storedVersion)
+	if err != nil {
+		return nil, tracing.Error(span, fmt.Errorf("dashboard %s: stored version: %w", name, err))
+	}
+
 	h.log.Info("falling back to stored version", "name", name, "storedVersion", storedVersion, "conversionErr", conversionErr)
 	h.metrics.fallbackCounter.WithLabelValues(storedVersion).Inc()
 
@@ -167,7 +220,7 @@ func (h *K8sClientWithFallback) GetWithPreferredAPIVersion(
 		attribute.String("fallback.conversion_error", conversionErr),
 	)
 
-	return h.newClientFunc(spanCtx, storedVersion).Get(spanCtx, name, orgID, options, subresources...)
+	return storedClient.Get(spanCtx, name, orgID, options, subresources...)
 }
 
 type nameAndResourceVersion struct {
@@ -205,6 +258,10 @@ func (h *K8sClientWithFallback) List(
 		if !failed {
 			res.Items = append(res.Items, item)
 			continue
+		}
+
+		if !isSupportedAPIVersion(storedVersion) {
+			return nil, tracing.Error(span, fmt.Errorf("dashboard %s: stored version: %w", item.GetName(), errUnsupportedAPIVersion))
 		}
 
 		h.log.Debug(
@@ -260,6 +317,10 @@ func (h *K8sClientWithFallback) Update(
 	defer span.End()
 
 	version := obj.GroupVersionKind().Version
+	versionClient, err := h.clientForVersion(ctx, version)
+	if err != nil {
+		return nil, tracing.Error(span, fmt.Errorf("dashboard %s: %w", obj.GetName(), err))
+	}
 	h.log.Debug("using client for version", "version", version)
 
 	span.SetAttributes(
@@ -268,7 +329,7 @@ func (h *K8sClientWithFallback) Update(
 		attribute.Int64("org.id", orgID),
 	)
 
-	res, err := h.newClientFunc(ctx, version).Update(ctx, obj, orgID, options)
+	res, err := versionClient.Update(ctx, obj, orgID, options)
 	if err != nil {
 		h.log.Debug("failed to update object", "error", err)
 		return nil, tracing.Error(span, err)
@@ -296,7 +357,10 @@ func (h *K8sClientWithFallback) fetchWithVersion(
 		attribute.Int("count", len(items)),
 	)
 
-	client := h.newClientFunc(ctx, version)
+	client, err := h.clientForVersion(ctx, version)
+	if err != nil {
+		return nil, tracing.Error(span, err)
+	}
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(maxConcurrentGetRequests)
@@ -359,6 +423,11 @@ func newK8sClientFactory(
 			attribute.String("resource", "dashboards"),
 		)
 		defer span.End()
+
+		if !isSupportedAPIVersion(version) {
+			span.AddEvent("Unsupported version rejected")
+			return nil
+		}
 
 		cacheMutex.RLock()
 		cachedClient, exists := clientCache[version]
