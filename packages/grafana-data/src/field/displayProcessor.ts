@@ -134,12 +134,8 @@ export function getDisplayProcessor(options?: DisplayProcessorOptions): DisplayP
 
         text = enumText ? enumText[enumIndex] : `${value}`;
         // If no color specified in enum field config we will fallback to iterating through the theme palette
-        color = enumColor ? enumColor[enumIndex] : undefined;
-
-        if (color == null) {
-          const namedColor = palette[enumIndex % palette.length];
-          color = options.theme.visualization.getColorByName(namedColor);
-        }
+        const enumIndexColor = enumColor ? enumColor[enumIndex] : undefined;
+        color = options.theme.visualization.getColorByName(enumIndexColor ?? palette[enumIndex % palette.length]);
       }
     }
 
