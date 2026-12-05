@@ -155,12 +155,18 @@ export function useFoldersQueryLegacy({
     function createFlatList(
       parentUid: string | undefined,
       pages: ListFoldersQuery[],
-      level: number
+      level: number,
+      branchUIDs: Set<string>
     ): Array<DashboardsTreeItem<DashboardViewItemWithUIItems>> {
       const flatList = pages.flatMap((page) => {
         const pageItems = page.data ?? [];
 
         return pageItems.flatMap((item) => {
+          // Stored folder parents can form a cycle, so never list a folder that is already on this branch
+          if (branchUIDs.has(item.uid)) {
+            return [];
+          }
+
           const folderIsOpen = openFolders[item.uid];
           const flatItem: DashboardsTreeItem<DashboardViewItemWithUIItems> = {
             isOpen: Boolean(folderIsOpen),
@@ -177,7 +183,9 @@ export function useFoldersQueryLegacy({
           const childPages = folderIsOpen && state.pagesByParent[item.uid];
 
           if (childPages) {
-            const childFlatItems = createFlatList(item.uid, childPages, level + 1);
+            branchUIDs.add(item.uid);
+            const childFlatItems = createFlatList(item.uid, childPages, level + 1, branchUIDs);
+            branchUIDs.delete(item.uid);
 
             // If we finished loading and there are no children add to empty list
             if (childPages[0] && childPages[0].status !== PENDING_STATUS && childFlatItems.length === 0) {
@@ -201,7 +209,12 @@ export function useFoldersQueryLegacy({
 
     const startingPages = rootFolderUID ? state.pagesByParent[rootFolderUID] : state.rootPages;
 
-    const rootFlatTree = createFlatList(rootFolderUID ?? undefined, startingPages ?? [], 1);
+    const rootFlatTree = createFlatList(
+      rootFolderUID ?? undefined,
+      startingPages ?? [],
+      1,
+      new Set(rootFolderUID ? [rootFolderUID] : [])
+    );
     rootFlatTree.unshift(rootFolderItem || getRootFolderItem());
 
     return rootFlatTree;

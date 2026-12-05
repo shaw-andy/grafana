@@ -114,12 +114,18 @@ func (t *folderTree) dirPath(folder, baseFolder string) (fid Folder, ok bool) {
 	fid.Path = safepath.SanitizeSegment(fid.Title, folder)
 	ok = baseFolder == ""
 
+	// Stored folder parents can form a cycle, which has no path from the base folder
+	visited := map[string]bool{folder: true}
 	parent := t.tree[folder]
 	for parent != "" {
 		if parent == baseFolder {
 			ok = true
 			break
 		}
+		if visited[parent] {
+			return fid, false
+		}
+		visited[parent] = true
 		// Only prepend ancestors that are actually part of the tree. A parent that
 		// was skipped (e.g. a managed-folder boundary during a partial export) is
 		// absent from t.folders; using its UID as a segment here would wrongly root

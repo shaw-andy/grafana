@@ -35,15 +35,18 @@ export function findItem(
 }
 
 /**
- * Yields an item's loaded ancestor folders, nearest first, stopping at the first one not in state.
+ * Yields an item's loaded ancestor folders, nearest first, stopping at the first one not in state
+ * or at the first one already yielded (stored folder parents can form a cycle).
  */
 export function* ancestorsOf(
   item: Pick<DashboardViewItem, 'parentUID'>,
   rootItems: DashboardViewItem[],
   childrenByUID: BrowseDashboardsState['childrenByParentUID']
 ): Generator<DashboardViewItem> {
+  const seen = new Set<string>();
   let parentUID = item.parentUID;
-  while (parentUID) {
+  while (parentUID && !seen.has(parentUID)) {
+    seen.add(parentUID);
     const parent = findItem(rootItems, childrenByUID, 'folder', parentUID);
     if (!parent) {
       return;
