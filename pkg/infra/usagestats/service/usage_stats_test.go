@@ -236,6 +236,29 @@ func TestRegisterMetrics(t *testing.T) {
 	})
 }
 
+func TestGatherMetricsRecoversFromPanickingProvider(t *testing.T) {
+	const goodMetricName = "stats.test_external_metric.count"
+
+	uss := createService(t, dbtest.NewFakeDB(), false)
+	uss.RegisterMetricsFunc(func(context.Context) (map[string]any, error) {
+		return map[string]any{goodMetricName: 1}, nil
+	})
+	uss.RegisterMetricsFunc(func(context.Context) (map[string]any, error) {
+		panic("provider failure")
+	})
+
+	metrics := sync.Map{}
+	require.NotPanics(t, func() { uss.gatherMetrics(context.Background(), &metrics) })
+
+	v, ok := metrics.Load(goodMetricName)
+	require.True(t, ok)
+	assert.Equal(t, 1, v)
+	totalCount, _ := metrics.Load("stats.usagestats.debug.collect.total.count")
+	assert.EqualValues(t, 2, totalCount)
+	errCount, _ := metrics.Load("stats.usagestats.debug.collect.error.count")
+	assert.EqualValues(t, 1, errCount)
+}
+
 type httpResp struct {
 	req            *http.Request
 	responseBuffer *bytes.Buffer

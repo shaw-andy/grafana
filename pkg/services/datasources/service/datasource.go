@@ -910,8 +910,12 @@ func (s *Service) httpClientOptions(ctx context.Context, ds *datasources.DataSou
 	}
 
 	if ds.JsonData != nil && ds.JsonData.Get("sigV4Auth").MustBool(false) && s.cfg.SigV4AuthEnabled {
+		service, err := awsServiceNamespace(ds.Type, ds.JsonData)
+		if err != nil {
+			return nil, err
+		}
 		opts.SigV4 = &sdkhttpclient.SigV4Config{
-			Service:       awsServiceNamespace(ds.Type, ds.JsonData),
+			Service:       service,
 			Region:        ds.JsonData.Get("sigV4Region").MustString(),
 			AssumeRoleARN: ds.JsonData.Get("sigV4AssumeRoleArn").MustString(),
 			AuthType:      ds.JsonData.Get("sigV4AuthType").MustString(),
@@ -1041,22 +1045,19 @@ func (s *Service) getCustomHeaders(jsonData *simplejson.Json, decryptedValues ma
 	return headers
 }
 
-func awsServiceNamespace(dsType string, jsonData *simplejson.Json) string {
+func awsServiceNamespace(dsType string, jsonData *simplejson.Json) (string, error) {
 	switch dsType {
 	case datasources.DS_ES, datasources.DS_ES_OPEN_DISTRO:
-		return "es"
+		return "es", nil
 	case datasources.DS_ES_OPENSEARCH:
-		serverless := jsonData.Get("serverless").MustBool()
-
-		if serverless {
-			return "aoss"
-		} else {
-			return "es"
+		if jsonData.Get("serverless").MustBool() {
+			return "aoss", nil
 		}
+		return "es", nil
 	case datasources.DS_PROMETHEUS, datasources.DS_AMAZON_PROMETHEUS, datasources.DS_ALERTMANAGER:
-		return "aps"
+		return "aps", nil
 	default:
-		panic(fmt.Sprintf("Unsupported datasource %q", dsType))
+		return "", fmt.Errorf("SigV4 authentication is not supported for data source type %q", dsType)
 	}
 }
 

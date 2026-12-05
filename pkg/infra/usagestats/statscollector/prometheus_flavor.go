@@ -3,6 +3,7 @@ package statscollector
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -73,7 +74,14 @@ func (s *Service) detectPrometheusVariants(ctx context.Context) (map[string]int6
 	flavors := sync.Map{}
 
 	for _, ds := range allPromDataSources {
-		g.Go(func() error {
+		g.Go(func() (err error) {
+			// A panic on this goroutine cannot be recovered by the caller and would terminate the process.
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("detecting Prometheus flavor for data source %q panicked: %v", ds.UID, r)
+					s.log.Error("Prometheus flavor detection panicked", "uid", ds.UID, "error", err)
+				}
+			}()
 			variant, err := s.detectPrometheusVariant(ctx, ds)
 			if err != nil {
 				return err
