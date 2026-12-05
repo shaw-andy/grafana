@@ -15,6 +15,7 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
@@ -437,11 +438,11 @@ func (l *LibraryElementService) getConnectionsHandler(c *contextmodel.ReqContext
 // 500: internalServerError
 func (l *LibraryElementService) getByNameHandler(c *contextmodel.ReqContext) response.Response {
 	if useKubernetesLibraryPanels(c.Req.Context()) {
-		elements, ok := l.k8sHandler.getByNameK8sLibraryElements(c)
+		elements, exists, ok := l.k8sHandler.getByNameK8sLibraryElements(c)
 		if !ok {
 			return nil // error response already written by the k8s handler
 		}
-		if len(elements) == 0 {
+		if !exists {
 			c.JsonApiErr(http.StatusNotFound, model.ErrLibraryElementNotFound.Error(), nil)
 			return nil
 		}
@@ -659,6 +660,19 @@ type GetLibraryElementConnectionsResponse struct {
 //-----------------------------------------------------------------------------------------
 // Library Elements k8s wrapper functions
 //-----------------------------------------------------------------------------------------
+
+const (
+	k8sLibraryPanelListPageSize = 500
+	// The legacy list API filters, sorts, and pages in process, so it can only
+	// consider the panels it reads. Reading is capped so one request cannot hold
+	// the whole organization in memory.
+	k8sLibraryPanelMaxListPages = 2
+	// A name lookup keeps only panels with that title, so it may read further.
+	k8sLibraryPanelMaxNameLookupPages = 20
+	k8sLibraryPanelMaxNameMatches     = 100
+
+	libraryPanelTitleField = "spec.title"
+)
 
 type libraryElementsK8sHandler struct {
 	cfg                  *setting.Cfg
@@ -931,7 +945,9 @@ func (lk8s *libraryElementsK8sHandler) deleteK8sLibraryElement(c *contextmodel.R
 // handler's folder-tree post-filtering redundant here, with one deliberate
 // difference: a panel the user can read through a direct panel-scoped grant is
 // returned even when its parent folder is not viewable, whereas the legacy
-// folder-tree filter would hide it.
+// folder-tree filter would hide it. Only the first k8sLibraryPanelMaxListPages
+// pages of panels are considered, so totalCount is a lower bound for larger
+// organizations.
 func (lk8s *libraryElementsK8sHandler) getAllK8sLibraryElements(c *contextmodel.ReqContext, query model.SearchLibraryElementsQuery) {
 	if query.PerPage <= 0 {
 		query.PerPage = 100
@@ -949,12 +965,13 @@ func (lk8s *libraryElementsK8sHandler) getAllK8sLibraryElements(c *contextmodel.
 	if !ok {
 		return
 	}
-	items, ok := lk8s.listAllK8sLibraryPanels(c, c.Req.Context(), client)
+	filtered, ok := lk8s.listK8sLibraryPanels(c, c.Req.Context(), client, v1.ListOptions{}, k8sLibraryPanelMaxListPages, k8sLibraryPanelMaxListPages*k8sLibraryPanelListPageSize,
+		func(page []unstructured.Unstructured) []unstructured.Unstructured {
+			return lk8s.filterK8sLibraryPanels(c, page, query, folderUIDFilter)
+		})
 	if !ok {
 		return
 	}
-
-	filtered := lk8s.filterK8sLibraryPanels(c, items, query, folderUIDFilter)
 
 	sortAsc := query.SortDirection != sort.SortAlphaDesc.Name
 	sortK8sLibraryPanelsByTitle(filtered, sortAsc)
@@ -1101,37 +1118,57 @@ func matchesSearchString(item unstructured.Unstructured, searchString string, fo
 	return folderTitle != "" && strings.Contains(strings.ToLower(folderTitle), searchString)
 }
 
-func (lk8s *libraryElementsK8sHandler) getByNameK8sLibraryElements(c *contextmodel.ReqContext) ([]model.LibraryElementDTO, bool) {
+// getByNameK8sLibraryElements returns the library panels with the requested title
+// that the caller may read, and whether any panel with that title exists. On
+// failure the error response has already been written and ok is false.
+func (lk8s *libraryElementsK8sHandler) getByNameK8sLibraryElements(c *contextmodel.ReqContext) (elements []model.LibraryElementDTO, exists bool, ok bool) {
 	name := web.Params(c.Req)[":name"]
 	client, ok := lk8s.getClient(c)
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
-	// List with service identity so we can distinguish a name that does not exist
-	// from one whose matching panels are hidden by per-panel authorization. The
-	// legacy endpoint returns 404 only for the former and 200 with an empty array
-	// for the latter; filterLibraryPanelsByPermission applies the caller's access
-	// after this function returns.
-	serviceCtx, _ := identity.WithServiceIdentity(c.Req.Context(), c.OrgID)
-	items, ok := lk8s.listAllK8sLibraryPanels(c, serviceCtx, client)
+	// Storage selects by title, and listing as the caller means it only returns
+	// panels the caller may read.
+	opts := v1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector(libraryPanelTitleField, name).String(),
+	}
+	keepTitle := func(page []unstructured.Unstructured) []unstructured.Unstructured {
+		matches := make([]unstructured.Unstructured, 0, len(page))
+		for _, item := range page {
+			if itemName, _, _ := unstructured.NestedString(item.Object, "spec", "title"); itemName == name {
+				matches = append(matches, item)
+			}
+		}
+		return matches
+	}
+	items, ok := lk8s.listK8sLibraryPanels(c, c.Req.Context(), client, opts, k8sLibraryPanelMaxNameLookupPages, k8sLibraryPanelMaxNameMatches, keepTitle)
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
 
-	elements := make([]model.LibraryElementDTO, 0)
-	for _, item := range items {
-		itemName, _, _ := unstructured.NestedString(item.Object, "spec", "title")
-		if itemName != name {
-			continue
+	if len(items) == 0 {
+		// The legacy endpoint returns 404 only when no panel has this title, and
+		// 200 with an empty array when the caller cannot read the panels that do.
+		// Telling those apart needs the service identity; keep at most one match
+		// and never return it.
+		serviceCtx, _ := identity.WithServiceIdentity(c.Req.Context(), c.OrgID)
+		hidden, ok := lk8s.listK8sLibraryPanels(c, serviceCtx, client, opts, k8sLibraryPanelMaxNameLookupPages, 1, keepTitle)
+		if !ok {
+			return nil, false, false
 		}
+		return []model.LibraryElementDTO{}, len(hidden) > 0, true
+	}
+
+	elements = make([]model.LibraryElementDTO, 0, len(items))
+	for _, item := range items {
 		dto, err := lk8s.unstructuredToLegacyLibraryPanelDTO(c, item)
 		if err != nil {
 			c.JsonApiErr(http.StatusInternalServerError, "conversion error", err)
-			return nil, false
+			return nil, false, false
 		}
 		elements = append(elements, *dto)
 	}
-	return elements, true
+	return elements, true, true
 }
 
 // resolveFolderFilter converts the legacy folder filter query parameters into a list
@@ -1178,24 +1215,39 @@ func (lk8s *libraryElementsK8sHandler) resolveFolderFilter(c *contextmodel.ReqCo
 	return folderUIDs, true
 }
 
-// listAllK8sLibraryPanels pages through the k8s list endpoint until all library
-// panels for the org have been collected. On failure the error response has already
-// been written and ok is false.
-func (lk8s *libraryElementsK8sHandler) listAllK8sLibraryPanels(c *contextmodel.ReqContext, ctx context.Context, client dynamic.ResourceInterface) ([]unstructured.Unstructured, bool) {
+// listK8sLibraryPanels reads at most maxPages pages from the k8s list endpoint and
+// keeps only the items that keep returns, up to maxItems. Each page is dropped once
+// it has been filtered, so a request never holds more than one page of panels it
+// will not return. On failure the error response has already been written and ok
+// is false.
+func (lk8s *libraryElementsK8sHandler) listK8sLibraryPanels(
+	c *contextmodel.ReqContext,
+	ctx context.Context,
+	client dynamic.ResourceInterface,
+	opts v1.ListOptions,
+	maxPages int,
+	maxItems int,
+	keep func([]unstructured.Unstructured) []unstructured.Unstructured,
+) ([]unstructured.Unstructured, bool) {
 	items := make([]unstructured.Unstructured, 0)
-	opts := v1.ListOptions{Limit: 500}
-	for {
+	opts.Limit = k8sLibraryPanelListPageSize
+	for range maxPages {
 		out, err := client.List(ctx, opts)
 		if err != nil {
 			lk8s.writeError(c, err)
 			return nil, false
 		}
-		items = append(items, out.Items...)
+		kept := keep(out.Items)
+		if remaining := maxItems - len(items); len(kept) > remaining {
+			kept = kept[:remaining]
+		}
+		items = append(items, kept...)
 		opts.Continue = out.GetContinue()
-		if opts.Continue == "" {
-			return items, true
+		if opts.Continue == "" || len(items) >= maxItems {
+			break
 		}
 	}
+	return items, true
 }
 
 func validateK8sLibraryPanelUID(uid string) error {

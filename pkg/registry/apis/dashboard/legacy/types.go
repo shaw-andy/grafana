@@ -54,6 +54,7 @@ func (r *DashboardQuery) UseHistoryTable() bool {
 type LibraryPanelQuery struct {
 	OrgID int64
 	UID   string // to select a single dashboard
+	Name  string // to select panels with this exact title
 	Limit int64
 
 	// Included in the continue token
