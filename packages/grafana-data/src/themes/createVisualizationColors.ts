@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 import { FALLBACK_COLOR } from '../types/fieldColor';
 
+import { isSafeCssColor } from './colorManipulator';
 import { type ThemeColors } from './createColors';
 
 /**
@@ -84,7 +85,7 @@ export function createVisualizationColors(
     if (existingHue) {
       for (const shadeOverride of hueOverride.shades) {
         const existingShade = existingHue.shades.find((shade) => shade.name === shadeOverride.name);
-        if (existingShade) {
+        if (existingShade && isSafeCssColor(shadeOverride.color)) {
           existingShade.color = shadeOverride.color;
         }
       }
@@ -114,26 +115,24 @@ export function createVisualizationColors(
       return FALLBACK_COLOR;
     }
 
-    const realColor = byNameIndex[colorName];
-    if (realColor) {
-      return realColor;
+    if (Object.prototype.hasOwnProperty.call(byNameIndex, colorName)) {
+      return byNameIndex[colorName];
     }
 
-    if (colorName[0] === '#') {
-      return colorName;
-    }
-
-    if (colorName.indexOf('rgb') > -1) {
-      return colorName;
-    }
-
-    const nativeColor = nativeColorNames[colorName.toLowerCase()];
-    if (nativeColor) {
+    const nativeName = colorName.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(nativeColorNames, nativeName)) {
+      const nativeColor = nativeColorNames[nativeName];
       byNameIndex[colorName] = nativeColor;
       return nativeColor;
     }
 
-    return colorName;
+    // Callers place the result straight into CSS (e.g. backgrounds and gradients), so anything
+    // that is not a single color literal is dropped rather than passed through.
+    if (isSafeCssColor(colorName)) {
+      return colorName.trim();
+    }
+
+    return FALLBACK_COLOR;
   };
 
   return {
