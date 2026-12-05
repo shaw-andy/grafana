@@ -75,6 +75,46 @@ func validateOwnerReferencesOnManagedFolder(obj *folders.Folder, old *folders.Fo
 	return nil
 }
 
+var errClassicFPManagerChange = fmt.Errorf("only an admin can change whether a folder is managed by file provisioning")
+
+func classicFPManagerIdentity(f *folders.Folder) (string, bool) {
+	if f == nil {
+		return "", false
+	}
+	meta, err := utils.MetaAccessor(f)
+	if err != nil {
+		return "", false
+	}
+	manager, ok := meta.GetManagerProperties()
+	if !ok || manager.Kind != utils.ManagerKindClassicFP { //nolint:staticcheck
+		return "", false
+	}
+	return manager.Identity, true
+}
+
+// File provisioning reuses a folder marked as managed by classic file provisioning
+// without resetting its permissions, because it only sets that marker after
+// replacing the folder's permissions with its own. A non-admin who can write a
+// folder must not be able to set, change or remove the marker.
+func validateClassicFPManager(ctx context.Context, obj *folders.Folder, old *folders.Folder) error {
+	newIdentity, newManaged := classicFPManagerIdentity(obj)
+	oldIdentity, oldManaged := classicFPManagerIdentity(old)
+	if newManaged == oldManaged && newIdentity == oldIdentity {
+		return nil
+	}
+
+	requester, err := identity.GetRequester(ctx)
+	if err == nil && (identity.IsServiceIdentity(ctx) || requester.GetIsGrafanaAdmin() || requester.HasRole(identity.RoleAdmin)) {
+		return nil
+	}
+
+	gr := schema.GroupResource{
+		Group:    folders.FolderResourceInfo.GroupVersionResource().Group,
+		Resource: folders.FolderResourceInfo.GroupVersionResource().Resource,
+	}
+	return apierrors.NewForbidden(gr, obj.Name, errClassicFPManagerChange)
+}
+
 // the k6 app manages its own subfolders through a service account, so only
 // other identities are kept out of the k6 tree (same rule as k6 visibility)
 func isServiceAccount(ctx context.Context) bool {
