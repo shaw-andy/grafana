@@ -1,5 +1,6 @@
 import { config } from '@grafana/runtime';
 import { STARRED_FOLDERS_UID } from 'app/features/search/constants';
+import { type DashboardViewItem } from 'app/features/search/types';
 
 import { sharedWithMeFolder, wellFormedDashboard, wellFormedFolder } from '../fixtures/dashboardsTreeItem.fixture';
 import { fullyLoadedViewItemCollection } from '../fixtures/state.fixtures';
@@ -373,6 +374,25 @@ describe('browse-dashboards reducers', () => {
       expect(state.selectedItems.folder[STARRED_FOLDERS_UID]).toBeFalsy();
       expect(state.selectedItems.folder[starredChild.uid]).toBeFalsy();
     });
+
+    it('selects both folders when they are each other\'s parent and then stops', () => {
+      const folderA: DashboardViewItem = { kind: 'folder', uid: 'folder-a', title: 'Folder A' };
+      const folderB: DashboardViewItem = { kind: 'folder', uid: 'folder-b', title: 'Folder B' };
+      const state = createInitialState();
+      state.rootItems = fullyLoadedViewItemCollection([folderA]);
+      state.childrenByParentUID['folder-a'] = fullyLoadedViewItemCollection([folderB]);
+      state.childrenByParentUID['folder-b'] = fullyLoadedViewItemCollection([folderA]);
+
+      setItemSelectionState(state, {
+        type: 'setItemSelectionState',
+        payload: { item: folderA, isSelected: true },
+      });
+
+      expect(state.selectedItems.folder).toEqual({
+        'folder-a': true,
+        'folder-b': true,
+      });
+    });
   });
 
   describe('setAllSelection', () => {
@@ -535,6 +555,22 @@ describe('browse-dashboards reducers', () => {
 
       expect(state.selectedItems.folder[STARRED_FOLDERS_UID]).toBeFalsy();
       expect(state.selectedItems.folder[starredChild.uid]).toBeFalsy();
+    });
+
+    it('selects each folder in a parent cycle once', () => {
+      const folderA: DashboardViewItem = { kind: 'folder', uid: 'folder-a', title: 'Folder A' };
+      const folderB: DashboardViewItem = { kind: 'folder', uid: 'folder-b', title: 'Folder B' };
+      const state = createInitialState();
+      state.rootItems = fullyLoadedViewItemCollection([folderA, folderB]);
+      state.childrenByParentUID['folder-a'] = fullyLoadedViewItemCollection([folderB]);
+      state.childrenByParentUID['folder-b'] = fullyLoadedViewItemCollection([folderA]);
+
+      setAllSelection(state, { type: 'setAllSelection', payload: { isSelected: true, folderUID: undefined } });
+
+      expect(state.selectedItems.folder).toEqual({
+        'folder-a': true,
+        'folder-b': true,
+      });
     });
   });
 });

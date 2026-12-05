@@ -47,5 +47,37 @@ describe('browse-dashboards state utils', () => {
       expect(ancestors.next().value).toBe(folder);
       expect(ancestors.next().done).toBe(true);
     });
+
+    it('stops when two folders list each other as parent', () => {
+      const folderA: DashboardViewItem = {
+        kind: 'folder',
+        uid: 'folder-a',
+        title: 'Folder A',
+        parentUID: 'folder-b',
+      };
+      const folderB: DashboardViewItem = {
+        kind: 'folder',
+        uid: 'folder-b',
+        title: 'Folder B',
+        parentUID: 'folder-a',
+      };
+      const cyclicChildren = {
+        'folder-a': fullyLoadedViewItemCollection([folderB]),
+        'folder-b': fullyLoadedViewItemCollection([folderA]),
+      };
+
+      const ancestors = ancestorsOf(folderB, [], cyclicChildren);
+      const uids: string[] = [];
+      for (let i = 0; i < 5; i++) {
+        const next = ancestors.next();
+        if (next.done) {
+          break;
+        }
+        uids.push(next.value.uid);
+      }
+
+      expect(uids).toEqual(['folder-a', 'folder-b']);
+      expect(ancestors.next().done).toBe(true);
+    });
   });
 });
