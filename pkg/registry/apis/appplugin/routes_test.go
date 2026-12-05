@@ -544,6 +544,107 @@ func TestRouteHandlerForwardID(t *testing.T) {
 	}
 }
 
+// TestRouteHandlerStripsCallerCredentials covers both mounts of routeHandler:
+// a version route (no parent resource) and a kind subresource route. Both
+// dispatch through the same v3 route client, which is not wrapped by the
+// resource-call middleware that drops the caller's session cookie and
+// authentication headers.
+func TestRouteHandlerStripsCallerCredentials(t *testing.T) {
+	const (
+		sessionCookie = "placeholder-session"
+		otherCookie   = "placeholder-other-cookie"
+		bearerToken   = "Bearer placeholder-token"
+		deviceID      = "placeholder-device"
+		signedID      = "signed-id-token"
+	)
+	gv := schema.GroupVersion{Group: "example.ext.grafana.app", Version: "v1alpha1"}
+
+	stored := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "example.ext.grafana.app/v1alpha1",
+		"kind":       "TestKind",
+		"metadata": map[string]any{
+			"name":            "thing-1",
+			"namespace":       "org-2",
+			"resourceVersion": "42",
+		},
+	}}
+
+	for _, tc := range []struct {
+		name     string
+		resource string
+		path     string
+		vars     map[string]string
+		getter   getter
+	}{
+		{
+			name: "version route",
+			path: "foobar",
+		},
+		{
+			name:     "kind subresource route",
+			resource: "testkinds",
+			path:     "reload",
+			vars:     map[string]string{nameParameter: "thing-1"},
+			getter:   (&recordingGetter{obj: stored}).get,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeRouteClient{}
+			b := &AppPluginAPIBuilder{clientV3: client, getter: tc.getter}
+			req := httptest.NewRequest(http.MethodPost, "/"+tc.path, strings.NewReader("payload"))
+			// The login cookie name is configurable, so stripping only the
+			// default name would still forward a renamed session cookie.
+			req.AddCookie(&http.Cookie{Name: "grafana_session", Value: sessionCookie})
+			req.AddCookie(&http.Cookie{Name: "configured_login_cookie", Value: otherCookie})
+			req.Header.Set("Authorization", bearerToken)
+			req.Header.Set("X-Grafana-Device-Id", deviceID)
+			req.Header.Set("X-Request-Id", "request-id")
+			req.Header.Set(proxyutil.IDHeaderName, "untrusted-token")
+			originalHeaders := req.Header.Clone()
+			ctx := identity.WithRequester(req.Context(), &identity.StaticRequester{IDToken: signedID})
+			ctx = request.WithNamespace(ctx, "org-2")
+			req = req.WithContext(ctx)
+			if tc.vars != nil {
+				req = mux.SetURLVars(req, tc.vars)
+			}
+			rec := httptest.NewRecorder()
+
+			b.routeHandler(gv, tc.resource, tc.path)(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.NotNil(t, client.req)
+			require.Equal(t, http.MethodPost, client.req.GetMethod())
+			require.Equal(t, "payload", string(client.req.GetBody()))
+			require.Equal(t, tc.path, client.req.GetPath())
+
+			headers := client.req.GetHeaders()
+			for _, name := range []string{"Cookie", "Authorization", "X-Grafana-Device-Id"} {
+				require.NotContains(t, headers, name)
+			}
+			require.NotContains(t, forwardedHeaderValues(headers), sessionCookie)
+			require.NotContains(t, forwardedHeaderValues(headers), otherCookie)
+			require.NotContains(t, forwardedHeaderValues(headers), bearerToken)
+			require.NotContains(t, forwardedHeaderValues(headers), deviceID)
+			require.NotContains(t, forwardedHeaderValues(headers), "untrusted-token")
+
+			require.Equal(t, []string{signedID}, headers[proxyutil.IDHeaderName].GetValues())
+			require.Equal(t, []string{"request-id"}, headers["X-Request-Id"].GetValues())
+			require.Equal(t, originalHeaders, req.Header)
+		})
+	}
+}
+
+func forwardedHeaderValues(headers map[string]*pluginv3.StringList) []string {
+	values := make([]string, 0, len(headers))
+	for _, list := range headers {
+		if list == nil {
+			continue
+		}
+		values = append(values, list.GetValues()...)
+	}
+	return values
+}
+
 // fakeRouteClient records the request and returns an empty response stream.
 type fakeRouteClient struct {
 	v3.ClientV3
