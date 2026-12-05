@@ -53,14 +53,6 @@ func NewTrashAuthorizer(
 	}
 }
 
-// k6FolderUID is hidden from anyone but a service account. The single check in
-// authlib denies it outright, and BatchCheck has no such rule, so batching a
-// decision for it would answer differently from every other path.
-//
-// Spelled here rather than imported from pkg/services/accesscontrol, which unified
-// storage does not depend on.
-const k6FolderUID = "k6-app"
-
 // TrashItem is one object Prepare may need a folder check for.
 type TrashItem struct {
 	Folder    string

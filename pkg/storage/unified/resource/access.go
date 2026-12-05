@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,6 +125,24 @@ func batchSizeBucket(n int) string {
 	}
 }
 
+// k6FolderUID is the technical folder the k6 app keeps out of the folder tree.
+// authlib's Check and Compile deny it, and anything inside it, to every user that
+// is not a service account, but its BatchCheck has no such rule. Applying the
+// rule here keeps all three answering alike whatever client sits underneath.
+//
+// Spelled here rather than imported from pkg/services/accesscontrol, which unified
+// storage does not depend on.
+const k6FolderUID = "k6-app"
+
+// hiddenK6Folder mirrors authlib: a call carrying no user (an access policy) is
+// decided on the service's own permissions, so the rule only applies to users.
+func hiddenK6Folder(id claims.AuthInfo, name, folder string) bool {
+	if name != k6FolderUID && folder != k6FolderUID {
+		return false
+	}
+	return !claims.IsIdentityType(id.GetIdentityType(), claims.TypeServiceAccount, claims.TypeAccessPolicy)
+}
+
 // rbacAllowlist is a map of group to resources that are compatible with RBAC.
 var rbacAllowlist = groupResource{
 	"dashboard.grafana.app": map[string]interface{}{"dashboards": nil, "variables": nil},
@@ -235,6 +254,10 @@ func (c authzLimitedClient) Check(ctx context.Context, id claims.AuthInfo, req c
 		span.RecordError(err)
 		return claims.CheckResponse{Allowed: false}, err
 	}
+	if hiddenK6Folder(id, req.Name, folder) {
+		span.SetAttributes(attribute.Bool("allowed", false))
+		return claims.CheckResponse{Allowed: false}, nil
+	}
 
 	resp, err := c.client.Check(ctx, id, req, folder)
 	if err != nil {
@@ -288,7 +311,9 @@ func (c authzLimitedClient) Compile(ctx context.Context, id claims.AuthInfo, req
 		return nil, zookie, err
 	}
 	c.metrics.compileDuration.WithLabelValues(req.Group, req.Resource, req.Verb).Observe(time.Since(t).Seconds())
-	return checker, zookie, nil
+	return func(name, folder string) bool {
+		return !hiddenK6Folder(id, name, folder) && checker(name, folder)
+	}, zookie, nil
 }
 
 func (c authzLimitedClient) IsCompatibleWithRBAC(group, resource string) bool {
@@ -355,6 +380,17 @@ func (c authzLimitedClient) BatchCheck(ctx context.Context, id claims.AuthInfo, 
 			span.RecordError(err)
 			return claims.BatchCheckResponse{}, err
 		}
+	}
+
+	itemsToCheck = slices.DeleteFunc(itemsToCheck, func(item claims.BatchCheckItem) bool {
+		if hiddenK6Folder(id, item.Name, item.Folder) {
+			results[item.CorrelationID] = claims.BatchCheckResult{Allowed: false}
+			return true
+		}
+		return false
+	})
+	if len(itemsToCheck) == 0 {
+		return claims.BatchCheckResponse{Results: results}, nil
 	}
 
 	// Forward to the underlying client
