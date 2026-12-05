@@ -6,8 +6,10 @@ package dsproxyclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/grafana/grafana/pkg/api/response"
@@ -25,6 +27,15 @@ import (
 type Proxy interface {
 	ProxyDatasourceRequestWithUID(c *contextmodel.ReqContext, dsUID string)
 }
+
+// MaxResponseBytes caps the upstream response body a Client buffers. Sync
+// workers parse the whole body as YAML in the shared Grafana process, so it
+// must be bounded no matter what the configured datasource URL serves.
+const MaxResponseBytes = 1 << 20
+
+// ErrResponseTooLarge is returned by Get when the upstream body exceeds
+// MaxResponseBytes.
+var ErrResponseTooLarge = fmt.Errorf("datasource response exceeds the %d byte limit", MaxResponseBytes)
 
 // Result is the raw outcome of a proxied GET: the upstream status code and
 // body, before any caller-specific parsing or status-code interpretation —
@@ -74,28 +85,73 @@ func (c *Client) Get(ctx context.Context, ds *datasources.DataSource) (Result, e
 
 	// Capture the proxied reply in-memory, mirroring AlertingProxy.withReq (api/util.go).
 	resp := response.CreateNormalResponse(make(http.Header), nil, 0)
+	w := &limitedResponseWriter{ResponseWriter: resp, limit: MaxResponseBytes}
 	reqCtx := &contextmodel.ReqContext{
 		Context: &web.Context{
 			Req:  req,
-			Resp: web.NewResponseWriter(req.Method, &closeNotifierResponseWriter{resp}),
+			Resp: web.NewResponseWriter(req.Method, w),
 		},
 		SignedInUser: serviceIdentityUser(ds.OrgID, c.login),
 		// Must be non-nil — the proxy panics on a nil Logger when it errors.
 		Logger: c.logger,
 	}
 
-	c.proxy.ProxyDatasourceRequestWithUID(reqCtx, ds.UID)
+	if err := c.proxyRequest(reqCtx, ds.UID); err != nil && !w.exceeded {
+		return Result{}, err
+	}
+	if w.exceeded {
+		return Result{}, ErrResponseTooLarge
+	}
 
 	return Result{Status: resp.Status(), Body: resp.Body()}, nil
 }
 
-// closeNotifierResponseWriter adds the CloseNotify method web.NewResponseWriter
-// requires; mirrors AlertingProxy's safeMacaronWrapper (api/util.go).
-type closeNotifierResponseWriter struct {
-	http.ResponseWriter
+// proxyRequest runs the proxy, turning the http.ErrAbortHandler panic that
+// httputil.ReverseProxy raises on a failed body copy (when the request context
+// carries an http.Server) into an error.
+func (c *Client) proxyRequest(reqCtx *contextmodel.ReqContext, dsUID string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if e, ok := r.(error); !ok || !errors.Is(e, http.ErrAbortHandler) {
+				panic(r)
+			}
+			err = fmt.Errorf("datasource proxy aborted the response")
+		}
+	}()
+	c.proxy.ProxyDatasourceRequestWithUID(reqCtx, dsUID)
+	return nil
 }
 
-func (w *closeNotifierResponseWriter) CloseNotify() <-chan bool {
+// limitedResponseWriter buffers at most limit body bytes. Past that it refuses
+// further writes, which makes the reverse proxy stop copying the upstream body,
+// so an oversized response is never held in memory or handed to a parser. It
+// also adds the CloseNotify method web.NewResponseWriter requires; mirrors
+// AlertingProxy's safeMacaronWrapper (api/util.go).
+type limitedResponseWriter struct {
+	http.ResponseWriter
+	limit    int64
+	written  int64
+	exceeded bool
+}
+
+func (w *limitedResponseWriter) WriteHeader(statusCode int) {
+	if cl, err := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64); err == nil && cl > w.limit {
+		w.exceeded = true
+	}
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *limitedResponseWriter) Write(p []byte) (int, error) {
+	if w.exceeded || int64(len(p)) > w.limit-w.written {
+		w.exceeded = true
+		return 0, ErrResponseTooLarge
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.written += int64(n)
+	return n, err
+}
+
+func (w *limitedResponseWriter) CloseNotify() <-chan bool {
 	return make(chan bool)
 }
 
