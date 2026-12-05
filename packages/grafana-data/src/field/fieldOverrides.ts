@@ -2,7 +2,7 @@ import { isNumber, set, unset, get, cloneDeep, defaultsDeep } from 'lodash';
 import { createContext, useContext, useMemo, useRef } from 'react';
 import { usePrevious } from 'react-use';
 
-import { ThresholdsMode, VariableFormatID, type MatcherScope } from '@grafana/schema';
+import { ThresholdsMode, type MatcherScope } from '@grafana/schema';
 
 import { NullValueMode } from '../../src/types/data';
 import { compareArrayValues, compareDataFrameStructures } from '../dataframe/frameComparisons';
@@ -34,7 +34,7 @@ import {
 import { type InterpolateFunction, type PanelData } from '../types/panel';
 import { type TimeZone } from '../types/time';
 import { type FieldMatcher } from '../types/transformations';
-import { mapInternalLinkToExplore } from '../utils/dataLinks';
+import { interpolateDataLinkUrl, mapInternalLinkToExplore } from '../utils/dataLinks';
 import { locationUtil } from '../utils/location';
 
 import { type FieldConfigOptionsRegistry } from './FieldConfigOptionsRegistry';
@@ -564,7 +564,7 @@ export const getLinksSupplier =
 
       if (href) {
         href = locationUtil.assureBaseUrl(href.replace(/\n/g, ''));
-        href = replaceVariables(href, dataLinkScopedVars, VariableFormatID.UriEncode);
+        href = interpolateDataLinkUrl(href, replaceVariables, dataLinkScopedVars);
 
         if (href?.length > 0) {
           href = locationUtil.processUrl(href);

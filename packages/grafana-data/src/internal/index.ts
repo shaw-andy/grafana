@@ -11,6 +11,7 @@
  */
 
 export { actionsOverrideProcessor } from '../field/overrides/processors';
+export { interpolateDataLinkUrl } from '../utils/dataLinks';
 export { nullToUndefThreshold } from '../transformations/transformers/nulls/nullToUndefThreshold';
 export { applyNullInsertThreshold } from '../transformations/transformers/nulls/nullInsertThreshold';
 export {

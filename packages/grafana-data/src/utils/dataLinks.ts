@@ -1,3 +1,5 @@
+import { VariableFormatID } from '@grafana/schema';
+
 import { type ScopedVars } from '../types/ScopedVars';
 import { type Field } from '../types/dataFrame';
 import { type DataLink, type InternalDataLink, type LinkModel } from '../types/dataLink';
@@ -24,6 +26,100 @@ export const DataLinkBuiltInVars = {
   // name of the calculation represented by the value
   valueCalc: '__value.calc',
 };
+
+// Same syntax the template service and scenes interpolate: $var, [[var:fmt]] and ${var.path:fmt}
+const VARIABLE_REGEX = /\$(\w+)|\[\[(\w+?)(?::(\w+))?\]\]|\${(\w+)(?:\.([^:^\}]+))?(?::([^\}]+))?}/g;
+// Browsers drop tabs and newlines from URLs, treat "\" as "/" and decode "%2e" when resolving dot segments.
+const IGNORED_URL_CHARS = /[\t\n\r]/g;
+const PATH_SEPARATOR = /([\\/])/;
+const DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i;
+
+function splitAtQuery(url: string): [string, string] {
+  const end = url.search(/[?#]/);
+  return end === -1 ? [url, ''] : [url.slice(0, end), url.slice(end)];
+}
+
+function countDotSegments(url: string): number {
+  const [path] = splitAtQuery(url.replace(IGNORED_URL_CHARS, ''));
+  return path.split(PATH_SEPARATOR).filter((segment) => DOT_SEGMENT.test(segment)).length;
+}
+
+function changesPathStructure(value: string, isWholeUrl: boolean): boolean {
+  return (!isWholeUrl && /[?#]/.test(value)) || countDotSegments(value) > 0;
+}
+
+function interpolateVariableInUrl(
+  variable: string,
+  urlBefore: string,
+  replaceVariables: InterpolateFunction,
+  scopedVars?: ScopedVars
+): string {
+  const context = urlBefore.replace(IGNORED_URL_CHARS, '');
+
+  if (context.includes('#')) {
+    return replaceVariables(variable, scopedVars, VariableFormatID.UriEncode);
+  }
+
+  // Query keys and values are percent-encoded so a value cannot add or override parameters.
+  if (context.includes('?')) {
+    return replaceVariables(variable, scopedVars, VariableFormatID.PercentEncode);
+  }
+
+  // Path values keep "/" so they can hold paths, and a value that starts the URL can hold a whole URL.
+  // Values that would add "." / ".." segments, or start a query or fragment inside a written path,
+  // are percent-encoded so they cannot move the link outside the path the author wrote.
+  const value = replaceVariables(variable, scopedVars, VariableFormatID.UriEncode);
+  return changesPathStructure(value, context.length === 0)
+    ? replaceVariables(variable, scopedVars, VariableFormatID.PercentEncode)
+    : value;
+}
+
+/**
+ * Percent-encoding does not stop a value of "." or ".." (or two adjacent values) from forming a dot segment,
+ * so dot segments added by interpolation are double-encoded to keep the browser from resolving them.
+ */
+function neutralizeAddedDotSegments(template: string, interpolated: string): string {
+  if (countDotSegments(interpolated) <= countDotSegments(template)) {
+    return interpolated;
+  }
+
+  const [path, rest] = splitAtQuery(interpolated.replace(IGNORED_URL_CHARS, ''));
+  const safePath = path
+    .split(PATH_SEPARATOR)
+    .map((segment) => (DOT_SEGMENT.test(segment) ? segment.replace(/%2e/gi, '.').replace(/\./g, '%252E') : segment))
+    .join('');
+
+  return safePath + rest;
+}
+
+/**
+ * Interpolates variables into a link URL, encoding each value for the part of the URL it lands in
+ * so that variable values cannot change the path, query parameters or target the link author wrote.
+ *
+ * @internal
+ */
+export function interpolateDataLinkUrl(
+  url: string,
+  replaceVariables: InterpolateFunction,
+  scopedVars?: ScopedVars
+): string {
+  const variables = Array.from(url.matchAll(VARIABLE_REGEX));
+  if (variables.length === 0) {
+    return replaceVariables(url, scopedVars, VariableFormatID.UriEncode);
+  }
+
+  let interpolated = '';
+  let lastIndex = 0;
+
+  for (const match of variables) {
+    interpolated += url.slice(lastIndex, match.index);
+    interpolated += interpolateVariableInUrl(match[0], interpolated, replaceVariables, scopedVars);
+    lastIndex = match.index + match[0].length;
+  }
+  interpolated += url.slice(lastIndex);
+
+  return neutralizeAddedDotSegments(url, interpolated);
+}
 
 // We inject these because we cannot import them directly as they reside inside grafana main package.
 export type LinkToExploreOptions = {

@@ -20,9 +20,10 @@ import {
   type VariableSuggestion,
   VariableSuggestionsScope,
 } from '@grafana/data';
+import { interpolateDataLinkUrl } from '@grafana/data/internal';
 import { t } from '@grafana/i18n';
 import { getTemplateSrv } from '@grafana/runtime';
-import { type DashboardLink, VariableFormatID } from '@grafana/schema';
+import { type DashboardLink } from '@grafana/schema';
 import { getConfig } from 'app/core/config';
 
 const timeRangeVars = [
@@ -293,7 +294,8 @@ export class LinkSrv implements LinkService {
       url = urlUtil.appendQueryToUrl(url, `\$${DataLinkBuiltInVars.includeVars}`);
     }
 
-    url = getTemplateSrv().replace(url);
+    const templateSrv = getTemplateSrv();
+    url = interpolateDataLinkUrl(url, templateSrv.replace.bind(templateSrv));
     url = locationUtil.assureBaseUrl(url);
 
     return getConfig().disableSanitizeHtml ? url : textUtil.sanitizeUrl(url);
@@ -333,7 +335,7 @@ export class LinkSrv implements LinkService {
     };
 
     if (replaceVariables) {
-      info.href = replaceVariables(info.href, undefined, VariableFormatID.UriEncode);
+      info.href = interpolateDataLinkUrl(info.href, replaceVariables);
       info.title = replaceVariables(link.title);
     }
 
