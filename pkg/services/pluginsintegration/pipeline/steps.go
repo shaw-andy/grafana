@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -246,7 +248,7 @@ func NewDisablePluginsStep(cfg *config.PluginManagementCfg) *DisablePlugins {
 	}
 }
 
-// Filter will filter out any plugins that are marked to be disabled.
+// Filter will filter out any plugins that are marked to be disabled, including plugins nested in another plugin.
 func (c *DisablePlugins) Filter(bundles []*plugins.FoundBundle) ([]*plugins.FoundBundle, error) {
 	if len(c.cfg.DisablePlugins) == 0 {
 		return bundles, nil
@@ -257,15 +259,73 @@ func (c *DisablePlugins) Filter(bundles []*plugins.FoundBundle) ([]*plugins.Foun
 		disablePluginsMap[pluginID] = true
 	}
 
-	res := []*plugins.FoundBundle{}
+	return filterBundlePlugins(bundles, func(p plugins.FoundPlugin) bool {
+		if disablePluginsMap[p.JSONData.ID] {
+			c.log.Debug("Disabling plugin load", "pluginID", p.JSONData.ID)
+			return true
+		}
+		return false
+	}), nil
+}
+
+// filterBundlePlugins returns the bundles without the plugins for which skip returns true. Skipping a bundle's
+// primary plugin drops the whole bundle. Discovery flattens every nested plugin into the children of the top-level
+// bundle, so skipping a child also drops the children located inside that child's directory.
+func filterBundlePlugins(bundles []*plugins.FoundBundle, skip func(plugins.FoundPlugin) bool) []*plugins.FoundBundle {
+	res := make([]*plugins.FoundBundle, 0, len(bundles))
 	for _, bundle := range bundles {
-		if disablePluginsMap[bundle.Primary.JSONData.ID] {
-			c.log.Debug("Disabling plugin load", "pluginID", bundle.Primary.JSONData.ID)
-		} else {
-			res = append(res, bundle)
+		if skip(bundle.Primary) {
+			continue
+		}
+
+		skipped := make([]bool, len(bundle.Children))
+		var skippedDirs []string
+		for i, child := range bundle.Children {
+			if skip(*child) {
+				skipped[i] = true
+				if dir := pluginBaseDir(*child); dir != "" {
+					skippedDirs = append(skippedDirs, dir)
+				}
+			}
+		}
+
+		var children []*plugins.FoundPlugin
+		for i, child := range bundle.Children {
+			if skipped[i] || isInsideAnyDir(pluginBaseDir(*child), skippedDirs) {
+				continue
+			}
+			children = append(children, child)
+		}
+
+		res = append(res, &plugins.FoundBundle{
+			Primary:  bundle.Primary,
+			Children: children,
+		})
+	}
+	return res
+}
+
+func pluginBaseDir(p plugins.FoundPlugin) string {
+	if p.FS == nil {
+		return ""
+	}
+	return p.FS.Base()
+}
+
+func isInsideAnyDir(path string, dirs []string) bool {
+	if path == "" {
+		return false
+	}
+	for _, dir := range dirs {
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			continue
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
 		}
 	}
-	return res, nil
+	return false
 }
 
 // AsExternal is a filter step that will skip loading a core plugin to use an external one.
@@ -285,18 +345,15 @@ func NewAsExternalStep(cfg *config.PluginManagementCfg) *AsExternal {
 // Filter will filter out any plugins that are marked to be disabled.
 func (c *AsExternal) Filter(cl plugins.Class, bundles []*plugins.FoundBundle) ([]*plugins.FoundBundle, error) {
 	if cl == plugins.ClassCore {
-		res := []*plugins.FoundBundle{}
-		for _, bundle := range bundles {
-			pluginCfg := c.cfg.PluginSettings[bundle.Primary.JSONData.ID]
+		return filterBundlePlugins(bundles, func(p plugins.FoundPlugin) bool {
 			// Skip core plugins if the feature flag is enabled and the plugin is in the skip list.
 			// It could be loaded later as an external plugin.
-			if pluginCfg["as_external"] == "true" {
-				c.log.Debug("Skipping the core plugin load", "pluginID", bundle.Primary.JSONData.ID)
-			} else {
-				res = append(res, bundle)
+			if c.cfg.PluginSettings[p.JSONData.ID]["as_external"] == "true" {
+				c.log.Debug("Skipping the core plugin load", "pluginID", p.JSONData.ID)
+				return true
 			}
-		}
-		return res, nil
+			return false
+		}), nil
 	}
 	return bundles, nil
 }
