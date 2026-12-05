@@ -177,5 +177,112 @@ describe('XYZ tile layer', () => {
       expect(layer.getMaxZoom()).toBe(Infinity);
       expect(source.getTileGrid()?.getMinZoom()).toBe(0);
     });
+
+    // The layer editor stops at 30. A stored dashboard is not edited through that control,
+    // so these bounds are the contract for values that arrive from saved panel JSON.
+    const editorMinZoom = 0;
+    const editorMaxZoom = 30;
+
+    async function initZoom(config: XYZConfig) {
+      const options: MapLayerOptions<XYZConfig> = {
+        name: 'Saved zoom',
+        type: 'xyz',
+        config: {
+          url: 'https://example.com/{z}/{x}/{y}.png',
+          attribution: 'Test',
+          ...config,
+        },
+      };
+      const result = await xyzTiles.create(mockMap, options, mockEventBus, mockTheme);
+      const layer = result.init();
+      const source = getTileSource(layer, XYZ);
+      const grid = source.getTileGrid();
+      if (!grid) {
+        throw new Error('expected an XYZ tile grid');
+      }
+      return { layer, grid };
+    }
+
+    it.each([
+      [31, editorMaxZoom],
+      [90, editorMaxZoom],
+      [100_000, editorMaxZoom],
+      [editorMaxZoom, editorMaxZoom],
+      [18, 18],
+      [editorMinZoom, editorMinZoom],
+    ])('builds one tile-grid level per saved max zoom %s, capped at %s', async (saved, expected) => {
+      const { layer, grid } = await initZoom({ url: '', attribution: '', maxZoom: saved });
+
+      expect(layer.getMaxZoom()).toBe(Infinity);
+      expect(grid.getMaxZoom()).toBe(expected);
+      expect(grid.getResolutions().length).toBe(expected + 1);
+      expect(Number.isFinite(grid.getResolution(0))).toBe(true);
+      expect(Number.isFinite(grid.getResolution(expected))).toBe(true);
+    });
+
+    it('drops the fractional part of a saved max zoom so the grid length stays an integer inside the editor range', async () => {
+      const { grid } = await initZoom({ url: '', attribution: '', maxZoom: 30.9 });
+
+      expect(grid.getMaxZoom()).toBe(editorMaxZoom);
+      expect(grid.getResolutions().length).toBe(editorMaxZoom + 1);
+    });
+
+    it('raises a negative saved max zoom to the editor minimum instead of rejecting the layer', async () => {
+      const { grid } = await initZoom({ url: '', attribution: '', maxZoom: -4 });
+
+      expect(grid.getMaxZoom()).toBe(editorMinZoom);
+      expect(grid.getResolutions().length).toBe(1);
+    });
+
+    it.each([Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN])(
+      'ignores non-finite saved max zoom %s',
+      async (saved) => {
+        const { grid } = await initZoom({ url: '', attribution: '', maxZoom: saved });
+
+        expect(Number.isFinite(grid.getMaxZoom())).toBe(true);
+        // OpenLayers' own default grid is 42. Anything past that was sized from the saved value.
+        expect(grid.getMaxZoom()).toBeLessThanOrEqual(42);
+        expect(grid.getResolutions().length).toBe(grid.getMaxZoom() + 1);
+      }
+    );
+
+    it('does not size the tile grid from a numeric string saved as max zoom', async () => {
+      const { grid } = await initZoom({
+        url: '',
+        attribution: '',
+        maxZoom: '90' as unknown as number,
+      });
+
+      expect(Number.isFinite(grid.getMaxZoom())).toBe(true);
+      expect(grid.getMaxZoom()).toBeLessThanOrEqual(42);
+      expect(grid.getResolutions().length).toBe(grid.getMaxZoom() + 1);
+    });
+
+    it.each([
+      [40, editorMaxZoom],
+      [-8, editorMinZoom],
+      [4, 4],
+      [editorMinZoom, editorMinZoom],
+      [editorMaxZoom, editorMaxZoom],
+    ])('clamps saved min zoom %s to %s on the layer and the tile grid', async (saved, expected) => {
+      const { layer, grid } = await initZoom({ url: '', attribution: '', minZoom: saved });
+
+      expect(layer.getMinZoom()).toBe(expected);
+      expect(grid.getMinZoom()).toBe(expected);
+    });
+
+    it.each([Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN])(
+      'ignores non-finite saved min zoom %s',
+      async (saved) => {
+        const { layer, grid } = await initZoom({ url: '', attribution: '', minZoom: saved });
+        const layerMin = layer.getMinZoom();
+        const gridMin = grid.getMinZoom();
+
+        expect(layerMin === -Infinity || (layerMin >= editorMinZoom && layerMin <= editorMaxZoom)).toBe(true);
+        expect(gridMin).toBeGreaterThanOrEqual(editorMinZoom);
+        expect(gridMin).toBeLessThanOrEqual(editorMaxZoom);
+        expect(Number.isFinite(gridMin)).toBe(true);
+      }
+    );
   });
 });
