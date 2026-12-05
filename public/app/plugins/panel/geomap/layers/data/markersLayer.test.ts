@@ -2,6 +2,8 @@ import type OpenLayersMap from 'ol/Map';
 import { Group as LayerGroup } from 'ol/layer';
 import VectorImage from 'ol/layer/VectorImage';
 import WebGLPointsLayer from 'ol/layer/WebGLPoints.js';
+import { createElement } from 'react';
+import { render, waitFor } from 'test/test-utils';
 
 import {
   createTheme,
@@ -12,6 +14,7 @@ import {
   LoadingState,
   type MapLayerOptions,
   type PanelData,
+  ThresholdsMode,
   toDataFrame,
 } from '@grafana/data';
 import { TextDimensionMode } from '@grafana/schema';
@@ -19,7 +22,7 @@ import { TextDimensionMode } from '@grafana/schema';
 import { defaultStyleConfig } from '../../style/types';
 import { ensureInstanceOf } from '../test-utils';
 
-import { type MarkersConfig, markersLayer } from './markersLayer';
+import { type MarkersConfig, defaultMarkersConfig, markersLayer } from './markersLayer';
 
 jest.mock('app/features/geo/gazetteer/gazetteer', () => ({
   ...jest.requireActual('app/features/geo/gazetteer/gazetteer'),
@@ -109,5 +112,75 @@ describe('markersLayer', () => {
     const { handler: without } = await setup({ showLegend: false });
     expect(withLegend.legend).not.toBeNull();
     expect(without.legend).toBeNull();
+  });
+
+  it('does not paint a saved css url as the legend symbol once the layer has data', async () => {
+    const options: MapLayerOptions<MarkersConfig> = {
+      ...defaultMarkersConfig,
+      name: 'Markers',
+      location: { mode: FrameGeometrySourceMode.Coords, latitude: 'lat', longitude: 'lon' },
+      config: {
+        ...defaultMarkersConfig.config,
+        style: { ...defaultStyleConfig, color: { fixed: 'url("/logout")' } },
+      },
+    };
+    expect(defaultMarkersConfig.config.showLegend).toBe(true);
+    const handler = await markersLayer.create({} as OpenLayersMap, options, new EventBusSrv(), createTheme());
+    handler.update!(pointData([46], [6]));
+
+    const { container } = render(createElement('div', null, handler.legend));
+    await waitFor(() => expect(container.querySelector('svg')).not.toBeNull());
+    const svg = container.querySelector('svg')!;
+    const declared = `${svg.style.cssText} ${svg.getAttribute('style') ?? ''}`;
+    expect(declared).not.toMatch(/url\s*\(/i);
+  });
+
+  it('does not paint a threshold css url as a legend swatch once the layer has data', async () => {
+    const { handler } = await setup({
+      showLegend: true,
+      style: { ...defaultStyleConfig, color: { field: 'metric', fixed: 'dark-green' } },
+    });
+    const data: PanelData = {
+      state: LoadingState.Done,
+      timeRange: getDefaultTimeRange(),
+      series: [
+        toDataFrame({
+          fields: [
+            { name: 'time', type: FieldType.time, values: [0] },
+            { name: 'lat', type: FieldType.number, values: [46] },
+            { name: 'lon', type: FieldType.number, values: [6] },
+            {
+              name: 'metric',
+              type: FieldType.number,
+              values: [1],
+              config: {
+                thresholds: {
+                  mode: ThresholdsMode.Absolute,
+                  steps: [
+                    { color: 'url("/logout")', value: -Infinity },
+                    { color: '#112233', value: 1 },
+                  ],
+                },
+              },
+            },
+          ],
+        }),
+      ],
+    };
+    handler.update!(data);
+
+    const { container } = render(createElement('div', null, handler.legend));
+    await waitFor(() => expect(container.querySelector('i')).not.toBeNull());
+    const swatches = Array.from(container.querySelectorAll('i'));
+    for (const swatch of swatches) {
+      const declared = `${swatch.style.cssText} ${swatch.getAttribute('style') ?? ''}`;
+      expect(declared).not.toMatch(/url\s*\(/i);
+    }
+    expect(
+      swatches.some((swatch) => {
+        const paint = `${swatch.style.cssText} ${swatch.getAttribute('style') ?? ''}`.replace(/\s/g, '').toLowerCase();
+        return paint.includes('#112233') || paint.includes('rgb(17,34,51)');
+      })
+    ).toBe(true);
   });
 });
