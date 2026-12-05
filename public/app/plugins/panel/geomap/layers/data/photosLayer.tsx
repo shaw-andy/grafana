@@ -1,3 +1,4 @@
+import { clamp } from 'lodash';
 import { type FeatureLike } from 'ol/Feature';
 import VectorImage from 'ol/layer/VectorImage';
 import { Stroke, Style } from 'ol/style';
@@ -31,6 +32,17 @@ const defaultOptions: PhotoConfig = {
 
 const PHOTOS_LAYER_ID = 'photos';
 
+// Each marker allocates a canvas sized from these, so saved values outside the editor range must not reach it
+const RADIUS_LIMITS = { min: 1, max: 100 };
+const BORDER_LIMITS = { min: 0, max: 10 };
+
+function limitOption(value: unknown, limits: { min: number; max: number }, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return clamp(value, limits.min, limits.max);
+}
+
 // TODO Find a way to use SVG scaled to behave like a png, currently using base64 conversion
 //const unknownImageSVG = '../../../../../public/img/icons/unicons/question-circle.svg';
 const unknownImage =
@@ -62,6 +74,8 @@ export const photosLayer: MapLayerRegistryItem<PhotoConfig> = {
       ...defaultOptions,
       ...options?.config,
     };
+    const radius = limitOption(config.radius, RADIUS_LIMITS, defaultOptions.radius);
+    const border = limitOption(config.border, BORDER_LIMITS, defaultOptions.border);
 
     const location = await getLocationMatchers(options.location);
     const source = new FrameVectorSource(location);
@@ -81,7 +95,7 @@ export const photosLayer: MapLayerRegistryItem<PhotoConfig> = {
       const photoStyle = new Style({
         image: new Photo({
           src,
-          radius: config.radius,
+          radius,
           crop: config.crop,
           kind: config.kind,
           shadow: 0,
@@ -100,12 +114,12 @@ export const photosLayer: MapLayerRegistryItem<PhotoConfig> = {
       const blankStyle = new Style({
         image: new Photo({
           src: blankPixel,
-          radius: config.radius,
+          radius,
           crop: false,
           kind: config.kind,
           shadow: config.shadow ? 2 : 0,
           stroke: new Stroke({
-            width: config.border ?? 0,
+            width: border,
             color: theme.visualization.getColorByName(config.color),
           }),
           onload: () => {
@@ -116,7 +130,7 @@ export const photosLayer: MapLayerRegistryItem<PhotoConfig> = {
       const errorStyle = new Style({
         image: new Photo({
           src: unknownImage,
-          radius: config.radius,
+          radius,
           crop: false,
           kind: config.kind,
           shadow: 0,
@@ -205,10 +219,7 @@ export const photosLayer: MapLayerRegistryItem<PhotoConfig> = {
           .addSliderInput({
             path: 'config.border',
             name: 'Border',
-            settings: {
-              min: 0,
-              max: 10,
-            },
+            settings: BORDER_LIMITS,
             defaultValue: defaultOptions.border,
           })
           .addColorPicker({
@@ -220,10 +231,7 @@ export const photosLayer: MapLayerRegistryItem<PhotoConfig> = {
           .addSliderInput({
             path: 'config.radius',
             name: 'Radius',
-            settings: {
-              min: 1,
-              max: 100,
-            },
+            settings: RADIUS_LIMITS,
             defaultValue: defaultOptions.radius,
           });
       },
