@@ -7,6 +7,7 @@ import {
   FALLBACK_COLOR,
   type Field,
   FieldType,
+  FieldColorModeId,
   getDisplayProcessor,
   createTheme,
 } from '@grafana/data';
@@ -120,6 +121,15 @@ describe('BarGauge', () => {
           isLit: true,
         })
       );
+    });
+
+    it('does not paint a CSS image into an LCD cell', () => {
+      const color = 'url(/logout)';
+      const display = () => ({ text: '1', numeric: 1, color });
+      const colors = getCellColor(1, { numeric: 10, text: '10', color }, display);
+
+      expect(colors.background).toBe('rgb(from #808080 r g b / 0.95)');
+      expect(colors.border).toBe('rgb(from #808080 r g b / 0.9)');
     });
 
     it('returns a fallback if there is no display processor', () => {
@@ -312,6 +322,52 @@ describe('BarGauge', () => {
       });
       const styles = getBasicAndGradientStyles(props);
       expect(styles.emptyBar.height).toBe('150px');
+    });
+  });
+
+  describe('CSS image colors', () => {
+    it('basic mode does not use a CSS image as the bar background', () => {
+      const props = getProps({
+        displayMode: BarGaugeDisplayMode.Basic,
+        orientation: VizOrientation.Horizontal,
+        value: { numeric: 25, text: '25', color: 'url(/logout), rgb(0,0,0)' },
+      });
+      const styles = getBasicAndGradientStyles(props);
+
+      expect(styles.bar.background).toBe('rgb(from #808080 r g b / 0.35)');
+      expect(styles.bar.borderRight).toBe('2px solid #808080');
+    });
+
+    it('gradient mode does not return a CSS image as the whole background', () => {
+      const props = getProps({
+        displayMode: BarGaugeDisplayMode.Gradient,
+        value: { numeric: 40, text: '40', color: 'url(/logout)' },
+        field: {
+          min: 0,
+          max: 100,
+          color: { mode: FieldColorModeId.Fixed, fixedColor: 'url(/logout)' },
+        },
+      });
+
+      expect(getBarGradient(props, 300)).toBe('#808080');
+    });
+
+    it('threshold gradient replaces a CSS image step', () => {
+      const props = getProps({
+        displayMode: BarGaugeDisplayMode.Gradient,
+        orientation: VizOrientation.Horizontal,
+        value: { numeric: 50, text: '50', color: '#73BF69' },
+        field: {
+          min: 0,
+          max: 100,
+          thresholds: {
+            mode: ThresholdsMode.Absolute,
+            steps: [{ value: -Infinity, color: 'url(/logout)' }],
+          },
+        },
+      });
+
+      expect(getBarGradient(props, 300)).toBe('linear-gradient(90deg, #808080, #808080)');
     });
   });
 

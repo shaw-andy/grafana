@@ -42,6 +42,20 @@ const valueStyles: CSSProperties = {
   color: 'purple',
 };
 
+const neutralBackground = '#808080';
+const cssImage = 'url(/logout)';
+const rgbBypass = 'url(/logout), rgb(0,0,0)';
+
+function layoutFor(color: string, colorMode: BigValueColorMode) {
+  return buildLayout(
+    getProps({
+      colorMode,
+      sparkline: undefined,
+      value: { text: '25', numeric: 25, color },
+    })
+  );
+}
+
 describe('BigValueLayout', () => {
   describe('buildLayout', () => {
     it('should auto select to stacked layout', () => {
@@ -189,5 +203,32 @@ describe('BigValueLayout', () => {
       );
       expect(color).toBe('purple');
     });
+  });
+});
+
+describe('BigValueLayout panel background', () => {
+  it('keeps a parsed hex color on a solid background', () => {
+    expect(layoutFor('#73BF69', BigValueColorMode.BackgroundSolid).getPanelStyles().background).toBe('#73BF69');
+  });
+
+  it.each([cssImage, rgbBypass, 'image-set(url("/logout") 1x)'])('solid background rejects %s', (color) => {
+    expect(layoutFor(color, BigValueColorMode.BackgroundSolid).getPanelStyles().background).toBe(neutralBackground);
+  });
+
+  it('gradient background is built from a neutral color when the series color is a CSS image', () => {
+    const background = layoutFor('red), url("/logout"), hsl(from red', BigValueColorMode.Background).getPanelStyles()
+      .background;
+
+    expect(background).toBe(
+      'linear-gradient(120deg, hsl(from #808080 calc(h + 8) s calc(l - 15 * 1)), hsl(from #808080 calc(h - 8) s calc(l - 5 * 1)))'
+    );
+  });
+
+  it('gradient background rejects a CSS image assigned directly', () => {
+    const background = layoutFor(cssImage, BigValueColorMode.Background).getPanelStyles().background;
+
+    expect(background).toBe(
+      'linear-gradient(120deg, hsl(from #808080 calc(h + 8) s calc(l - 15 * 1)), hsl(from #808080 calc(h - 8) s calc(l - 5 * 1)))'
+    );
   });
 });

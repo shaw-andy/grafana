@@ -219,6 +219,34 @@ describe('TableNG utils', () => {
       expect(colors).not.toHaveProperty('background');
     });
 
+    it.each(['url(/logout)', 'url(/logout), rgb(0,0,0)', 'image-set(url("/logout") 1x)'])(
+      'basic color background does not use the CSS image %s',
+      (color) => {
+        const cellOptions = {
+          type: TableCellDisplayMode.ColorBackground as const,
+          mode: TableCellBackgroundDisplayMode.Basic,
+        };
+        const displayValue = { text: '100', numeric: 100, color };
+
+        const colors = getCellColorInlineStylesFactory(theme)(cellOptions, displayValue, false);
+
+        expect(colors.background).toBe('#808080');
+      }
+    );
+
+    it('gradient color background does not embed a CSS image', () => {
+      const cellOptions = {
+        type: TableCellDisplayMode.ColorBackground as const,
+        mode: TableCellBackgroundDisplayMode.Gradient,
+      };
+      const displayValue = { text: '100', numeric: 100, color: 'url(/logout)' };
+
+      const colors = getCellColorInlineStylesFactory(theme)(cellOptions, displayValue, false);
+
+      expect(colors.background).not.toMatch(/url\s*\(/i);
+      expect(String(colors.background)).toContain('#808080');
+    });
+
     it('should pass thru color background cell type in basic mode', () => {
       const cellOptions = {
         type: TableCellDisplayMode.ColorBackground as const,
