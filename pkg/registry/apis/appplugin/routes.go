@@ -324,17 +324,16 @@ var routeCredentialHeaders = []string{
 // dropCallerCredentials removes the caller's authentication headers from a
 // request bound for the plugin: the fixed set above, the configured JWT and
 // auth proxy headers, and any header recorded on the context while the request
-// was authenticated.
+// was authenticated. Names are matched case-insensitively because the header
+// map is forwarded as is, and Header.Del only finds canonical keys.
 func dropCallerCredentials(req *http.Request, configured []string) {
-	for _, name := range routeCredentialHeaders {
-		req.Header.Del(name)
-	}
-	for _, name := range configured {
-		req.Header.Del(name)
-	}
+	names := slices.Concat(routeCredentialHeaders, configured)
 	if list := contexthandler.AuthHTTPHeaderListFromContext(req.Context()); list != nil {
-		for _, name := range list.Items {
-			req.Header.Del(name)
+		names = append(names, list.Items...)
+	}
+	for key := range req.Header {
+		if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(key, name) }) {
+			delete(req.Header, key)
 		}
 	}
 }
