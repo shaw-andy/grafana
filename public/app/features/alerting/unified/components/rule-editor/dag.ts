@@ -222,9 +222,16 @@ export function _getOriginsOfRefId(refId: string, graph: Graph): string[] {
   }
 
   const origins: Node[] = [];
+  // paths through the DAG can reconverge, so expand each node once or the walk grows exponentially
+  const visited = new Set<Node>();
 
   // recurse through "node > inputEdges > inputNode"
   function findParentNode(node: Node) {
+    if (visited.has(node)) {
+      return;
+    }
+    visited.add(node);
+
     const inputEdges = node.inputEdges;
 
     if (inputEdges.length > 0) {
@@ -251,13 +258,16 @@ export function _getDescendants(refId: string, graph: Graph): string[] {
   }
 
   const descendants: Node[] = [];
+  // paths through the DAG can reconverge, so expand each node once or the walk grows exponentially
+  const visited = new Set<Node>([node]);
 
   // recurse through "node > outputEdges > outputNode"
   function findChildNode(node: Node) {
     const outputEdges = node.outputEdges;
 
     outputEdges.forEach((edge) => {
-      if (edge.outputNode) {
+      if (edge.outputNode && !visited.has(edge.outputNode)) {
+        visited.add(edge.outputNode);
         descendants.push(edge.outputNode);
         findChildNode(edge.outputNode);
       }
