@@ -88,6 +88,15 @@ const filteredBookmarkDelay = time.Minute
 // several times larger than intended.
 const maxKeysPageSize = 10000
 
+// maxListPageSize caps a page of whole objects by count. Storage bounds each
+// list statement by the page size, so an uncapped caller limit would let one
+// request read the entire collection.
+const maxListPageSize = 10000
+
+// watchInitialEventsPageSize is how many objects a watch reads per storage
+// list while sending its initial events.
+const watchInitialEventsPageSize = 500
+
 // ResourceServer implements all gRPC services
 type ResourceServer interface {
 	SearchServer
@@ -1671,6 +1680,9 @@ func (s *server) List(ctx context.Context, req *resourcepb.ListRequest) (*resour
 	if req.KeysOnly && req.Limit > maxKeysPageSize {
 		req.Limit = maxKeysPageSize
 	}
+	if req.Limit > maxListPageSize {
+		req.Limit = maxListPageSize
+	}
 
 	// Must run before filterSelectors drops non-indexable selectors: clients
 	// re-apply those against the decoded object, which a keys-only response
@@ -1780,20 +1792,32 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 	maxPageBytes := s.maxPageSizeBytes
 
 	rv, err := backendList(ctx, req, func(iter ListIterator) error {
+		// Storage returns at most one row past the page. When authorization
+		// filters some of those rows out, the page ends short and resumes after
+		// the last row read instead of reading on through the collection.
+		var (
+			scanned          int64
+			lastScannedToken string
+		)
 		// Convert ListIterator to iter.Seq for FilterAuthorized
 		candidates := func(yield func(candidateItem) bool) {
 			for iter.Next() {
 				if err := iter.Error(); err != nil {
 					return
 				}
+				scanned++
+				lastScannedToken = iter.ContinueToken()
 				if !yield(candidateItem{
 					namespace:       iter.Namespace(),
 					name:            iter.Name(),
 					folder:          iter.Folder(),
 					resourceVersion: iter.ResourceVersion(),
 					value:           iter.Value(),
-					continueToken:   iter.ContinueToken(),
+					continueToken:   lastScannedToken,
 				}) {
+					return
+				}
+				if req.Limit > 0 && scanned > req.Limit {
 					return
 				}
 			}
@@ -1850,6 +1874,9 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 			lastContinueToken = item.continueToken
 		}
 
+		if nextToken == "" && req.Limit > 0 && scanned > req.Limit {
+			nextToken = lastScannedToken
+		}
 		return iter.Error()
 	})
 
@@ -1889,10 +1916,23 @@ func (s *server) listFromTrash(ctx context.Context, req *resourcepb.ListRequest)
 	})
 
 	rv, err := s.backend.ListHistory(ctx, req, func(iter ListIterator) error {
+		// Storage returns at most one row past the page. When rows are filtered
+		// out, the page ends short and resumes after the last row read.
+		var (
+			scanned   int64
+			lastToken string
+		)
 		for iter.Next() {
 			if err := iter.Error(); err != nil {
 				return err
 			}
+			if (req.Limit > 0 && len(rsp.Items) >= int(req.Limit)) || pageBytes >= maxPageBytes ||
+				(req.Limit > 0 && scanned > req.Limit) {
+				nextToken = lastToken
+				return nil
+			}
+			scanned++
+			lastToken = iter.ContinueToken()
 
 			// Parse item metadata — needed for both provisioned and authorization checks.
 			obj, err := parseTrashItem(iter.Value())
@@ -1917,13 +1957,9 @@ func (s *server) listFromTrash(ctx context.Context, req *resourcepb.ListRequest)
 
 			pageBytes += len(item.Value)
 			rsp.Items = append(rsp.Items, item)
-			if (req.Limit > 0 && len(rsp.Items) >= int(req.Limit)) || pageBytes >= maxPageBytes {
-				t := iter.ContinueToken()
-				if iter.Next() {
-					nextToken = t
-				}
-				return iter.Error()
-			}
+		}
+		if req.Limit > 0 && scanned > req.Limit {
+			nextToken = lastToken
 		}
 		return iter.Error()
 	})
@@ -2010,6 +2046,61 @@ func (s *server) initWatcher() error {
 	return nil
 }
 
+// sendInitialWatchEvents sends an ADDED event for every existing object the
+// caller may see. It reads storage one page at a time; later pages resume at the
+// first page's resource version, so the events form one consistent snapshot.
+func (s *server) sendInitialWatchEvents(ctx context.Context, options *resourcepb.ListOptions, checker claims.ItemChecker, srv resourcepb.ResourceStore_WatchServer) (int64, error) {
+	var listRV int64
+	nextToken := ""
+	for {
+		listReq := &resourcepb.ListRequest{
+			Options:       options,
+			Limit:         watchInitialEventsPageSize,
+			NextPageToken: nextToken,
+		}
+		nextToken = ""
+		rv, err := s.backend.ListIterator(ctx, listReq, func(iter ListIterator) error {
+			var (
+				read      int64
+				lastToken string
+			)
+			for iter.Next() {
+				if err := iter.Error(); err != nil {
+					return err
+				}
+				if read >= listReq.Limit {
+					nextToken = lastToken
+					return nil
+				}
+				read++
+				lastToken = iter.ContinueToken()
+				if !checker(iter.Name(), iter.Folder()) {
+					continue
+				}
+				if err := srv.Send(&resourcepb.WatchEvent{
+					Type: resourcepb.WatchEvent_ADDED,
+					Resource: &resourcepb.WatchEvent_Resource{
+						Value:   iter.Value(),
+						Version: iter.ResourceVersion(),
+					},
+				}); err != nil {
+					return watchSendError(err)
+				}
+			}
+			return iter.Error()
+		})
+		if err != nil {
+			return 0, err
+		}
+		if listRV == 0 {
+			listRV = rv
+		}
+		if nextToken == "" {
+			return listRV, nil
+		}
+	}
+}
+
 //nolint:gocyclo
 func (s *server) Watch(req *resourcepb.WatchRequest, srv resourcepb.ResourceStore_WatchServer) (retErr error) {
 	ctx := srv.Context()
@@ -2082,10 +2173,7 @@ func (s *server) Watch(req *resourcepb.WatchRequest, srv resourcepb.ResourceStor
 		// items.
 		listReq := &resourcepb.ListRequest{
 			Options: req.Options,
-			// This has right now no effect, as the list request only uses the limit if it lists from history or trash.
-			// It might be worth adding it in a subsequent PR. We only list once during setup of the watch, so it's
-			// fine for now.
-			Limit: 1,
+			Limit:   1,
 		}
 
 		rv, err := s.backend.ListIterator(ctx, listReq, func(ListIterator) error { return nil })
@@ -2126,26 +2214,7 @@ func (s *server) Watch(req *resourcepb.WatchRequest, srv resourcepb.ResourceStor
 	var lastObjectRV int64
 	if req.SendInitialEvents {
 		// Backfill the stream by adding every existing entities.
-		initialEventsRV, err := s.backend.ListIterator(ctx, &resourcepb.ListRequest{Options: req.Options}, func(iter ListIterator) error {
-			for iter.Next() {
-				if err := iter.Error(); err != nil {
-					return err
-				}
-				if !checker(iter.Name(), iter.Folder()) {
-					continue
-				}
-				if err := srv.Send(&resourcepb.WatchEvent{
-					Type: resourcepb.WatchEvent_ADDED,
-					Resource: &resourcepb.WatchEvent_Resource{
-						Value:   iter.Value(),
-						Version: iter.ResourceVersion(),
-					},
-				}); err != nil {
-					return watchSendError(err)
-				}
-			}
-			return iter.Error()
-		})
+		initialEventsRV, err := s.sendInitialWatchEvents(ctx, req.Options, checker, srv)
 		if err != nil {
 			return err
 		}

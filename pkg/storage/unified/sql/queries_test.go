@@ -118,6 +118,23 @@ func TestUnifiedStorageQueries(t *testing.T) {
 						},
 					},
 				},
+				{
+					Name: "page_limit",
+					Data: &sqlResourceListRequest{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
+						Request: &resourcepb.ListRequest{
+							Limit: 10,
+							Options: &resourcepb.ListOptions{
+								Key: &resourcepb.ResourceKey{
+									Namespace: "ns",
+									Group:     "gg",
+									Resource:  "rr",
+								},
+							},
+						},
+						Limit: 11,
+					},
+				},
 			},
 
 			sqlResourceHistoryList: {
@@ -400,6 +417,19 @@ func TestUnifiedStorageQueries(t *testing.T) {
 						},
 					},
 				},
+				{
+					Name: "page limit",
+					Data: &sqlGetHistoryRequest{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
+						Key: &resourcepb.ResourceKey{
+							Namespace: "nn",
+							Group:     "gg",
+							Resource:  "rr",
+						},
+						StartRV: 123456,
+						Limit:   11,
+					},
+				},
 			},
 
 			sqlResourceTrash: {
@@ -426,6 +456,19 @@ func TestUnifiedStorageQueries(t *testing.T) {
 						},
 						Trash:   true,
 						StartRV: 123456,
+					},
+				},
+				{
+					Name: "read trash page limit",
+					Data: &sqlGetHistoryRequest{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
+						Key: &resourcepb.ResourceKey{
+							Namespace: "nn",
+							Group:     "gg",
+							Resource:  "rr",
+						},
+						Trash: true,
+						Limit: 11,
 					},
 				},
 			},

@@ -1184,6 +1184,19 @@ func (b *backend) ListHistory(ctx context.Context, req *resourcepb.ListRequest, 
 	return b.getHistory(ctx, req, cb)
 }
 
+// listRowLimit is how many rows a list statement may return for req: one more
+// than the page, so the caller can tell that another page exists. Zero means
+// the caller set no page size and reads every row.
+func listRowLimit(req *resourcepb.ListRequest) int64 {
+	if req.Limit <= 0 {
+		return 0
+	}
+	if req.Limit == math.MaxInt64 {
+		return req.Limit
+	}
+	return req.Limit + 1
+}
+
 // listLatest fetches the resources from the resource table.
 func (b *backend) listLatest(ctx context.Context, req *resourcepb.ListRequest, cb func(resource.ListIterator) error) (int64, error) {
 	ctx, span := tracer.Start(ctx, "sql.backend.listLatest")
@@ -1211,9 +1224,9 @@ func (b *backend) listLatest(ctx context.Context, req *resourcepb.ListRequest, c
 
 		listReq := sqlResourceListRequest{
 			SQLTemplate: sqltemplate.New(b.dialect),
-			Request:     new(resourcepb.ListRequest),
+			Request:     proto.Clone(req).(*resourcepb.ListRequest),
+			Limit:       listRowLimit(req),
 		}
-		listReq.Request = proto.Clone(req).(*resourcepb.ListRequest)
 
 		rows, err := dbutil.QueryRows(ctx, tx, sqlResourceList, listReq)
 		if rows != nil {
@@ -1363,8 +1376,8 @@ func (b *backend) listAtRevision(ctx context.Context, req *resourcepb.ListReques
 	b.log.Debug("listAtRevision", "ns", req.Options.Key.Namespace, "group", req.Options.Key.Group, "resource", req.Options.Key.Resource, "rv", iter.listRV)
 
 	err := b.db.WithTx(ctx, ReadCommittedRO, func(ctx context.Context, tx db.Tx) error {
-		limit := int64(0) // ignore limit
-		if iter.offset > 0 {
+		limit := listRowLimit(req)
+		if limit == 0 && iter.offset > 0 {
 			limit = math.MaxInt64 // a limit is required for offset
 		}
 		listReq := sqlResourceHistoryListRequest{
@@ -1437,6 +1450,7 @@ func (b *backend) getHistory(ctx context.Context, req *resourcepb.ListRequest, c
 		SQLTemplate: sqltemplate.New(b.dialect),
 		Key:         req.Options.Key,
 		Trash:       req.Source == resourcepb.ListRequest_TRASH,
+		Limit:       listRowLimit(req),
 	}
 
 	// We are assuming that users want history in ascending order

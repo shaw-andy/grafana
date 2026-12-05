@@ -24,4 +24,7 @@ SELECT
             {{ end }}
         {{ end }}
     ORDER BY {{ .Ident "namespace" }} ASC, {{ .Ident "name" }} ASC
+    {{ if (gt .Limit 0) }}
+    LIMIT {{ .Arg .Limit }}
+    {{ end }}
 ;
