@@ -1034,7 +1034,7 @@ func TestService_awsServiceNamespace(t *testing.T) {
 		givenDs   string
 		givenJson string
 		want      string
-		panic     bool
+		wantErr   bool
 	}
 
 	testCases := []testCaseResolver{
@@ -1079,26 +1079,26 @@ func TestService_awsServiceNamespace(t *testing.T) {
 			givenJson: `{ "sigV4Auth": true, "serverless": true }`,
 			want:      "aps",
 		}, {
-			desc:      "panic",
-			givenDs:   "panic",
+			desc:      "unsupported",
+			givenDs:   "unsupported",
 			givenJson: `{ "sigV4Auth": true, "serverless": true }`,
-			want:      "aps",
-			panic:     true,
+			wantErr:   true,
 		}, {
 			desc:      "azure prometheus",
 			givenDs:   datasources.DS_AZURE_PROMETHEUS,
 			givenJson: `{ "sigV4Auth": true }`,
-			want:      "aps",
-			panic:     true,
+			wantErr:   true,
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
 			json, _ := simplejson.NewJson([]byte(tc.givenJson))
-			if tc.panic {
-				require.Panics(t, func() { awsServiceNamespace(tc.givenDs, json) })
+			resolved, err := awsServiceNamespace(tc.givenDs, json)
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Empty(t, resolved)
 			} else {
-				resolved := awsServiceNamespace(tc.givenDs, json)
+				require.NoError(t, err)
 				require.Equal(t, tc.want, resolved)
 			}
 		})
