@@ -117,7 +117,7 @@ func (s *Service) Get(ctx context.Context, q *folder.GetFolderQuery) (*folder.Fo
 			return nil, toFolderError(err)
 		}
 	case q.Title != nil && *q.Title != "":
-		dashFolder, err = s.getFolderByTitle(ctx, q.OrgID, *q.Title, q.ParentUID)
+		dashFolder, err = s.getFolderByTitle(ctx, q.OrgID, *q.Title, q.ParentUID, q.ManagedBy)
 		if err != nil {
 			return nil, toFolderError(err)
 		}
@@ -305,7 +305,7 @@ func (s *Service) returnFirstFolderSearchResult(ctx context.Context, orgID int64
 	return f, nil
 }
 
-func (s *Service) getFolderByTitle(ctx context.Context, orgID int64, title string, parentUID *string) (*folder.Folder, error) {
+func (s *Service) getFolderByTitle(ctx context.Context, orgID int64, title string, parentUID *string, managedBy utils.ManagerKind) (*folder.Folder, error) {
 	ctx, span := s.tracer.Start(ctx, "folder.getFolderByTitle")
 	defer span.End()
 
@@ -342,6 +342,14 @@ func (s *Service) getFolderByTitle(ctx context.Context, orgID int64, title strin
 			Values:   []string{*parentUID},
 		}}
 		request.Options.Fields = append(request.Options.Fields, req...)
+	}
+
+	if managedBy != "" {
+		request.Options.Fields = append(request.Options.Fields, &resourcepb.Requirement{
+			Key:      resource.SEARCH_FIELD_MANAGER_KIND,
+			Operator: string(selection.Equals),
+			Values:   []string{string(managedBy)},
+		})
 	}
 
 	res, err := s.k8sclient.Search(ctx, orgID, request)

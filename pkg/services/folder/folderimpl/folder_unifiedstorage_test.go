@@ -1066,7 +1066,7 @@ func TestGetFolderByTitle(t *testing.T) {
 				TotalHits: 1,
 			}, nil).Once()
 
-		_, err := service.getFolderByTitle(ctx, 1, "foo title", nil)
+		_, err := service.getFolderByTitle(ctx, 1, "foo title", nil, "")
 		// Since parentUID=nil and there's no top-level folder with the name, we return folder not found error.
 		require.Error(t, err, dashboards.ErrFolderNotFound)
 		fakeK8sClient.AssertExpectations(t)
@@ -1124,7 +1124,7 @@ func TestGetFolderByTitle(t *testing.T) {
 			}, nil).Once()
 
 		parentid := "parentuid"
-		result, err := service.getFolderByTitle(ctx, 1, "foo title", &parentid)
+		result, err := service.getFolderByTitle(ctx, 1, "foo title", &parentid, "")
 		require.NoError(t, err)
 
 		expectedResult := &folder.Folder{

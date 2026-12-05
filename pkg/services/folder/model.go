@@ -258,6 +258,8 @@ type GetFolderQuery struct {
 	OrgID            int64
 	WithFullpath     bool
 	WithFullpathUIDs bool
+	// ManagedBy restricts a lookup by Title to folders managed by this manager kind.
+	ManagedBy utils.ManagerKind
 
 	SignedInUser identity.Requester `json:"-"`
 }

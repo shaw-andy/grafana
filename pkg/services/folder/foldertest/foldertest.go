@@ -3,6 +3,7 @@ package foldertest
 import (
 	"context"
 
+	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/services/folder"
 	"github.com/grafana/grafana/pkg/services/search/model"
 )
@@ -77,7 +78,7 @@ func (s *FakeService) Get(ctx context.Context, q *folder.GetFolderQuery) (*folde
 		if q.ParentUID != nil {
 			wantParent = *q.ParentUID
 		}
-		if f := s.findFolderByTitleAndParent(q.OrgID, *q.Title, wantParent); f != nil {
+		if f := s.findFolderByTitleAndParent(q.OrgID, *q.Title, wantParent, q.ManagedBy); f != nil {
 			return f, nil
 		}
 	}
@@ -85,8 +86,9 @@ func (s *FakeService) Get(ctx context.Context, q *folder.GetFolderQuery) (*folde
 	return s.ExpectedFolder, s.ExpectedError
 }
 
-// findFolderByTitleAndParent returns a folder matching org, title, and parent UID (empty string means root).
-func (s *FakeService) findFolderByTitleAndParent(orgID int64, title, parentUID string) *folder.Folder {
+// findFolderByTitleAndParent returns a folder matching org, title, and parent UID (empty string means root),
+// and the manager kind when managedBy is set.
+func (s *FakeService) findFolderByTitleAndParent(orgID int64, title, parentUID string, managedBy utils.ManagerKind) *folder.Folder {
 	byUID := make(map[string]*folder.Folder)
 	for _, f := range s.ExpectedFolders {
 		if f != nil {
@@ -99,7 +101,7 @@ func (s *FakeService) findFolderByTitleAndParent(orgID int64, title, parentUID s
 		}
 	}
 	for _, f := range byUID {
-		if f.OrgID == orgID && f.Title == title && f.ParentUID == parentUID {
+		if f.OrgID == orgID && f.Title == title && f.ParentUID == parentUID && (managedBy == "" || f.ManagedBy == managedBy) {
 			return f
 		}
 	}
