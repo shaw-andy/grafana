@@ -298,6 +298,7 @@ func (fr *FileReader) handleMissingDashboardFiles(ctx context.Context, provision
 	if fr.Cfg.DisableDeletion {
 		// If deletion is disabled for the provisioner we just remove provisioning metadata about the dashboard
 		// so afterwards the dashboard is considered unprovisioned.
+		ctx, _ := identity.WithServiceIdentity(ctx, fr.Cfg.OrgID)
 		for _, dashboardID := range dashboardsToDelete {
 			fr.log.Debug("unprovisioning provisioned dashboard. missing on disk", "id", dashboardID)
 			err := fr.dashboardProvisioningService.UnprovisionDashboard(ctx, dashboardID)

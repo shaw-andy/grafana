@@ -455,24 +455,15 @@ func TestGetProvisionedDashboardData(t *testing.T) {
 }
 
 func TestGetProvisionedDashboardDataByDashboardID(t *testing.T) {
-	service := &DashboardServiceImpl{
-		cfg: setting.NewCfg(),
-		orgService: &orgtest.FakeOrgService{
-			ExpectedOrgs: []*org.OrgDTO{{ID: 1}, {ID: 2}},
-		},
-	}
-
-	ctx, k8sCliMock := setupK8sDashboardTests(service)
 	provisioningTimestamp := int64(1234567)
-	k8sCliMock.On("GetNamespace", mock.Anything, mock.Anything).Return("default")
-	k8sCliMock.On("Search", mock.Anything, int64(1), mock.Anything).Return(&resourcepb.ResourceSearchResponse{
+	emptyResponse := &resourcepb.ResourceSearchResponse{
 		Results: &resourcepb.ResourceTable{
 			Columns: []*resourcepb.ResourceTableColumnDefinition{},
 			Rows:    []*resourcepb.ResourceTableRow{},
 		},
 		TotalHits: 0,
-	}, nil)
-	k8sCliMock.On("Search", mock.Anything, int64(2), mock.Anything).Return(&resourcepb.ResourceSearchResponse{
+	}
+	provisionedResponse := &resourcepb.ResourceSearchResponse{
 		Results: &resourcepb.ResourceTable{
 			Columns: []*resourcepb.ResourceTableColumnDefinition{
 				{
@@ -528,18 +519,49 @@ func TestGetProvisionedDashboardDataByDashboardID(t *testing.T) {
 			},
 		},
 		TotalHits: 1,
-	}, nil)
-	dash, err := service.GetProvisionedDashboardDataByDashboardID(ctx, 1)
-	require.NoError(t, err)
-	require.Equal(t, dash, &dashboards.DashboardProvisioning{
-		ID:          0,
-		DashboardID: 1,
-		Name:        "test",
-		ExternalID:  "path/to/file",
-		CheckSum:    "hash",
-		Updated:     provisioningTimestamp,
+	}
+
+	t.Run("returns provisioning data from the requester's org", func(t *testing.T) {
+		service := &DashboardServiceImpl{
+			cfg: setting.NewCfg(),
+			orgService: &orgtest.FakeOrgService{
+				ExpectedOrgs: []*org.OrgDTO{{ID: 1}, {ID: 2}},
+			},
+		}
+		ctx, k8sCliMock := setupK8sDashboardTests(service)
+		k8sCliMock.On("GetNamespace", mock.Anything, mock.Anything).Return("default")
+		k8sCliMock.On("Search", mock.Anything, int64(1), mock.Anything).Return(provisionedResponse, nil)
+
+		dash, err := service.GetProvisionedDashboardDataByDashboardID(ctx, 1)
+		require.NoError(t, err)
+		require.Equal(t, dash, &dashboards.DashboardProvisioning{
+			ID:          0,
+			DashboardID: 1,
+			Name:        "test",
+			ExternalID:  "path/to/file",
+			CheckSum:    "hash",
+			Updated:     provisioningTimestamp,
+		})
+		k8sCliMock.AssertExpectations(t)
 	})
-	k8sCliMock.AssertExpectations(t)
+
+	t.Run("ignores provisioned dashboards in other orgs", func(t *testing.T) {
+		service := &DashboardServiceImpl{
+			cfg: setting.NewCfg(),
+			orgService: &orgtest.FakeOrgService{
+				ExpectedOrgs: []*org.OrgDTO{{ID: 1}, {ID: 2}},
+			},
+		}
+		ctx, k8sCliMock := setupK8sDashboardTests(service)
+		k8sCliMock.On("GetNamespace", mock.Anything, mock.Anything).Return("default")
+		k8sCliMock.On("Search", mock.Anything, int64(1), mock.Anything).Return(emptyResponse, nil)
+		k8sCliMock.On("Search", mock.Anything, int64(2), mock.Anything).Return(provisionedResponse, nil).Maybe()
+
+		dash, err := service.GetProvisionedDashboardDataByDashboardID(ctx, 1)
+		require.NoError(t, err)
+		require.Nil(t, dash)
+		k8sCliMock.AssertNotCalled(t, "Search", mock.Anything, int64(2), mock.Anything)
+	})
 }
 
 func TestGetProvisionedDashboardDataByDashboardUID(t *testing.T) {
@@ -694,6 +716,7 @@ func TestUnprovisionDashboard(t *testing.T) {
 	err := service.UnprovisionDashboard(ctx, 1)
 	require.NoError(t, err)
 	k8sCliMock.AssertExpectations(t)
+	k8sCliMock.AssertNotCalled(t, "Search", mock.Anything, int64(2), mock.Anything)
 }
 
 func TestGetDashboardsByPluginID(t *testing.T) {
