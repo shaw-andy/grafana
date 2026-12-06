@@ -147,6 +147,7 @@ func TestUnifiedStorageQueries(t *testing.T) {
 						Resource:    "res",
 						SinceRv:     10000,
 						LatestRv:    20000,
+						Limit:       16,
 					},
 				},
 				{
@@ -154,6 +155,33 @@ func TestUnifiedStorageQueries(t *testing.T) {
 					Data: &sqlResourceListModifiedSinceRequest{
 						SQLTemplate: mocks.NewTestingSQLTemplate(),
 						Namespace:   "",
+						Group:       "group",
+						Resource:    "res",
+						SinceRv:     10000,
+						LatestRv:    20000,
+						Limit:       16,
+					},
+				},
+				{
+					Name: "next page",
+					Data: &sqlResourceListModifiedSinceRequest{
+						SQLTemplate:     mocks.NewTestingSQLTemplate(),
+						Namespace:       "ns",
+						Group:           "group",
+						Resource:        "res",
+						SinceRv:         10000,
+						LatestRv:        20000,
+						Limit:           16,
+						CursorRv:        15000,
+						CursorNamespace: "ns",
+						CursorName:      "name",
+					},
+				},
+				{
+					Name:            "missing limit",
+					ValidationError: "limit must be greater than zero",
+					Data: &sqlResourceListModifiedSinceRequest{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
 						Group:       "group",
 						Resource:    "res",
 						SinceRv:     10000,

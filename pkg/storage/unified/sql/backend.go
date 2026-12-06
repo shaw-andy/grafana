@@ -50,6 +50,10 @@ const defaultPollingInterval = 100 * time.Millisecond
 const defaultWatchBufferSize = 100 // number of events to buffer in the watch stream
 const defaultGarbageCollectionBatchWait = 1 * time.Second
 
+// listModifiedSincePageSize bounds how many full object bodies a single
+// ListModifiedSince statement may return. Bodies can be several megabytes each.
+const listModifiedSincePageSize = 16
+
 type GarbageCollectionConfig struct {
 	Enabled          bool
 	DryRun           bool
@@ -1262,8 +1266,11 @@ func (b *backend) ListModifiedSince(ctx context.Context, key resource.Namespaced
 		return latestRv, func(yield func(*resource.ModifiedResource, error) bool) { /* nothing to return */ }
 	}
 
-	seen := make(map[string]struct{})
 	seq := func(yield func(*resource.ModifiedResource, error) bool) {
+		// History rows can be removed between pages, which would expose an older
+		// version of a name already yielded. The scan may be cross-namespace, so
+		// the key includes the namespace.
+		seen := make(map[string]struct{})
 		query := sqlResourceListModifiedSinceRequest{
 			SQLTemplate: sqltemplate.New(b.dialect),
 			Namespace:   key.Namespace,
@@ -1271,46 +1278,66 @@ func (b *backend) ListModifiedSince(ctx context.Context, key resource.Namespaced
 			Resource:    key.Resource,
 			SinceRv:     sinceRv,
 			LatestRv:    latestRv,
+			Limit:       listModifiedSincePageSize,
 		}
 
-		rows, err := dbutil.QueryRows(ctx, b.db, sqlResourceHistoryListModifiedSince, query)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		if rows != nil {
-			defer func() {
-				if cerr := rows.Close(); cerr != nil {
-					b.log.Warn("listSinceModified error closing rows", "error", cerr)
-				}
-			}()
-		}
-
-		for rows.Next() {
-			mr := &resource.ModifiedResource{}
-			if err := rows.Scan(&mr.Key.Namespace, &mr.Key.Group, &mr.Key.Resource, &mr.Key.Name, &mr.ResourceVersion, &mr.Action, &mr.Value); err != nil {
-				if !yield(nil, err) {
-					return
-				}
-				continue
-			}
-
-			// Deduplicate by (namespace, name). The query may run
-			// cross-namespace (empty Namespace argument) for the
-			// write-path scanner, so two resources with the same name
-			// in different namespaces must each yield once.
-			dedupKey := mr.Key.Namespace + "/" + mr.Key.Name
-			if _, ok := seen[dedupKey]; ok {
-				continue
-			}
-			seen[dedupKey] = struct{}{}
-			if !yield(mr, nil) {
+		for {
+			page, err := b.listModifiedSincePage(ctx, query)
+			if err != nil {
+				yield(nil, err)
 				return
 			}
+
+			for _, mr := range page {
+				dedupKey := mr.Key.Namespace + "/" + mr.Key.Name
+				if _, ok := seen[dedupKey]; ok {
+					continue
+				}
+				seen[dedupKey] = struct{}{}
+				if !yield(mr, nil) {
+					return
+				}
+			}
+
+			if len(page) < listModifiedSincePageSize {
+				return
+			}
+			last := page[len(page)-1]
+			query.SQLTemplate = sqltemplate.New(b.dialect)
+			query.CursorRv = last.ResourceVersion
+			query.CursorNamespace = last.Key.Namespace
+			query.CursorName = last.Key.Name
 		}
 	}
 
 	return latestRv, seq
+}
+
+// listModifiedSincePage reads one bounded page and closes the rows before
+// returning, so no statement stays open while the caller processes the page.
+func (b *backend) listModifiedSincePage(ctx context.Context, query sqlResourceListModifiedSinceRequest) ([]*resource.ModifiedResource, error) {
+	rows, err := dbutil.QueryRows(ctx, b.db, sqlResourceHistoryListModifiedSince, query)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			b.log.Warn("listSinceModified error closing rows", "error", cerr)
+		}
+	}()
+
+	page := make([]*resource.ModifiedResource, 0, query.Limit)
+	for rows.Next() {
+		mr := &resource.ModifiedResource{}
+		if err := rows.Scan(&mr.Key.Namespace, &mr.Key.Group, &mr.Key.Resource, &mr.Key.Name, &mr.ResourceVersion, &mr.Action, &mr.Value); err != nil {
+			return nil, err
+		}
+		page = append(page, mr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 func continueTokenMatchesListRequest(token *ContinueToken, req *resourcepb.ListRequest) bool {
