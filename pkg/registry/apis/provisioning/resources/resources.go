@@ -427,7 +427,11 @@ func (r *ResourcesManager) deleteOldResource(ctx context.Context, sourcePath, ol
 		return fmt.Errorf("wrote new resource %s but failed to delete old resource %s: %w", newName, oldName, err)
 	}
 
-	if err := client.Delete(ctx, oldName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	err = client.Delete(ctx, oldName, metav1.DeleteOptions{})
+	if err == nil && isManagedBy(existing, requestingManager) {
+		releaseQuotaFromContext(ctx)
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("wrote new resource %s but failed to delete old resource %s: %w", newName, oldName, err)
 	}
 	return nil
@@ -503,17 +507,19 @@ func (r *ResourcesManager) RenameResourceFile(ctx context.Context, previousPath,
 
 // RemoveResourceFromFile deletes the resource described by the file at path/ref.
 // The returned size is the number of bytes of the removed file's content.
-func (r *ResourcesManager) RemoveResourceFromFile(ctx context.Context, path string, ref string) (string, string, schema.GroupVersionKind, int, error) {
+// removed is true only when this call deleted a live resource managed by the
+// repository; deleting a resource that no longer exists succeeds with removed false.
+func (r *ResourcesManager) RemoveResourceFromFile(ctx context.Context, path string, ref string) (string, string, schema.GroupVersionKind, int, bool, error) {
 	info, err := r.repo.Read(ctx, path, ref)
 	if err != nil {
-		return "", "", schema.GroupVersionKind{}, 0, fmt.Errorf("failed to read file: %w", err)
+		return "", "", schema.GroupVersionKind{}, 0, false, fmt.Errorf("failed to read file: %w", err)
 	}
 
 	size := len(info.Data)
 
 	parsed, err := r.parser.Parse(ctx, info)
 	if err != nil {
-		return "", "", schema.GroupVersionKind{}, size, err
+		return "", "", schema.GroupVersionKind{}, size, false, err
 	}
 
 	parsed.Action = provisioning.ResourceActionDelete
@@ -524,8 +530,8 @@ func (r *ResourcesManager) RemoveResourceFromFile(ctx context.Context, path stri
 	folderName := parsed.ExistingFolder()
 
 	if err != nil {
-		return objName, folderName, parsed.GVK, size, fmt.Errorf("failed to delete: %w", err)
+		return objName, folderName, parsed.GVK, size, false, fmt.Errorf("failed to delete: %w", err)
 	}
 
-	return objName, folderName, parsed.GVK, size, nil
+	return objName, folderName, parsed.GVK, size, parsed.Deleted, nil
 }

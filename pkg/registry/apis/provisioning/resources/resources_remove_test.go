@@ -76,9 +76,10 @@ func TestRemoveResourceFromFile(t *testing.T) {
 		mockClient.On("Delete", mock.Anything, "my-dashboard", metav1.DeleteOptions{}, mock.Anything).Return(nil)
 
 		mgr := NewResourcesManager(repo, nil, mockParser, emptyClients(t))
-		name, folderName, gvk, _, err := mgr.RemoveResourceFromFile(context.Background(), "dashboards/my-dashboard.json", "abc123")
+		name, folderName, gvk, _, removed, err := mgr.RemoveResourceFromFile(context.Background(), "dashboards/my-dashboard.json", "abc123")
 
 		require.NoError(t, err)
+		require.True(t, removed)
 		require.Equal(t, "my-dashboard", name)
 		require.Equal(t, "my-folder", folderName)
 		require.Equal(t, dashboardGVK, gvk)
@@ -95,7 +96,7 @@ func TestRemoveResourceFromFile(t *testing.T) {
 			Return(nil, NewResourceValidationError(errors.New("cannot declare folders through files")))
 
 		mgr := NewResourcesManager(repo, nil, mockParser, emptyClients(t))
-		_, _, _, _, err := mgr.RemoveResourceFromFile(context.Background(), "folders/my-folder.json", "abc123")
+		_, _, _, _, _, err := mgr.RemoveResourceFromFile(context.Background(), "folders/my-folder.json", "abc123")
 
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "cannot declare folders through files")
@@ -115,7 +116,7 @@ func TestRemoveResourceFromFile(t *testing.T) {
 			Return(nil, NewResourceValidationError(fmt.Errorf("file does not contain a valid resource")))
 
 		mgr := NewResourcesManager(repo, nil, mockParser, emptyClients(t))
-		_, _, _, _, err := mgr.RemoveResourceFromFile(context.Background(), "config/settings.json", "abc123")
+		_, _, _, _, _, err := mgr.RemoveResourceFromFile(context.Background(), "config/settings.json", "abc123")
 
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "file does not contain a valid resource")
@@ -132,7 +133,7 @@ func TestRemoveResourceFromFile(t *testing.T) {
 			Return((*repository.FileInfo)(nil), repository.ErrFileNotFound)
 
 		mgr := NewResourcesManager(repo, nil, mockParser, emptyClients(t))
-		_, _, _, _, err := mgr.RemoveResourceFromFile(context.Background(), "dashboards/missing.json", "abc123")
+		_, _, _, _, _, err := mgr.RemoveResourceFromFile(context.Background(), "dashboards/missing.json", "abc123")
 
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "failed to read file")
@@ -162,9 +163,10 @@ func TestRemoveResourceFromFile(t *testing.T) {
 			Return(nil, apierrors.NewNotFound(schema.GroupResource{}, "deleted-dashboard"))
 
 		mgr := NewResourcesManager(repo, nil, mockParser, emptyClients(t))
-		name, _, gvk, _, err := mgr.RemoveResourceFromFile(context.Background(), "dashboards/deleted.json", "abc123")
+		name, _, gvk, _, removed, err := mgr.RemoveResourceFromFile(context.Background(), "dashboards/deleted.json", "abc123")
 
 		require.NoError(t, err)
+		require.False(t, removed, "a missing resource must not be reported as removed")
 		require.Equal(t, "deleted-dashboard", name)
 		require.Equal(t, dashboardGVK, gvk)
 	})
@@ -197,7 +199,7 @@ func TestRemoveResourceFromFile(t *testing.T) {
 			Return(fmt.Errorf("Folder cannot be deleted: folder is not empty"))
 
 		mgr := NewResourcesManager(repo, nil, mockParser, emptyClients(t))
-		name, folderName, gvk, _, err := mgr.RemoveResourceFromFile(context.Background(), "dashboards/fail.json", "abc123")
+		name, folderName, gvk, _, _, err := mgr.RemoveResourceFromFile(context.Background(), "dashboards/fail.json", "abc123")
 
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "failed to delete")

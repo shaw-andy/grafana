@@ -288,7 +288,7 @@ func applyIncrementalChanges(
 				// ReplaceResourceFromFileByRef reads both old and new files internally
 				// and automatically skips strict validation when their hashes match.
 				writeCtx, writeSpan := tracer.Start(ctx, "provisioning.sync.incremental.replace_resource_from_file")
-				name, gvk, size, err := repositoryResources.ReplaceResourceFromFileByRef(writeCtx, change.Path, change.Ref, change.PreviousRef)
+				name, gvk, size, err := repositoryResources.ReplaceResourceFromFileByRef(resources.WithQuotaTracker(writeCtx, quotaTracker), change.Path, change.Ref, change.PreviousRef)
 				if err != nil {
 					writeSpan.RecordError(err)
 					resultBuilder.WithError(fmt.Errorf("replacing resource from file %s: %w", change.Path, err))
@@ -304,7 +304,7 @@ func applyIncrementalChanges(
 				if h, ok := existingHashes[change.Path]; ok {
 					writeOpts = append(writeOpts, resources.WithExistingHash(h))
 				}
-				name, gvk, size, err := repositoryResources.WriteResourceFromFile(writeCtx, change.Path, change.Ref, writeOpts...)
+				name, gvk, size, err := repositoryResources.WriteResourceFromFile(resources.WithQuotaTracker(writeCtx, quotaTracker), change.Path, change.Ref, writeOpts...)
 				if err != nil {
 					writeSpan.RecordError(err)
 					resultBuilder.WithError(fmt.Errorf("writing resource from file %s: %w", change.Path, err))
@@ -314,11 +314,11 @@ func applyIncrementalChanges(
 			}
 		case repository.FileActionDeleted:
 			removeCtx, removeSpan := tracer.Start(ctx, "provisioning.sync.incremental.remove_resource_from_file")
-			name, folderName, gvk, size, err := repositoryResources.RemoveResourceFromFile(removeCtx, change.Path, change.PreviousRef)
+			name, folderName, gvk, size, removed, err := repositoryResources.RemoveResourceFromFile(removeCtx, change.Path, change.PreviousRef)
 			if err != nil {
 				removeSpan.RecordError(err)
 				resultBuilder.WithError(fmt.Errorf("removing resource from file %s: %w", change.Path, err))
-			} else {
+			} else if removed {
 				quotaTracker.Release()
 			}
 			resultBuilder.WithName(name).WithGVK(gvk).WithBytes(size)
@@ -355,7 +355,7 @@ func applyIncrementalChanges(
 						renameOpts = append(renameOpts, resources.WithRelocatingUIDs(dir, uids...))
 					}
 				}
-				name, oldFolderName, gvk, size, err := repositoryResources.RenameResourceFile(renameCtx, change.PreviousPath, change.PreviousRef, change.Path, change.Ref, renameOpts...)
+				name, oldFolderName, gvk, size, err := repositoryResources.RenameResourceFile(resources.WithQuotaTracker(renameCtx, quotaTracker), change.PreviousPath, change.PreviousRef, change.Path, change.Ref, renameOpts...)
 				if err != nil {
 					renameSpan.RecordError(err)
 					resultBuilder.WithError(fmt.Errorf("renaming resource file from %s to %s: %w", change.PreviousPath, change.Path, err))
