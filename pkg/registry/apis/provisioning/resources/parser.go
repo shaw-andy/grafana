@@ -18,6 +18,7 @@ import (
 	dashboard "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v0alpha1"
 	folder "github.com/grafana/grafana/apps/folder/pkg/apis/folder/v1beta1"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
+	"github.com/grafana/grafana/apps/provisioning/pkg/quotas"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	"github.com/grafana/grafana/apps/provisioning/pkg/safepath"
 	"github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
@@ -162,6 +163,12 @@ type ParsedResource struct {
 
 	// When the value has been saved in the grafana database
 	Upsert *unstructured.Unstructured
+
+	// Deleted is set by a delete Run only when the delete call itself removed an
+	// object managed by this repository. Deletes that find nothing, or remove
+	// another manager's object, still succeed but leave it false: they do not
+	// free any of this repository's quota.
+	Deleted bool
 
 	// If we got some Errors
 	Errors []string
@@ -472,6 +479,10 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 
 		// Perform the actual delete
 		err = f.Client.Delete(deleteCtx, f.Obj.GetName(), metav1.DeleteOptions{})
+		if err == nil && isManagedBy(f.Existing, requestingManager) {
+			f.Deleted = true
+			releaseQuotaFromContext(ctx)
+		}
 		if apierrors.IsNotFound(err) {
 			err = nil // ignorable - resource was already deleted
 		}
@@ -503,7 +514,7 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		f.Action = provisioning.ResourceActionCreate
 		createCtx, createSpan := tracing.Start(actionsCtx, "provisioning.resources.run_resource.create")
 		createSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
-		f.Upsert, err = f.Client.Create(createCtx, f.Obj, metav1.CreateOptions{
+		f.Upsert, err = f.create(createCtx, metav1.CreateOptions{
 			FieldValidation: fieldValidation,
 		})
 		if err != nil {
@@ -566,7 +577,7 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		f.Obj.SetResourceVersion("")
 		fallbackCreateCtx, fallbackCreateSpan := tracing.Start(actionsCtx, "provisioning.resources.run_resource.create_fallback")
 		fallbackCreateSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
-		f.Upsert, err = f.Client.Create(fallbackCreateCtx, f.Obj, metav1.CreateOptions{
+		f.Upsert, err = f.create(fallbackCreateCtx, metav1.CreateOptions{
 			FieldValidation: fieldValidation,
 		})
 		if err != nil {
@@ -575,6 +586,21 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		fallbackCreateSpan.End()
 	}
 	return err
+}
+
+// create sends the create for f.Obj. When ctx carries a quota tracker, a slot
+// is acquired before the request is sent. A failed create keeps the slot, as
+// sync does for file creations, unless the object already exists.
+func (f *ParsedResource) create(ctx context.Context, opts metav1.CreateOptions) (*unstructured.Unstructured, error) {
+	tracker := quotaTrackerFromContext(ctx)
+	if tracker != nil && !tracker.TryAcquire() {
+		return nil, quotas.NewQuotaExceededError(fmt.Errorf("resource quota exceeded, skipping creation of %s", f.Obj.GetName()))
+	}
+	obj, err := f.Client.Create(ctx, f.Obj, opts)
+	if tracker != nil && apierrors.IsAlreadyExists(err) {
+		tracker.Release()
+	}
+	return obj, err
 }
 
 func (f *ParsedResource) ToSaveBytes() ([]byte, error) {

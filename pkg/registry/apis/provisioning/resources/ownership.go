@@ -91,3 +91,16 @@ func CheckResourceOwnership(ctx context.Context, existingResource *unstructured.
 
 	return NewResourceOwnershipConflictError(resourceName, currentManager, requestingManager)
 }
+
+// isManagedBy reports whether obj carries exactly the given manager.
+func isManagedBy(obj *unstructured.Unstructured, manager utils.ManagerProperties) bool {
+	if obj == nil {
+		return false
+	}
+	meta, err := utils.MetaAccessor(obj)
+	if err != nil {
+		return false
+	}
+	current, ok := meta.GetManagerProperties()
+	return ok && current.Kind == manager.Kind && current.Identity == manager.Identity
+}
