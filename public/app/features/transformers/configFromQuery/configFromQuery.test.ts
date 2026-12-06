@@ -158,6 +158,55 @@ describe('config from data', () => {
     ]);
   });
 
+  it.each(['__proto__', 'constructor'])(
+    'still applies unit when the config frame has a %s column',
+    (columnName) => {
+      const configWithInheritedKey = toDataFrame({
+        fields: [
+          { name: 'Unit', type: FieldType.string, values: ['degree'] },
+          { name: columnName, type: FieldType.string, values: ['injected'] },
+        ],
+        refId: 'A',
+      });
+
+      const options: ConfigFromQueryTransformOptions = {
+        configRefId: 'A',
+        mappings: [],
+      };
+
+      const results = extractConfigFromQuery(options, [configWithInheritedKey, seriesA]);
+      expect(results).toHaveLength(1);
+      expect(results[0].fields[1].name).toBe('Value');
+      expect(results[0].fields[1].values[0]).toBe(2);
+      expect(results[0].fields[1].config.unit).toBe('degree');
+    }
+  );
+
+  it('still applies unit when the config column display name is __proto__', () => {
+    const configWithInheritedKey = toDataFrame({
+      fields: [
+        { name: 'Unit', type: FieldType.string, values: ['degree'] },
+        {
+          name: 'extra',
+          type: FieldType.string,
+          values: ['injected'],
+          config: { displayName: '__proto__' },
+        },
+      ],
+      refId: 'A',
+    });
+
+    const options: ConfigFromQueryTransformOptions = {
+      configRefId: 'A',
+      mappings: [],
+    };
+
+    const results = extractConfigFromQuery(options, [configWithInheritedKey, seriesA]);
+    expect(results).toHaveLength(1);
+    expect(results[0].fields[1].config.unit).toBe('degree');
+    expect(results[0].fields[1].values[0]).toBe(2);
+  });
+
   it('With custom matcher and displayName mapping', () => {
     const options: ConfigFromQueryTransformOptions = {
       configRefId: 'A',
