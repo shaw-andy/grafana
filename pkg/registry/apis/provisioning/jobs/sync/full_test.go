@@ -877,6 +877,11 @@ func TestFullSync_ApplyChanges(t *testing.T) { //nolint:gocyclo
 			repo := repository.NewMockRepository(t)
 			repoResources := resources.NewMockRepositoryResources(t)
 			clients := resources.NewMockResourceClients(t)
+			// The deletion cases resolve these placeholder groups through ForResource.
+			clients.EXPECT().SupportedResources().Return([]resources.SupportedResource{
+				{GroupKind: schema.GroupKind{Group: "dashboards", Kind: "Dashboard"}},
+				{GroupKind: schema.GroupKind{Group: "folders", Kind: "Folder"}},
+			}).Maybe()
 			progress := jobs.NewMockJobProgressRecorder(t)
 			compareFn := NewMockCompareFn(t)
 

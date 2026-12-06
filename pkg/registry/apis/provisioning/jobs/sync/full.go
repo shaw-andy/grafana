@@ -241,6 +241,13 @@ func applyChange(
 		resultBuilder.WithName(change.Existing.Name).
 			WithGVK(gvk)
 
+		if err := resources.CheckActiveKind(clients.SupportedResources(), gvk.GroupKind()); err != nil {
+			resultBuilder.WithError(fmt.Errorf("deleting resource %s/%s %s: %w", change.Existing.Group, gvk.Kind, change.Existing.Name, err))
+			progress.Record(deleteCtx, resultBuilder.Build())
+			deleteSpan.End()
+			return false
+		}
+
 		if err := client.Delete(deleteCtx, change.Existing.Name, metav1.DeleteOptions{}); err != nil {
 			resultBuilder.WithError(fmt.Errorf("deleting resource %s/%s %s: %w", change.Existing.Group, gvk.Kind, change.Existing.Name, err))
 		} else {

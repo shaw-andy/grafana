@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	"github.com/grafana/grafana-app-sdk/logging"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	"github.com/grafana/grafana/apps/provisioning/pkg/safepath"
@@ -395,9 +396,13 @@ func (r *ResourcesManager) ReplaceResourceFromFileByRef(ctx context.Context, pat
 // written a resource with the same UID (e.g. a multi-file UID swap), the
 // annotation will reference the other file and we skip the delete.
 func (r *ResourcesManager) deleteOldResource(ctx context.Context, sourcePath, oldName string, oldGVR schema.GroupVersionResource, newName string) error {
-	client, _, err := r.clients.ForResource(ctx, oldGVR)
+	client, oldGVK, err := r.clients.ForResource(ctx, oldGVR)
 	if err != nil {
 		return fmt.Errorf("wrote new resource %s but failed to delete old resource %s: %w", newName, oldName, err)
+	}
+	if err := CheckActiveKind(r.clients.SupportedResources(), oldGVK.GroupKind()); err != nil {
+		logging.FromContext(ctx).Warn("skipping delete of old resource with unsupported kind", "name", oldName, "kind", oldGVK.String(), "path", sourcePath)
+		return nil
 	}
 
 	cfg := r.repo.Config()

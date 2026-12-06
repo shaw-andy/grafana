@@ -256,6 +256,9 @@ func (r *parser) Parse(ctx context.Context, info *repository.FileInfo) (parsed *
 	// TODO: catch the not found gvk error to return bad request
 	parsed.Client, parsed.GVR, err = r.clients.ForKind(ctx, parsed.GVK)
 	if err != nil {
+		if errors.Is(err, ErrUnsupportedKind) {
+			return nil, err
+		}
 		return nil, NewResourceValidationError(fmt.Errorf("get client for kind: %w", err))
 	}
 
