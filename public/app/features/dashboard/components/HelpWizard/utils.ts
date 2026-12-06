@@ -1,4 +1,4 @@
-import { cloneDeep } from 'lodash';
+import { cloneDeep, omit } from 'lodash';
 import { firstValueFrom } from 'rxjs';
 
 import {
@@ -36,6 +36,16 @@ export function getPanelDataFrames(data?: PanelData): DataFrameJSON[] {
     }
   }
   return frames;
+}
+
+// Snapshots are published, and executedQueryString is the query after template variables were interpolated into it
+export function getSnapshotPanelDataFrames(data?: PanelData): DataFrameJSON[] {
+  return getPanelDataFrames(data).map((frame) => {
+    if (!frame.schema?.meta || !('executedQueryString' in frame.schema.meta)) {
+      return frame;
+    }
+    return { ...frame, schema: { ...frame.schema, meta: omit(frame.schema.meta, 'executedQueryString') } };
+  });
 }
 
 export function getGithubMarkdown(panel: PanelModel, snapshot: string): string {

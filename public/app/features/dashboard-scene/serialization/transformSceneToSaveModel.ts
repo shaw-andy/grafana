@@ -26,7 +26,7 @@ import {
   VariableRefresh,
 } from '@grafana/schema';
 import { sortedDeepCloneWithoutNulls } from 'app/core/utils/object';
-import { getPanelDataFrames } from 'app/features/dashboard/components/HelpWizard/utils';
+import { getSnapshotPanelDataFrames } from 'app/features/dashboard/components/HelpWizard/utils';
 import { DASHBOARD_SCHEMA_VERSION } from 'app/features/dashboard/state/DashboardMigrator';
 import { GrafanaQueryType } from 'app/plugins/datasource/grafana/types';
 
@@ -338,10 +338,10 @@ function vizPanelDataToPanel(
   if (dataProvider && isSnapshot) {
     panel.datasource = GRAFANA_DATASOURCE_REF;
 
-    let data = getPanelDataFrames(dataProvider.state.data);
+    let data = getSnapshotPanelDataFrames(dataProvider.state.data);
     if (dataProvider instanceof SceneDataTransformer) {
       // For transformations the non-transformed data is snapshoted
-      data = getPanelDataFrames(dataProvider.state.$data!.state.data);
+      data = getSnapshotPanelDataFrames(dataProvider.state.$data!.state.data);
     }
 
     panel.targets = [
@@ -1049,6 +1049,10 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
 
   if (result.templating) {
     result.templating.list?.forEach((variable) => {
+      // Constant and text box variables store their query as the selected value, so current must go too
+      if (variable.type === 'constant' || variable.type === 'textbox') {
+        variable.current = { text: '', value: '' };
+      }
       if ('query' in variable) {
         variable.query = '';
       }
