@@ -136,7 +136,7 @@ const commentTemplateSingleDashboard = `{{define "title"}}{{if .SourceURL}}[**{{
 📊 Grafana detected dashboard changes in this pull request.
 {{- if and .GrafanaScreenshotURL .PreviewScreenshotURL}}
 
-### Side by Side Comparison of {{.Parsed.Info.Path}}
+### Side by Side Comparison of {{.SafeHeadingPath}}
 | Before | After |
 |----------|---------|
 | ![Before]({{.GrafanaScreenshotURL}}) | ![Preview]({{.PreviewScreenshotURL}}) |
@@ -146,7 +146,7 @@ const commentTemplateSingleDashboard = `{{define "title"}}{{if .SourceURL}}[**{{
 ![Original]({{.GrafanaScreenshotURL}})
 {{- else if .PreviewScreenshotURL}}
 
-### Preview of {{.Parsed.Info.Path}}
+### Preview of {{.SafeHeadingPath}}
 ![Preview]({{.PreviewScreenshotURL}})
 {{- end -}}
 {{- if and .GrafanaURL .PreviewURL}}
@@ -166,8 +166,8 @@ const commentTemplateSingleDashboard = `{{define "title"}}{{if .SourceURL}}[**{{
 
 const commentTemplateTable = `📋 Grafana detected **{{.TotalChanges}}** resource change{{if ne .TotalChanges 1}}s{{end}} in this pull request{{- if gt (len .ErrorIndexes) 0}} — ⚠️ {{len .ErrorIndexes}} need{{if eq (len .ErrorIndexes) 1}}s{{end}} attention{{- end}}.
 
-**By action:** {{range $i, $e := .ActionCounts}}{{if $i}}, {{end}}{{$e.Label}} ({{$e.Count}}){{end}}
-**By kind:** {{range $i, $e := .KindCounts}}{{if $i}}, {{end}}{{$e.Label}} ({{$e.Count}}){{end}}
+**By action:** {{range $i, $e := .ActionCounts}}{{if $i}}, {{end}}{{$e.SafeLabel}} ({{$e.Count}}){{end}}
+**By kind:** {{range $i, $e := .KindCounts}}{{if $i}}, {{end}}{{$e.SafeLabel}} ({{$e.Count}}){{end}}
 {{- if gt .TotalChanges .DisplayedCount}}
 
 {{.DisplayedCount}} / {{.TotalChanges}} change details shown below
@@ -176,7 +176,7 @@ const commentTemplateTable = `📋 Grafana detected **{{.TotalChanges}}** resour
 | Action | Kind | Resource | File | Preview | Status |
 |--------|------|----------|------|---------|--------|
 {{- range .DisplayedChanges}}
-| {{.ActionLabel}} | {{.Kind}} | {{.ExistingLink}} | {{ if .SourceURL}}[source]({{.SourceURL}}){{ else }}{{.SafeFilePath}}{{ end }} | {{ if .PreviewURL}}[preview]({{.PreviewURL}}){{ end }} | {{.StatusIcon}} |
+| {{.ActionLabel}} | {{.SafeKind}} | {{.ExistingLink}} | {{ if .SourceURL}}[source]({{.SourceURL}}){{ else }}{{.SafeFilePath}}{{ end }} | {{ if .PreviewURL}}[preview]({{.PreviewURL}}){{ end }} | {{.StatusIcon}} |
 {{- end -}}
 {{- if eq (len .ErrorIndexes) 0}}
 
@@ -190,7 +190,7 @@ const commentTemplateValidationErrors = `
 | File | Error |
 |------|-------|
 {{- range .ValidationIssues}}
-| ` + "`{{.Change.Path}}`" + ` | {{.TruncatedError}} |
+| {{.SafeFilePath}} | {{.TruncatedError}} |
 {{- end}}
 {{- if gt .HiddenErrorCount 0}}
 
@@ -261,6 +261,12 @@ func (f *fileChangeInfo) Kind() string {
 	return f.Parsed.GVK.Kind
 }
 
+// SafeKind returns the resource kind escaped for a Markdown table cell. The
+// kind is read from the file, so the pull request author controls it.
+func (f *fileChangeInfo) SafeKind() string {
+	return escapeMarkdown(f.Kind())
+}
+
 // TODO: does this have some value?
 func (f *fileChangeInfo) ExistingLink() string {
 	title := escapeMarkdown(f.Title)
@@ -276,31 +282,102 @@ func (f *fileChangeInfo) SafeTitle() string {
 	return escapeMarkdown(f.Title)
 }
 
-// SafeFilePath returns the change's file path escaped for a Markdown table cell.
-// It is used as the File column fallback when no source URL is available (e.g.
-// non-GitHub backends) so reviewers can still identify the file.
+// SafeFilePath returns the change's file path as a code span for a Markdown
+// table cell. It is used in the validation issues table and as the File column
+// fallback when no source URL is available (e.g. non-GitHub backends) so
+// reviewers can still identify the file.
 func (f *fileChangeInfo) SafeFilePath() string {
+	return markdownTableCodeSpan(f.filePath())
+}
+
+// SafeHeadingPath returns the change's file path as a code span for a heading.
+func (f *fileChangeInfo) SafeHeadingPath() string {
+	return markdownCodeSpan(f.filePath())
+}
+
+func (f *fileChangeInfo) filePath() string {
 	path := f.Change.Path
 	if path == "" && f.Parsed != nil && f.Parsed.Info != nil {
 		path = f.Parsed.Info.Path
 	}
-	return escapeMarkdown(path)
+	return path
 }
 
-// escapeMarkdown neutralizes characters that would break a Markdown table cell
-// or link text (pipes and brackets) and flattens newlines, so titles coming
-// from resource files render verbatim in the PR comment.
+// escapeMarkdown backslash-escapes every ASCII punctuation character and
+// flattens line breaks, so text coming from resource files renders verbatim in
+// the PR comment and cannot form links, images, URL autolinks, raw HTML or
+// extra table cells.
 func escapeMarkdown(s string) string {
-	return markdownEscaper.Replace(s)
+	var b strings.Builder
+	for _, r := range lineBreakFlattener.Replace(s) {
+		if strings.ContainsRune(markdownASCIIPunctuation, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
-var markdownEscaper = strings.NewReplacer(
+const markdownASCIIPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+
+var lineBreakFlattener = strings.NewReplacer(
 	"\r", "",
 	"\n", " ",
-	"|", "\\|",
-	"[", "\\[",
-	"]", "\\]",
 )
+
+// markdownCodeSpan renders s as an inline code span, whose contents GitHub
+// shows literally: no links, autolinks, mentions or HTML. The fence must be
+// longer than any backtick run in s, and s must not contain line breaks.
+func markdownCodeSpan(s string) string {
+	s = lineBreakFlattener.Replace(s)
+	if s == "" {
+		return ""
+	}
+
+	longest, run := 0, 0
+	for _, r := range s {
+		if r != '`' {
+			run = 0
+			continue
+		}
+		run++
+		longest = max(longest, run)
+	}
+	fence := strings.Repeat("`", longest+1)
+
+	// A leading or trailing backtick would merge into the fence; the padding
+	// space is stripped again when rendering.
+	first, last := s[0], s[len(s)-1]
+	if first == '`' || first == ' ' || last == '`' || last == ' ' {
+		return fence + " " + s + " " + fence
+	}
+	return fence + s + fence
+}
+
+// markdownTableCodeSpan renders s as a code span inside a GFM table cell. GFM
+// splits table cells before inline parsing, even inside code spans, on every
+// pipe that is preceded by an even number of backslashes, then drops the
+// backslash right before an escaped pipe.
+func markdownTableCodeSpan(s string) string {
+	var b strings.Builder
+	backslashes := 0
+	for _, r := range lineBreakFlattener.Replace(s) {
+		switch r {
+		case '\\':
+			backslashes++
+		case '|':
+			if backslashes%2 == 1 {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('\\')
+			backslashes = 0
+		default:
+			backslashes = 0
+		}
+		b.WriteRune(r)
+	}
+	return markdownCodeSpan(b.String())
+}
 
 func (f *fileChangeInfo) StatusIcon() string {
 	if f.Error != "" {
@@ -312,13 +389,11 @@ func (f *fileChangeInfo) StatusIcon() string {
 // TruncatedError returns a sanitized, length-limited error suitable for a
 // pullrequest comment.
 func (f *fileChangeInfo) TruncatedError() string {
-	msg := strings.ReplaceAll(f.Error, "\n", " ")
-	msg = strings.ReplaceAll(msg, "\r", "")
-	msg = strings.ReplaceAll(msg, "|", "\\|")
+	msg := lineBreakFlattener.Replace(f.Error)
 	if len(msg) > maxErrorLength {
-		return msg[:maxErrorLength] + "…"
+		return escapeMarkdown(msg[:maxErrorLength]) + "…"
 	}
-	return msg
+	return escapeMarkdown(msg)
 }
 
 // SafeRepositoryTitle returns the repository title escaped for use in Markdown
@@ -397,6 +472,12 @@ func (c *changeInfo) HiddenErrorCount() int {
 type countEntry struct {
 	Label string
 	Count int
+}
+
+// SafeLabel returns the label escaped for Markdown. Kind labels come from the
+// resource files.
+func (e countEntry) SafeLabel() string {
+	return escapeMarkdown(e.Label)
 }
 
 // actionLabelOrder mirrors the case order in fileChangeInfo.ActionLabel, so the
