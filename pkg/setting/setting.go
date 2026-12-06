@@ -759,6 +759,10 @@ type Cfg struct {
 	MemberlistJoinMember                       string
 	MemberlistClusterLabel                     string
 	MemberlistClusterLabelVerificationDisabled bool
+	MemberlistTLSCertPath                      string
+	MemberlistTLSKeyPath                       string
+	MemberlistTLSCAPath                        string
+	MemberlistTLSServerName                    string
 	SearchRingReplicationFactor                int
 	SearchRingExtendReplicaSet                 bool
 	InstanceID                                 string
