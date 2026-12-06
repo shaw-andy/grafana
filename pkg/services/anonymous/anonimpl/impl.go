@@ -60,9 +60,10 @@ func ProvideAnonymousDeviceService(usageStats usagestats.Service, authBroker aut
 		anonDeviceService: a,
 	}
 
+	// Devices are not removed on login: the device id header is client supplied, and
+	// the per-instance allow cache would keep accepting a removed id after its slot is freed.
 	if cfg.Anonymous.Enabled {
 		authBroker.RegisterClient(anonClient)
-		authBroker.RegisterPostLoginHook(a.untagDevice, 100)
 	}
 
 	anonAPI := api.NewAnonDeviceServiceAPI(cfg, a.anonStore, accesscontrol, routeRegister)
@@ -116,22 +117,6 @@ func (a *AnonDeviceService) tagDeviceUI(ctx context.Context, device *anonstore.D
 	}
 
 	return nil
-}
-
-func (a *AnonDeviceService) untagDevice(ctx context.Context, _ *authn.Identity, r *authn.Request, err error) {
-	if err != nil {
-		return
-	}
-
-	deviceID := r.HTTPRequest.Header.Get(deviceIDHeader)
-	if deviceID == "" {
-		return
-	}
-
-	errD := a.anonStore.DeleteDevice(ctx, deviceID)
-	if errD != nil {
-		a.log.Debug("Failed to untag device", "error", errD)
-	}
 }
 
 func (a *AnonDeviceService) TagDevice(ctx context.Context, httpReq *http.Request, kind anonymous.DeviceKind) error {
