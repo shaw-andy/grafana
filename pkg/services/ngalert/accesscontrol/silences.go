@@ -180,12 +180,7 @@ func (s SilenceService) authorizeReadSilence(ctx context.Context, user identity.
 		return nil // No rule metadata means that this is a general silence and at this point the user can read them
 	}
 
-	if silence.folderUID == "" { // if we did not find folder by rule UID then it does not exist.
-		return NewAuthorizationErrorGeneric(fmt.Sprintf("read silence for rule %s", *silence.ruleUID))
-	}
-	return s.HasAccessOrError(ctx, user, readRuleSilenceEvaluator(silence.folderUID), func() string {
-		return "read silence"
-	})
+	return s.authorizeRuleSilence(ctx, user, silence, "read", readRuleSilenceEvaluator)
 }
 
 // AuthorizeCreateSilence checks if user has access to create a silence. Returns ErrAuthorizationBase if user is not authorized
@@ -228,12 +223,7 @@ func (s SilenceService) authorizeCreateSilence(ctx context.Context, user identit
 		})
 	}
 
-	if silence.folderUID == "" { // if we did not find folder by rule UID then it does not exist.
-		return NewAuthorizationErrorGeneric(fmt.Sprintf("create silence for rule %s", *silence.ruleUID))
-	}
-	return s.HasAccessOrError(ctx, user, createRuleSilenceEvaluator(silence.folderUID), func() string {
-		return fmt.Sprintf("create silence for rule %s", *silence.ruleUID)
-	})
+	return s.authorizeRuleSilence(ctx, user, silence, "create", createRuleSilenceEvaluator)
 }
 
 // AuthorizeUpdateSilence checks if user has access to update\expire a silence. Returns ErrAuthorizationBase if user is not authorized
@@ -276,12 +266,27 @@ func (s SilenceService) authorizeUpdateSilence(ctx context.Context, user identit
 		})
 	}
 
+	return s.authorizeRuleSilence(ctx, user, silence, "update", updateRuleSilenceEvaluator)
+}
+
+// authorizeRuleSilence checks the folder-scoped permissions of a silence that targets a specific rule.
+// The returned error is the same whether the rule does not exist or the user lacks access to its folder,
+// and it carries neither the folder UID nor the evaluated permissions, because the folder is not known to the caller.
+func (s SilenceService) authorizeRuleSilence(ctx context.Context, user identity.Requester, silence *silenceWithFolder, action string, evaluator func(folderUID string) ac.Evaluator) error {
+	denied := NewAuthorizationErrorGeneric(fmt.Sprintf("%s silence for rule %s", action, *silence.ruleUID))
 	if silence.folderUID == "" { // if we did not find folder by rule UID then it does not exist.
-		return NewAuthorizationErrorGeneric(fmt.Sprintf("create update for rule %s", *silence.ruleUID))
+		return denied
 	}
-	return s.HasAccessOrError(ctx, user, updateRuleSilenceEvaluator(silence.folderUID), func() string {
-		return fmt.Sprintf("update silence for rule %s", *silence.ruleUID)
-	})
+	has, err := s.HasAccess(ctx, user, evaluator(silence.folderUID))
+	if err != nil {
+		logger.Error("Access control evaluation failed", "error", err, "action", action+" silence", "rule_uid", *silence.ruleUID, "folder_uid", silence.folderUID)
+		return fmt.Errorf("%w: %w", denied, err)
+	}
+	if !has {
+		logger.Debug("User is not authorized to access silences in the rule's folder", "action", action+" silence", "rule_uid", *silence.ruleUID, "folder_uid", silence.folderUID)
+		return denied
+	}
+	return nil
 }
 
 // SilenceAccess returns the permission sets for a slice of silences. The permission set includes read, write, and
