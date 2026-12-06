@@ -239,7 +239,8 @@ export const configMapHandlers: FieldToConfigMapHandler[] = [
 function combineValueMappings(context: FieldToConfigContext): ValueMapping[] {
   const valueMap: ValueMap = {
     type: MappingType.ValueToText,
-    options: {},
+    // Keys are cell values, which may be `__proto__` or other Object.prototype names.
+    options: Object.create(null),
   };
 
   if (!context.mappingValues) {
@@ -260,14 +261,11 @@ function combineValueMappings(context: FieldToConfigContext): ValueMapping[] {
   return [valueMap];
 }
 
-let configMapHandlersIndex: Record<string, FieldToConfigMapHandler> | null = null;
+let configMapHandlersIndex: Map<string, FieldToConfigMapHandler> | null = null;
 
 function getConfigMapHandlersIndex() {
   if (configMapHandlersIndex === null) {
-    configMapHandlersIndex = {};
-    for (const def of configMapHandlers) {
-      configMapHandlersIndex[def.key] = def;
-    }
+    configMapHandlersIndex = new Map(configMapHandlers.map((def) => [def.key, def]));
   }
 
   return configMapHandlersIndex;
@@ -303,7 +301,7 @@ export function lookUpConfigHandler(key: string | null): FieldToConfigMapHandler
     return null;
   }
 
-  return getConfigMapHandlersIndex()[key];
+  return getConfigMapHandlersIndex().get(key) ?? null;
 }
 
 interface EvaluatedMapping {
@@ -323,8 +321,10 @@ export function evaluateFieldMappings(
   mappings: FieldToConfigMapping[],
   withNameAndValue?: boolean
 ): EvaluatedMappingResult {
+  // Keyed by field display names from query data, so a name such as `__proto__`
+  // must not resolve to or replace Object.prototype.
   const result: EvaluatedMappingResult = {
-    index: {},
+    index: Object.create(null),
   };
 
   // Look up name and value field in mappings
@@ -347,7 +347,8 @@ export function evaluateFieldMappings(
         if (handler.key === FieldConfigHandlerKey.Value) {
           result.valueField = field;
         }
-      } else if (!mapping) {
+      } else if (!mapping && fieldName !== '__proto__') {
+        // A `__proto__` column cannot be kept as a label, so it must not displace the real name/value columns.
         // We have no name field and no mapping for it, pick first string
         if (!result.nameField && !nameFieldMappping && field.type === FieldType.string) {
           result.nameField = field;
