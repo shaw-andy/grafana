@@ -91,6 +91,11 @@ function getLabelsFromRow(frame: DataFrame, index: number, mappingResult: Evalua
       continue;
     }
 
+    // Assigning `__proto__` on a plain object replaces its prototype instead of adding a label.
+    if (fieldName === '__proto__') {
+      continue;
+    }
+
     const value = field.values[index];
     if (value != null) {
       labels[fieldName] = value;
