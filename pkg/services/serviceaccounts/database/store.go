@@ -19,6 +19,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/sqlstore/migrator"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/setting"
+	"github.com/grafana/grafana/pkg/util"
 )
 
 type ServiceAccountsStoreImpl struct {
@@ -378,9 +379,10 @@ func (s *ServiceAccountsStoreImpl) SearchOrgServiceAccounts(ctx context.Context,
 		whereParams = append(whereParams, acFilter.Args...)
 
 		if query.Query != "" {
-			sql1, param1 := s.sqlStore.GetDialect().LikeOperator("email", true, query.Query, true)
-			sql2, param2 := s.sqlStore.GetDialect().LikeOperator("name", true, query.Query, true)
-			sql3, param3 := s.sqlStore.GetDialect().LikeOperator("login", true, query.Query, true)
+			text := util.TruncateSearchQuery(query.Query)
+			sql1, param1 := s.sqlStore.GetDialect().LikeOperator("email", true, text, true)
+			sql2, param2 := s.sqlStore.GetDialect().LikeOperator("name", true, text, true)
+			sql3, param3 := s.sqlStore.GetDialect().LikeOperator("login", true, text, true)
 			whereConditions = append(whereConditions, fmt.Sprintf("(%s OR %s OR %s)", sql1, sql2, sql3))
 			whereParams = append(whereParams, param1, param2, param3)
 		}

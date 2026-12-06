@@ -870,7 +870,7 @@ func orgUserSearchOffset(limit, page int) int {
 func newSearchOrgUsersQuery(dbHelper *legacysql.LegacyDatabaseHelper, query *org.SearchOrgUsersQuery, accessAll bool, accessUserIDs []any, hiddenUserLogins, sorts []string) searchOrgUsersQuery {
 	queryPattern := ""
 	if query.Query != "" {
-		queryPattern = "%" + query.Query + "%"
+		queryPattern = "%" + util.TruncateSearchQuery(query.Query) + "%"
 	}
 
 	return searchOrgUsersQuery{

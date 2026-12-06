@@ -196,6 +196,18 @@ func TruncateUTF8(s string, n int) string {
 	return s[:n]
 }
 
+// MaxSearchQueryBytes bounds caller-supplied free text before it is wrapped
+// into a substring pattern (a leading-wildcard index query or a SQL LIKE).
+// Compiling a leading-wildcard pattern costs roughly the square of its length,
+// and the user and team name, login, and email columns are no wider than this.
+const MaxSearchQueryBytes = 256
+
+// TruncateSearchQuery truncates a free-text search term to MaxSearchQueryBytes
+// without splitting a multi-byte rune.
+func TruncateSearchQuery(query string) string {
+	return TruncateUTF8(query, MaxSearchQueryBytes)
+}
+
 // SanitizeControlChars strips control characters (including CRLF) and
 // truncates to maxBytes via TruncateUTF8.
 func SanitizeControlChars(s string, maxBytes int) string {
