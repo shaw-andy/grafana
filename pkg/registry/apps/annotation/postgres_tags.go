@@ -77,8 +77,11 @@ func tagCacheKey(namespace, prefix, contains string, limit int) string {
 // ListTags implements the TagProvider interface.
 // We use a cache here because tag queries can be expensive, and they don't change frequently.
 func (s *PostgreSQLStore) ListTags(ctx context.Context, namespace string, opts TagListOptions) ([]Tag, error) {
+	// Clamp before building the cache key so an oversized page is never queried or cached.
+	limit := clampTagLimit(opts.Limit)
+
 	// Try cache first
-	cacheKey := tagCacheKey(namespace, opts.Prefix, opts.Contains, opts.Limit)
+	cacheKey := tagCacheKey(namespace, opts.Prefix, opts.Contains, limit)
 	if cached, ok := s.tagCache.get(cacheKey); ok {
 		if s.metrics != nil {
 			s.metrics.TagCacheHits.Inc()
@@ -116,11 +119,6 @@ func (s *PostgreSQLStore) ListTags(ctx context.Context, namespace string, opts T
 		ORDER BY tag
 	`
 
-	// Add limit
-	limit := opts.Limit
-	if limit == 0 {
-		limit = 100 // default
-	}
 	query += fmt.Sprintf(" LIMIT $%d", argNum)
 	args = append(args, limit)
 

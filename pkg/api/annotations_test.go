@@ -368,9 +368,19 @@ func TestAPI_GetAnnotationTags(t *testing.T) {
 			expectedLimit: defaultAnnotationsLimit,
 		},
 		{
-			desc:          "passes an explicit limit through unchanged",
+			desc:          "passes an explicit limit within the maximum through unchanged",
+			path:          "/api/annotations/tags?limit=50",
+			expectedLimit: 50,
+		},
+		{
+			desc:          "caps a limit above the maximum",
 			path:          "/api/annotations/tags?limit=250",
-			expectedLimit: 250,
+			expectedLimit: annotations.MaxTagsLimit,
+		},
+		{
+			desc:          "replaces a negative limit with the maximum",
+			path:          "/api/annotations/tags?limit=-1",
+			expectedLimit: annotations.MaxTagsLimit,
 		},
 	}
 

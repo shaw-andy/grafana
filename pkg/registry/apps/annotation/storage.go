@@ -6,6 +6,7 @@ import (
 	"time"
 
 	annotationV0 "github.com/grafana/grafana/apps/annotation/pkg/apis/annotation/v0alpha1"
+	"github.com/grafana/grafana/pkg/services/annotations"
 )
 
 var (
@@ -74,6 +75,10 @@ type TagListOptions struct {
 	Prefix   string
 	Contains string
 	Limit    int
+}
+
+func clampTagLimit(limit int) int {
+	return int(annotations.ClampTagsLimit(int64(limit)))
 }
 
 type Tag struct {

@@ -258,8 +258,8 @@ func (m *memoryStore) ListTags(ctx context.Context, namespace string, opts TagLi
 		return cmp.Compare(a.Name, b.Name)
 	})
 
-	if opts.Limit > 0 && len(tags) > opts.Limit {
-		tags = tags[:opts.Limit]
+	if limit := clampTagLimit(opts.Limit); len(tags) > limit {
+		tags = tags[:limit]
 	}
 
 	return tags, nil

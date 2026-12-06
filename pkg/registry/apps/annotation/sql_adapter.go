@@ -211,7 +211,7 @@ func (a *sqlAdapter) ListTags(ctx context.Context, namespace string, opts TagLis
 	}
 	query := &annotations.TagsQuery{
 		OrgID: orgID,
-		Limit: int64(opts.Limit),
+		Limit: int64(clampTagLimit(opts.Limit)),
 		Tag:   tag,
 	}
 

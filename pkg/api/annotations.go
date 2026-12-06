@@ -495,12 +495,7 @@ func (hs *HTTPServer) GetAnnotationTags(c *contextmodel.ReqContext) response.Res
 	query := &annotations.TagsQuery{
 		OrgID: c.GetOrgID(),
 		Tag:   c.Query("tag"),
-		Limit: c.QueryInt64("limit"),
-	}
-
-	// Default limit if not specified
-	if query.Limit == 0 {
-		query.Limit = defaultAnnotationsLimit
+		Limit: annotations.ClampTagsLimit(c.QueryInt64("limit")),
 	}
 
 	result, err := hs.annotationsRepo.FindTags(c.Req.Context(), query)

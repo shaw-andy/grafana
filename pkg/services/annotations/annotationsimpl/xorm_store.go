@@ -579,9 +579,7 @@ func (r *xormRepositoryImpl) Delete(ctx context.Context, params *annotations.Del
 func (r *xormRepositoryImpl) GetTags(ctx context.Context, query annotations.TagsQuery) (annotations.FindTagsResult, error) {
 	var items []*annotations.Tag
 	err := r.db.WithDbSession(ctx, func(dbSession *db.Session) error {
-		if query.Limit == 0 {
-			query.Limit = 100
-		}
+		query.Limit = annotations.ClampTagsLimit(query.Limit)
 
 		var sql bytes.Buffer
 		params := make([]interface{}, 0) //nolint:prealloc

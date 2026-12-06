@@ -199,7 +199,7 @@ func toProtoTagListOptions(opts TagListOptions) *storev1.TagListOptions {
 	return &storev1.TagListOptions{
 		Prefix:   opts.Prefix,
 		Contains: opts.Contains,
-		Limit:    int32(opts.Limit),
+		Limit:    int32(clampTagLimit(opts.Limit)),
 	}
 }
 
