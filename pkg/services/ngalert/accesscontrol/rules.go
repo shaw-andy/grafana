@@ -242,8 +242,22 @@ func (r *RuleService) AuthorizeRuleChanges(ctx context.Context, user identity.Re
 	}
 
 	for _, rule := range change.Update {
+		// A rule moved from another folder was looked up by the UID the user submitted. Unless the user can read
+		// rules in the source folder, errors must not reveal anything about the stored rule, including its folder.
+		canReadExisting := true
+		if rule.Existing.NamespaceUID != rule.New.NamespaceUID {
+			var err error
+			canReadExisting, err = r.HasAccessInFolder(ctx, user, rule.Existing)
+			if err != nil {
+				return err
+			}
+		}
+
 		if rule.AffectsQuery() {
 			if err := r.HasAccessOrError(ctx, user, r.getRulesQueryEvaluator(rule.New), func() string {
+				if !canReadExisting {
+					return fmt.Sprintf("update alert rule query '%s' (UID: %s)", rule.New.Title, rule.New.UID)
+				}
 				return fmt.Sprintf("update alert rule query '%s' (UID: %s)", rule.Existing.Title, rule.Existing.UID)
 			}); err != nil {
 				return err
@@ -253,7 +267,17 @@ func (r *RuleService) AuthorizeRuleChanges(ctx context.Context, user identity.Re
 		// Check if the rule is moved from one folder to the current. If yes, then the user must have the authorization to delete rules from the source folder and add rules to the target folder.
 		if rule.Existing.NamespaceUID != rule.New.NamespaceUID {
 			ev := accesscontrol.EvalPermission(ruleDelete, folder.ScopeFoldersProvider.GetResourceScopeUID(rule.Existing.NamespaceUID))
-			if err := r.HasAccessOrError(ctx, user, ev, func() string {
+			if !canReadExisting {
+				has, err := r.HasAccess(ctx, user, ev)
+				if err != nil {
+					logger.Error("Access control evaluation failed", "error", err, "action", "move alert rule", "rule_uid", rule.Existing.UID, "folder_uid", rule.Existing.NamespaceUID)
+					return fmt.Errorf("%w: %w", NewAuthorizationErrorGeneric(fmt.Sprintf("update alert rule '%s'", rule.New.UID)), err)
+				}
+				if !has {
+					logger.Debug("User is not authorized to move the rule from its folder", "rule_uid", rule.Existing.UID, "folder_uid", rule.Existing.NamespaceUID)
+					return NewAuthorizationErrorGeneric(fmt.Sprintf("update alert rule '%s'", rule.New.UID))
+				}
+			} else if err := r.HasAccessOrError(ctx, user, ev, func() string {
 				return fmt.Sprintf("move alert rules from folder %s", rule.Existing.NamespaceUID)
 			}); err != nil {
 				return err
