@@ -39,7 +39,10 @@ import (
 	"github.com/grafana/grafana/pkg/web"
 )
 
-var externalHTTPClient = &http.Client{Timeout: 5 * time.Second}
+var externalHTTPClient = &http.Client{
+	Timeout:       5 * time.Second,
+	CheckRedirect: dashboardsnapshots.CheckExternalSnapshotRedirect,
+}
 
 // createExternalSnapshot sends a snapshot creation request to the external snapshot server's K8s API.
 func createExternalSnapshot(cmd *dashboardsnapshots.CreateDashboardSnapshotCommand, options dashv0.SnapshotSharingOptions) (*dashv0.DashboardCreateResponse, error) {

@@ -144,7 +144,10 @@ func stripSensitiveFieldsFromList(obj runtime.Object) runtime.Object {
 	return out
 }
 
-var deleteExternalHTTPClient = &http.Client{Timeout: 5 * time.Second}
+var deleteExternalHTTPClient = &http.Client{
+	Timeout:       5 * time.Second,
+	CheckRedirect: dashboardsnapshots.CheckExternalSnapshotRedirect,
+}
 
 // deleteExternalSnapshot sends a DELETE request to the external snapshot server's
 // delete/{deleteKey} K8s API endpoint to remove the snapshot.

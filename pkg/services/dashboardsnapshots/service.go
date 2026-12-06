@@ -35,8 +35,51 @@ type Service interface {
 }
 
 var client = &http.Client{
-	Timeout:   time.Second * 5,
-	Transport: &http.Transport{Proxy: http.ProxyFromEnvironment},
+	Timeout:       time.Second * 5,
+	Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment},
+	CheckRedirect: CheckExternalSnapshotRedirect,
+}
+
+const maxExternalSnapshotRedirects = 10
+
+var errExternalSnapshotRedirect = errors.New("external snapshot server redirected to a different origin")
+
+// CheckExternalSnapshotRedirect is the http.Client CheckRedirect policy for requests
+// to an external snapshot server. Each redirect must keep the scheme and host of the
+// first request, otherwise the dashboard body and the snapshot token would be sent to
+// whatever address the snapshot server names, including ones only reachable from the
+// Grafana server's network.
+func CheckExternalSnapshotRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if len(via) >= maxExternalSnapshotRedirects {
+		return fmt.Errorf("stopped after %d redirects from external snapshot server", maxExternalSnapshotRedirects)
+	}
+	if req.URL.User != nil || !sameOrigin(via[0].URL, req.URL) {
+		return fmt.Errorf("%w: refusing redirect to %q", errExternalSnapshotRedirect, req.URL.Host)
+	}
+	return nil
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if !strings.EqualFold(a.Scheme, b.Scheme) || !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	return effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
 }
 
 // CreateDashboardSnapshot creates a snapshot when running Grafana in regular mode.
