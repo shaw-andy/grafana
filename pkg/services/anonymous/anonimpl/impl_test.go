@@ -16,7 +16,6 @@ import (
 	"github.com/grafana/grafana/pkg/services/anonymous"
 	"github.com/grafana/grafana/pkg/services/anonymous/anonimpl/anonstore"
 	"github.com/grafana/grafana/pkg/services/anonymous/validator"
-	"github.com/grafana/grafana/pkg/services/authn"
 	"github.com/grafana/grafana/pkg/services/authn/authntest"
 	"github.com/grafana/grafana/pkg/services/org/orgtest"
 	"github.com/grafana/grafana/pkg/setting"
@@ -157,7 +156,7 @@ func TestIntegrationDeviceService_tag(t *testing.T) {
 				require.NoError(t, err)
 
 				t.Cleanup(func() {
-					anonService.untagDevice(ctx, nil, &authn.Request{HTTPRequest: req.httpReq}, nil)
+					_ = anonService.anonStore.DeleteDevice(ctx, req.httpReq.Header.Get(deviceIDHeader))
 				})
 			}
 
