@@ -44,6 +44,7 @@ var (
 	sqlResourceHistoryInsert               = mustTemplate("resource_history_insert.sql")
 	sqlResourceHistoryInsertBulk           = mustTemplate("resource_history_insert_bulk.sql")
 	sqlResourceHistoryPoll                 = mustTemplate("resource_history_poll.sql")
+	sqlResourceHistoryPollSizes            = mustTemplate("resource_history_poll_sizes.sql")
 	sqlResourceHistoryGet                  = mustTemplate("resource_history_get.sql")
 	sqlResourceHistoryDelete               = mustTemplate("resource_history_delete.sql")
 	sqlResourceHistoryPrune                = mustTemplate("resource_history_prune.sql")
@@ -217,11 +218,44 @@ type sqlResourceHistoryPollRequest struct {
 	Resource             string
 	Group                string
 	SinceResourceVersion int64
+	MaxResourceVersion   int64
+	Limit                int64
 	Response             *historyPollResponse
 }
 
 func (r *sqlResourceHistoryPollRequest) Validate() error {
-	return nil // TODO
+	if r.Limit <= 0 {
+		return fmt.Errorf("limit must be greater than zero")
+	}
+	if r.MaxResourceVersion <= r.SinceResourceVersion {
+		return fmt.Errorf("max resource version must be greater than since resource version")
+	}
+	return nil
+}
+
+type historyPollSize struct {
+	ResourceVersion int64
+	Size            int64
+}
+
+type sqlResourceHistoryPollSizesRequest struct {
+	sqltemplate.SQLTemplate
+	Resource             string
+	Group                string
+	SinceResourceVersion int64
+	Limit                int64
+	Response             *historyPollSize
+}
+
+func (r *sqlResourceHistoryPollSizesRequest) Validate() error {
+	if r.Limit <= 0 {
+		return fmt.Errorf("limit must be greater than zero")
+	}
+	return nil
+}
+
+func (r *sqlResourceHistoryPollSizesRequest) Results() (historyPollSize, error) {
+	return *r.Response, nil
 }
 
 func (r *sqlResourceHistoryPollRequest) Results() (*historyPollResponse, error) {

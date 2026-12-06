@@ -245,7 +245,23 @@ func TestUnifiedStorageQueries(t *testing.T) {
 						Resource:             "res",
 						Group:                "group",
 						SinceResourceVersion: 1234,
+						MaxResourceVersion:   5678,
+						Limit:                100,
 						Response:             new(historyPollResponse),
+					},
+				},
+			},
+
+			sqlResourceHistoryPollSizes: {
+				{
+					Name: "single path",
+					Data: &sqlResourceHistoryPollSizesRequest{
+						SQLTemplate:          mocks.NewTestingSQLTemplate(),
+						Resource:             "res",
+						Group:                "group",
+						SinceResourceVersion: 1234,
+						Limit:                100,
+						Response:             new(historyPollSize),
 					},
 				},
 			},

@@ -115,6 +115,7 @@ func (p *pollingNotifier) poller(ctx context.Context, since groupResourceRV, str
 	defer close(stream)
 	defer t.Stop()
 
+	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -127,9 +128,12 @@ func (p *pollingNotifier) poller(ctx context.Context, since groupResourceRV, str
 			grv, err := p.listLatestRVs(ctx)
 			if err != nil {
 				p.log.Error("poller get latest resource version", "err", err)
-				t.Reset(p.pollingInterval)
+				failures++
+				t.Reset(p.retryInterval(failures))
+				span.End()
 				continue
 			}
+			failed := false
 			for group, items := range grv {
 				for resource, latestRV := range items {
 					// If we haven't seen this resource before, we start from 0.
@@ -140,28 +144,45 @@ func (p *pollingNotifier) poller(ctx context.Context, since groupResourceRV, str
 						since[group][resource] = 0
 					}
 
-					// We don't need to poll if the RV hasn't changed.
-					if since[group][resource] >= latestRV {
-						continue
-					}
-
-					// Poll for new events since the last known RV.
-					next, err := p.poll(ctx, group, resource, since[group][resource], stream)
-					if err != nil {
-						p.log.Error("polling for resource", "err", err)
-						t.Reset(p.pollingInterval)
-						continue
-					}
-					if next > since[group][resource] {
+					// Each poll reads one bounded page, so keep paging until this
+					// resource catches up, a poll fails, or no new rows are visible.
+					for since[group][resource] < latestRV {
+						next, err := p.poll(ctx, group, resource, since[group][resource], stream)
+						if err != nil {
+							p.log.Error("polling for resource", "err", err)
+							failed = true
+							break
+						}
+						if next <= since[group][resource] {
+							break
+						}
 						since[group][resource] = next
 					}
 				}
 			}
 
-			t.Reset(p.pollingInterval)
+			if failed {
+				failures++
+			} else {
+				failures = 0
+			}
+			t.Reset(p.retryInterval(failures))
 			span.End()
 		}
 	}
+}
+
+// maxPollingBackoff caps how long the poller waits after repeated failures.
+const maxPollingBackoff = 5 * time.Second
+
+// retryInterval doubles the polling interval for each consecutive failed poll,
+// up to maxPollingBackoff, so a failing query is not retried at full rate.
+func (p *pollingNotifier) retryInterval(failures int) time.Duration {
+	interval := p.pollingInterval
+	for i := 0; i < failures && interval < maxPollingBackoff; i++ {
+		interval *= 2
+	}
+	return max(p.pollingInterval, min(interval, maxPollingBackoff))
 }
 
 func (p *pollingNotifier) poll(ctx context.Context, grp string, res string, since int64, stream chan<- *resource.WrittenEvent) (int64, error) {
