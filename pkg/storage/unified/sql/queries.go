@@ -629,6 +629,12 @@ type sqlResourceListModifiedSinceRequest struct {
 	Resource  string
 	SinceRv   int64 // Exclusive
 	LatestRv  int64 // Inclusive
+	Limit     int64
+
+	// Keyset cursor: the last row of the previous page. Zero CursorRv means the first page.
+	CursorRv        int64
+	CursorNamespace string
+	CursorName      string
 }
 
 func (r sqlResourceListModifiedSinceRequest) Validate() error {
@@ -643,6 +649,12 @@ func (r sqlResourceListModifiedSinceRequest) Validate() error {
 	}
 	if r.LatestRv < r.SinceRv {
 		return fmt.Errorf("latest resource version must be greater or equal to since resource version")
+	}
+	if r.Limit <= 0 {
+		return fmt.Errorf("limit must be greater than zero")
+	}
+	if r.CursorRv < 0 {
+		return fmt.Errorf("cursor resource version must be greater than or equal to zero")
 	}
 	return nil
 }
