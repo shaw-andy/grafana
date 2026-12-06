@@ -53,8 +53,11 @@ export function getPathOfNode(scopeNodeId: string, nodes: NodesMap): string[] {
     return [''];
   }
   const path = [scopeNodeId];
+  // parentName is not validated server-side, so a cyclic chain must not loop forever.
+  const visited = new Set([scopeNodeId]);
   let parent = nodes[scopeNodeId]?.spec.parentName;
-  while (parent) {
+  while (parent && !visited.has(parent)) {
+    visited.add(parent);
     path.unshift(parent);
     parent = nodes[parent]?.spec.parentName;
   }
