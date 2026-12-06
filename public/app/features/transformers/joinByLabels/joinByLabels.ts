@@ -5,6 +5,7 @@ import {
   DataTransformerID,
   type Field,
   FieldType,
+  type Labels,
   type SynchronousDataTransformerInfo,
 } from '@grafana/data';
 import { t } from '@grafana/i18n';
@@ -40,7 +41,12 @@ export const getJoinByLabelsTransformer: () => SynchronousDataTransformerInfo<Jo
 
 interface JoinValues {
   keys: string[];
-  values: Record<string, number[]>;
+  values: Map<string, number[]>;
+}
+
+// Label names and values come from query results, so never resolve them through the prototype chain.
+function getLabel(labels: Labels, name: string): string | undefined {
+  return Object.hasOwn(labels, name) ? labels[name] : undefined;
 }
 
 export function joinByLabels(options: JoinByLabelsTransformOptions, data: DataFrame[]): DataFrame {
@@ -60,30 +66,31 @@ export function joinByLabels(options: JoinByLabelsTransformOptions, data: DataFr
 
   const names = new Set<string>();
   const found = new Map<string, JoinValues>();
-  const inputFields: Record<string, Field> = {};
+  const inputFields = new Map<string, Field>();
   for (const frame of data) {
     for (const field of frame.fields) {
-      if (field.labels && field.type !== FieldType.time) {
-        const keys = join.map((v) => field.labels![v]);
+      const labels = field.labels;
+      if (labels && field.type !== FieldType.time) {
+        const keys = join.map((v) => getLabel(labels, v)!);
         const key = keys.join(',');
         let item = found.get(key);
         if (!item) {
           item = {
             keys,
-            values: {},
+            values: new Map(),
           };
           found.set(key, item);
         }
-        const name = field.labels[options.value];
+        const name = getLabel(labels, options.value)!;
         const vals = field.values;
-        const old = item.values[name];
+        const old = item.values.get(name);
         if (old) {
-          item.values[name] = old.concat(vals);
+          item.values.set(name, old.concat(vals));
         } else {
-          item.values[name] = vals;
+          item.values.set(name, vals);
         }
-        if (!inputFields[name]) {
-          inputFields[name] = field; // keep the config
+        if (!inputFields.has(name)) {
+          inputFields.set(name, field); // keep the config
         }
         names.add(name);
       }
@@ -105,7 +112,7 @@ export function joinByLabels(options: JoinByLabelsTransformOptions, data: DataFr
       }
       for (let i = 0; i < allNames.length; i++) {
         const name = allNames[i];
-        const values = item.values[name] ?? [];
+        const values = item.values.get(name) ?? [];
         nameValues[i].push(values[valueOffset]);
         if (values.length > valueOffset + 1) {
           done = false;
@@ -129,11 +136,11 @@ export function joinByLabels(options: JoinByLabelsTransformOptions, data: DataFr
   }
 
   for (let i = 0; i < allNames.length; i++) {
-    const old = inputFields[allNames[i]];
+    const old = inputFields.get(allNames[i]);
     frame.fields.push({
       name: allNames[i],
       config: {},
-      type: old.type ?? FieldType.number,
+      type: old?.type ?? FieldType.number,
       values: nameValues[i],
     });
   }
