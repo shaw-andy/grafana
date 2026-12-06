@@ -81,7 +81,7 @@ func ProvideService(cfg *setting.Cfg, routeRegister routing.RouteRegister, plugC
 		pluginStore:           pluginStore,
 		pluginClient:          pluginClient,
 		DataSourceCache:       dataSourceCache,
-		channels:              make(map[string]model.ChannelHandler),
+		channels:              make(map[string]cachedChannelHandler),
 		GrafanaScope: CoreGrafanaScope{
 			Features: make(map[string]model.ChannelHandlerFactory),
 		},
@@ -510,8 +510,9 @@ type GrafanaLive struct {
 	pushWebsocketHandler         interface{}
 	pushPipelineWebsocketHandler interface{}
 
-	// Full channel handler
-	channels   map[string]model.ChannelHandler
+	// Channel handlers that accepted a subscription or publication, bounded by
+	// maxCachedChannelHandlers and channelHandlerCacheTTL.
+	channels   map[string]cachedChannelHandler
 	channelsMu sync.RWMutex
 
 	// The core internal features
@@ -972,7 +973,20 @@ func publishStatusToHTTPError(status backend.PublishStreamStatus) (int, string) 
 	}
 }
 
+const (
+	maxCachedChannelHandlers = 1000
+	channelHandlerCacheTTL   = 5 * time.Minute
+)
+
+type cachedChannelHandler struct {
+	handler model.ChannelHandler
+	expires time.Time
+}
+
 // GetChannelHandler gives thread-safe access to the channel.
+//
+// Channel IDs come from clients, so a resolved handler is only cached once it
+// accepts a subscription or publication: rejected channels never occupy memory.
 func (g *GrafanaLive) GetChannelHandler(ctx context.Context, user identity.Requester, channel string) (model.ChannelHandler, live.Channel, error) {
 	// Parse the identifier ${scope}/${namespace}/${path}
 	addr, err := live.ParseChannel(channel)
@@ -981,19 +995,11 @@ func (g *GrafanaLive) GetChannelHandler(ctx context.Context, user identity.Reque
 	}
 
 	g.channelsMu.RLock()
-	c, ok := g.channels[channel]
-	g.channelsMu.RUnlock() // defer? but then you can't lock further down
-	if ok {
+	cached, ok := g.channels[channel]
+	g.channelsMu.RUnlock()
+	if ok && time.Now().Before(cached.expires) {
 		logger.Debug("Found cached channel handler", "channel", channel)
-		return c, addr, nil
-	}
-
-	g.channelsMu.Lock()
-	defer g.channelsMu.Unlock()
-	c, ok = g.channels[channel] // may have filled in while locked
-	if ok {
-		logger.Debug("Found cached channel handler", "channel", channel)
-		return c, addr, nil
+		return cached.handler, addr, nil
 	}
 
 	getter, err := g.GetChannelHandlerFactory(ctx, user, addr.Scope, addr.Namespace)
@@ -1001,15 +1007,59 @@ func (g *GrafanaLive) GetChannelHandler(ctx context.Context, user identity.Reque
 		return nil, addr, fmt.Errorf("error getting channel handler factory: %w", err)
 	}
 
-	// First access will initialize.
-	c, err = getter.GetHandlerForPath(addr.Path)
+	c, err := getter.GetHandlerForPath(addr.Path)
 	if err != nil {
 		return nil, addr, fmt.Errorf("error getting handler for path: %w", err)
 	}
 
-	logger.Info("Initialized channel handler", "channel", channel, "address", addr)
-	g.channels[channel] = c
-	return c, addr, nil
+	return &cacheOnAcceptHandler{handler: c, channel: channel, live: g}, addr, nil
+}
+
+func (g *GrafanaLive) cacheChannelHandler(channel string, handler model.ChannelHandler) {
+	now := time.Now()
+
+	g.channelsMu.Lock()
+	defer g.channelsMu.Unlock()
+
+	if _, ok := g.channels[channel]; !ok && len(g.channels) >= maxCachedChannelHandlers {
+		for ch, cached := range g.channels {
+			if !now.Before(cached.expires) {
+				delete(g.channels, ch)
+			}
+		}
+		for ch := range g.channels {
+			if len(g.channels) < maxCachedChannelHandlers {
+				break
+			}
+			delete(g.channels, ch)
+		}
+	}
+
+	g.channels[channel] = cachedChannelHandler{handler: handler, expires: now.Add(channelHandlerCacheTTL)}
+}
+
+// cacheOnAcceptHandler caches the wrapped handler for its channel only after
+// the handler accepts a subscription or publication.
+type cacheOnAcceptHandler struct {
+	handler model.ChannelHandler
+	channel string
+	live    *GrafanaLive
+}
+
+func (h *cacheOnAcceptHandler) OnSubscribe(ctx context.Context, user identity.Requester, e model.SubscribeEvent) (model.SubscribeReply, backend.SubscribeStreamStatus, error) {
+	reply, status, err := h.handler.OnSubscribe(ctx, user, e)
+	if err == nil && status == backend.SubscribeStreamStatusOK {
+		h.live.cacheChannelHandler(h.channel, h.handler)
+	}
+	return reply, status, err
+}
+
+func (h *cacheOnAcceptHandler) OnPublish(ctx context.Context, user identity.Requester, e model.PublishEvent) (model.PublishReply, backend.PublishStreamStatus, error) {
+	reply, status, err := h.handler.OnPublish(ctx, user, e)
+	if err == nil && status == backend.PublishStreamStatusOK {
+		h.live.cacheChannelHandler(h.channel, h.handler)
+	}
+	return reply, status, err
 }
 
 // GetChannelHandlerFactory gets a ChannelHandlerFactory for a namespace.
@@ -1060,7 +1110,7 @@ func (g *GrafanaLive) handlePluginScope(ctx context.Context, _ identity.Requeste
 }
 
 func (g *GrafanaLive) handleStreamScope(u identity.Requester, namespace string) (model.ChannelHandlerFactory, error) {
-	return g.ManagedStreamRunner.GetOrCreateStream(u.GetNamespace(), live.ScopeStream, namespace)
+	return g.ManagedStreamRunner.GetStreamHandler(u.GetNamespace(), live.ScopeStream, namespace), nil
 }
 
 func (g *GrafanaLive) handleDatasourceScope(ctx context.Context, user identity.Requester, namespace string) (model.ChannelHandlerFactory, error) {

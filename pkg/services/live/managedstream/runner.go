@@ -133,6 +133,21 @@ func (r *Runner) GetOrCreateStream(ns string, scope string, stream string) (*Str
 	return s, nil
 }
 
+// GetStreamHandler returns the registered stream, or an unregistered one when
+// none exists yet. Subscribing to or publishing on a channel goes through here
+// so that arbitrary client channel IDs never register streams; only pushes and
+// pipeline outputs, which require push or publish permission, create them via
+// GetOrCreateStream.
+func (r *Runner) GetStreamHandler(ns string, scope string, stream string) *Stream {
+	r.mu.RLock()
+	s, ok := r.streams[ns][scope+"/"+stream]
+	r.mu.RUnlock()
+	if ok {
+		return s
+	}
+	return NewStream(ns, scope, stream, r.publisher, r.localPublisher, r.frameCache)
+}
+
 // Stream holds the state of a managed stream.
 type Stream struct {
 	ns             string // k8s namespace, maps to org id / stack id in grafana
