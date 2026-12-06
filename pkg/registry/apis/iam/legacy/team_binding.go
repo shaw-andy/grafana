@@ -324,6 +324,7 @@ func (s *legacySQLStore) ListTeamMembers(ctx context.Context, ns claims.Namespac
 }
 
 type UpdateTeamMemberCommand struct {
+	OrgID      int64
 	UID        string
 	Permission team.PermissionType
 	Updated    legacysql.DBTime
@@ -358,6 +359,7 @@ func (r updateTeamMemberQuery) Validate() error {
 func (s *legacySQLStore) UpdateTeamMember(ctx context.Context, ns claims.NamespaceInfo, cmd UpdateTeamMemberCommand) (*UpdateTeamMemberResult, error) {
 	now := time.Now().UTC()
 	cmd.Updated = legacysql.NewDBTime(now)
+	cmd.OrgID = ns.OrgID
 
 	sql, err := s.getDB(ctx)
 	if err != nil {
@@ -378,7 +380,11 @@ func (s *legacySQLStore) UpdateTeamMember(ctx context.Context, ns claims.Namespa
 			return fmt.Errorf("failed to update team member: %w", err)
 		}
 
-		result = UpdateTeamMemberResult(cmd)
+		result = UpdateTeamMemberResult{
+			UID:        cmd.UID,
+			Permission: cmd.Permission,
+			Updated:    cmd.Updated,
+		}
 
 		return nil
 	})
@@ -391,7 +397,8 @@ func (s *legacySQLStore) UpdateTeamMember(ctx context.Context, ns claims.Namespa
 }
 
 type DeleteTeamMemberCommand struct {
-	UID string
+	OrgID int64
+	UID   string
 }
 
 // DeleteTeamMembersBulkCommand removes multiple team_member rows by binding
@@ -500,6 +507,7 @@ func (s *legacySQLStore) DeleteTeamMember(ctx context.Context, ns claims.Namespa
 	if err != nil {
 		return err
 	}
+	cmd.OrgID = ns.OrgID
 	req := newDeleteTeamMember(sql, &cmd)
 	if err := req.Validate(); err != nil {
 		return err

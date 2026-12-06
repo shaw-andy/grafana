@@ -527,6 +527,7 @@ func (s *legacySQLStore) UpdateTeam(ctx context.Context, ns claims.NamespaceInfo
 		// WHEN scaffolding that's not worth the complexity until a profile
 		// shows it.
 		for i := range cmd.MemberUpdates {
+			cmd.MemberUpdates[i].OrgID = ns.OrgID
 			cmd.MemberUpdates[i].Updated = legacysql.NewDBTime(now)
 			ureq := newUpdateTeamMember(sql, &cmd.MemberUpdates[i])
 			uq, err := sqltemplate.Execute(sqlUpdateTeamMemberQuery, ureq)
