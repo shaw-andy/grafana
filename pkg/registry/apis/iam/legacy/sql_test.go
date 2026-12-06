@@ -683,6 +683,8 @@ func TestIdentityQueries(t *testing.T) {
 				{
 					Name: "update_team_basic",
 					Data: updateTeam(&UpdateTeamCommand{
+						OrgID:         1,
+						ID:            1,
 						UID:           "team-1",
 						Name:          "Team 1",
 						Email:         "team1@example.com",
@@ -696,7 +698,9 @@ func TestIdentityQueries(t *testing.T) {
 				{
 					Name: "delete_team_basic",
 					Data: deleteTeam(&DeleteTeamCommand{
-						UID: "team-1",
+						OrgID: 1,
+						ID:    1,
+						UID:   "team-1",
 					}),
 				},
 			},

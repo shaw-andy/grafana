@@ -399,6 +399,10 @@ func (s *legacySQLStore) CreateTeam(ctx context.Context, ns claims.NamespaceInfo
 }
 
 type UpdateTeamCommand struct {
+	// OrgID and ID are set by UpdateTeam from the caller's namespace and the
+	// team resolved there; uid is only unique per org.
+	OrgID         int64
+	ID            int64
 	UID           string
 	Name          string
 	Updated       legacysql.DBTime
@@ -476,6 +480,8 @@ func (s *legacySQLStore) UpdateTeam(ctx context.Context, ns claims.NamespaceInfo
 		return nil, fmt.Errorf("team not found: %w", err)
 	}
 	teamID := existing.ID
+	cmd.OrgID = ns.OrgID
+	cmd.ID = teamID
 
 	teamReq := newUpdateTeam(sql, &cmd)
 	var updatedTeam team.Team
@@ -576,7 +582,11 @@ func (s *legacySQLStore) UpdateTeam(ctx context.Context, ns claims.NamespaceInfo
 }
 
 type DeleteTeamCommand struct {
-	UID string
+	// OrgID and ID are set by DeleteTeam from the caller's namespace and the
+	// team resolved there; uid is only unique per org.
+	OrgID int64
+	ID    int64
+	UID   string
 
 	// Cleans up team_group rows in the same tx as the team row delete.
 	ExternalGroupReconciler ExternalGroupReconciler
@@ -608,11 +618,6 @@ func (s *legacySQLStore) DeleteTeam(ctx context.Context, ns claims.NamespaceInfo
 		return err
 	}
 
-	teamDeleteReq := newDeleteTeam(sql, &cmd)
-	if err := teamDeleteReq.Validate(); err != nil {
-		return err
-	}
-
 	// Resolve the team's internal ID before opening the write transaction. Doing
 	// the read inside WithTransaction would acquire a second DB connection while
 	// the tx holds the write lock, which deadlocks on SQLite.
@@ -624,6 +629,13 @@ func (s *legacySQLStore) DeleteTeam(ctx context.Context, ns claims.NamespaceInfo
 		return err
 	}
 	teamID := existing.ID
+	cmd.OrgID = ns.OrgID
+	cmd.ID = teamID
+
+	teamDeleteReq := newDeleteTeam(sql, &cmd)
+	if err := teamDeleteReq.Validate(); err != nil {
+		return err
+	}
 
 	memberDeleteReq := newDeleteTeamMembersByTeam(sql, &DeleteTeamMembersByTeamCommand{
 		OrgID:  ns.OrgID,
@@ -650,9 +662,18 @@ func (s *legacySQLStore) DeleteTeam(ctx context.Context, ns claims.NamespaceInfo
 			return fmt.Errorf("error executing team delete template: %w", err)
 		}
 
-		_, err = st.Exec(ctx, teamDeleteQuery, teamDeleteReq.GetArgs()...)
+		res, err := st.Exec(ctx, teamDeleteQuery, teamDeleteReq.GetArgs()...)
 		if err != nil {
 			return fmt.Errorf("failed to delete team: %w", err)
+		}
+		// 0 rows means the team resolved above was removed or replaced before
+		// this tx; roll back the member and group cleanup done for it.
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("rows affected: %w", err)
+		}
+		if n == 0 {
+			return fmt.Errorf("team by uid %q: %w", cmd.UID, team.ErrTeamNotFound)
 		}
 
 		return nil
