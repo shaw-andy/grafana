@@ -916,7 +916,7 @@ func searchQueryPattern(query string) string {
 	if query == "" {
 		return ""
 	}
-	return "%" + query + "%"
+	return "%" + util.TruncateSearchQuery(query) + "%"
 }
 
 func renderUserQuery(tmpl *template.Template, query sqltemplate.SQLTemplate) (string, error) {

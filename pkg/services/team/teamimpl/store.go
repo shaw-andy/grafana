@@ -296,9 +296,10 @@ func (ss *xormStore) Search(ctx context.Context, query *team.SearchTeamsQuery) (
 		if query.Limit != 0 {
 			offset = query.Limit * (query.Page - 1)
 		}
+		nameQuery := util.TruncateSearchQuery(query.Query)
 		namePattern := ""
-		if query.Query != "" {
-			namePattern = "%" + query.Query + "%"
+		if nameQuery != "" {
+			namePattern = "%" + nameQuery + "%"
 		}
 
 		sqlQuery := searchTeamsQuery{
@@ -331,8 +332,8 @@ func (ss *xormStore) Search(ctx context.Context, query *team.SearchTeamsQuery) (
 		countSess := sess.Table(dbHelper.Table("team"))
 		countSess.Where("team.org_id=?", query.OrgID)
 
-		if query.Query != "" {
-			like, param := dbHelper.DB.GetDialect().LikeOperator("name", true, query.Query, true)
+		if nameQuery != "" {
+			like, param := dbHelper.DB.GetDialect().LikeOperator("name", true, nameQuery, true)
 			countSess.Where(like, param)
 		}
 

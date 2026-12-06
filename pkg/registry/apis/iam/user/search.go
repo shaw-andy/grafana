@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -280,10 +279,7 @@ func (s *SearchHandler) DoSearch(w http.ResponseWriter, r *http.Request) {
 		limit = common.DefaultListLimit
 	}
 
-	// Escape characters that are used by bleve wildcard search to be literal strings.
-	rawQuery := escapeBleveQuery(queryParams.Get("query"))
-
-	searchQuery := fmt.Sprintf(`*%s*`, rawQuery)
+	searchQuery := fmt.Sprintf(`*%s*`, userSearchText(queryParams.Get("query")))
 
 	userGvr := iamv0.UserResourceInfo.GroupResource()
 	request := &resourcepb.ResourceSearchRequest{
@@ -554,8 +550,12 @@ func newUserSearchResponse(result *resourcepb.ResourceSearchResponse, hitCount i
 	return sr
 }
 
-var bleveEscapeRegex = regexp.MustCompile(`([\\*?])`)
-
-func escapeBleveQuery(query string) string {
-	return bleveEscapeRegex.ReplaceAllString(query, `\$1`)
+// userSearchText returns the caller's text as it may appear between the
+// leading and trailing wildcards of a user search. Bleve wildcard patterns have
+// no escape syntax, so a '*' or '?' left in the text stays a wildcard and every
+// extra one multiplies the cost of compiling the pattern; they are dropped, as
+// the legacy SQL search does. The result is bounded because compiling a
+// leading-wildcard pattern costs roughly the square of its length.
+func userSearchText(query string) string {
+	return util.TruncateSearchQuery(wildcardsMatcher.ReplaceAllString(query, ""))
 }

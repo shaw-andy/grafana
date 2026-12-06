@@ -33,10 +33,19 @@ import (
 	"github.com/grafana/grafana/pkg/storage/unified/resource"
 	"github.com/grafana/grafana/pkg/storage/unified/resourcepb"
 	"github.com/grafana/grafana/pkg/storage/unified/search/builders"
+	"github.com/grafana/grafana/pkg/util"
 	"github.com/grafana/grafana/pkg/util/errhttp"
 )
 
 const maxIDFilterValues = 100
+
+// teamSearchText returns the caller's text as a free-text team name query. A
+// '*' would switch the index to a wildcard query whose compile cost grows with
+// the number of wildcards and the pattern length, so it is dropped and the
+// text is bounded.
+func teamSearchText(query string) string {
+	return util.TruncateSearchQuery(strings.ReplaceAll(query, "*", ""))
+}
 
 // accessControlCheck maps a legacy RBAC action name to a K8s-style check.
 // The RBAC authz server translates Group/Resource/Verb through the mapper
@@ -303,7 +312,7 @@ func (s *SearchHandler) DoTeamSearch(w http.ResponseWriter, r *http.Request) {
 				Namespace: requester.GetNamespace(),
 			},
 		},
-		Query:        queryParams.Get("query"),
+		Query:        teamSearchText(queryParams.Get("query")),
 		Limit:        int64(limit),
 		Offset:       int64(offset),
 		Page:         int64(page),

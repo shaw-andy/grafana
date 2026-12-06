@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/grafana/pkg/storage/unified/resource"
 	"github.com/grafana/grafana/pkg/storage/unified/resourcepb"
 	"github.com/grafana/grafana/pkg/storage/unified/search/builders"
+	"github.com/grafana/grafana/pkg/util"
 )
 
 const (
@@ -143,6 +144,7 @@ func (c *UserLegacySearchClient) Search(ctx context.Context, req *resourcepb.Res
 	if req.Query != "" {
 		query.Query = wildcardsMatcher.ReplaceAllString(req.Query, "")
 	}
+	query.Query = util.TruncateSearchQuery(query.Query)
 
 	fields := req.Fields
 	if len(fields) == 0 {

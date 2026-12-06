@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/grafana/grafana/pkg/storage/unified/resourcepb"
 	unifiedsearch "github.com/grafana/grafana/pkg/storage/unified/search"
 	"github.com/grafana/grafana/pkg/storage/unified/search/builders"
+	"github.com/grafana/grafana/pkg/util"
 )
 
 func TestSearchFallback(t *testing.T) {
@@ -558,25 +560,27 @@ func (m *mockAccessClient) BatchCheck(ctx context.Context, info authlib.AuthInfo
 	return authlib.BatchCheckResponse{}, nil
 }
 
-func TestEscapeBleveQuery(t *testing.T) {
+func TestUserSearchText(t *testing.T) {
 	tests := []struct {
 		input    string
 		expected string
 	}{
 		{input: "normal", expected: "normal"},
-		{input: "*", expected: "\\*"},
-		{input: "?", expected: "\\?"},
-		{input: "\\", expected: "\\\\"},
-		{input: "\\*", expected: "\\\\\\*"},
-		{input: "*\\?", expected: "\\*\\\\\\?"},
-		{input: "foo*bar", expected: "foo\\*bar"},
+		{input: "*", expected: ""},
+		{input: "?", expected: ""},
+		{input: "\\", expected: ""},
+		{input: "\\*", expected: ""},
+		{input: "*\\?", expected: ""},
+		{input: "foo*bar", expected: "foobar"},
+		{input: strings.Repeat("a", util.MaxSearchQueryBytes+10), expected: strings.Repeat("a", util.MaxSearchQueryBytes)},
+		{input: strings.Repeat("*a", util.MaxSearchQueryBytes), expected: strings.Repeat("a", util.MaxSearchQueryBytes)},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			got := escapeBleveQuery(tt.input)
+			got := userSearchText(tt.input)
 			if got != tt.expected {
-				t.Errorf("escapeBleveQuery(%q) = %q, want %q", tt.input, got, tt.expected)
+				t.Errorf("userSearchText(%q) = %q, want %q", tt.input, got, tt.expected)
 			}
 		})
 	}
