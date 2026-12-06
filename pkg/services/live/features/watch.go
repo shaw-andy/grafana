@@ -125,6 +125,7 @@ func (b *WatchRunner) OnSubscribe(_ context.Context, u identity.Requester, e mod
 		publisher: b.publisher,
 		watch:     watch,
 	}
+	current.onDone = func() { b.forget(current) }
 
 	b.watching[e.Channel] = current
 	go current.run(ctx)
@@ -167,16 +168,30 @@ func (b *WatchRunner) OnPublish(_ context.Context, u identity.Requester, e model
 	return model.PublishReply{}, backend.PublishStreamStatusNotFound, fmt.Errorf("watch does not support publish")
 }
 
+// forget drops a finished watcher so the map only holds running watches.
+func (b *WatchRunner) forget(w *watcher) {
+	b.watchingMu.Lock()
+	defer b.watchingMu.Unlock()
+	w.done = true
+	if b.watching[w.channel] == w {
+		delete(b.watching, w.channel)
+	}
+}
+
 type watcher struct {
 	ns        string
 	channel   string
 	publisher model.ChannelPublisher
-	done      bool
+	done      bool // guarded by WatchRunner.watchingMu
 	watch     watch.Interface
+	onDone    func()
 }
 
 func (b *watcher) run(ctx context.Context) {
 	logger := logging.FromContext(ctx).With("channel", b.channel)
+	if b.onDone != nil {
+		defer b.onDone() // will force reconnect from the frontend
+	}
 
 	ch := b.watch.ResultChan()
 	for {
@@ -185,7 +200,6 @@ func (b *watcher) run(ctx context.Context) {
 		case <-ctx.Done():
 			logger.Info("context done", "channel", b.channel)
 			b.watch.Stop()
-			b.done = true
 			return
 
 		// Each watch event
@@ -193,7 +207,6 @@ func (b *watcher) run(ctx context.Context) {
 			if !ok {
 				logger.Info("watch stream broken", "channel", b.channel)
 				b.watch.Stop()
-				b.done = true // will force reconnect from the frontend
 				return
 			}
 
@@ -207,7 +220,6 @@ func (b *watcher) run(ctx context.Context) {
 			if err != nil {
 				logger.Error("publish error", "channel", b.channel, "err", err)
 				b.watch.Stop()
-				b.done = true // will force reconnect from the frontend
 				continue
 			}
 		}
