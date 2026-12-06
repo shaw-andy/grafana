@@ -170,6 +170,10 @@ func (e *AzureMonitorDatasource) buildQuery(query backend.DataQuery, dsInfo type
 
 	azJSONModel.DimensionFilters = MigrateDimensionFilters(azJSONModel.DimensionFilters)
 
+	if err := validateQuerySize(azJSONModel); err != nil {
+		return nil, err
+	}
+
 	alias := ""
 	if azJSONModel.Alias != nil {
 		alias = *azJSONModel.Alias
@@ -276,6 +280,34 @@ func (e *AzureMonitorDatasource) buildQuery(query backend.DataQuery, dsInfo type
 	}
 
 	return azureQuery, nil
+}
+
+// Template variables are expanded into resources and dimension filter values
+// before the query reaches the backend, so these bound the size of the
+// filter sent to Azure regardless of what the client posted.
+const (
+	maxDimensionFilterValues = 100
+	maxQueryResources        = 100
+)
+
+// validateQuerySize rejects queries whose resources or dimension filter values
+// would produce an oversized Azure metrics filter.
+func validateQuerySize(azJSONModel *dataquery.AzureMetricQuery) error {
+	if azJSONModel == nil {
+		return nil
+	}
+	if len(azJSONModel.Resources) > maxQueryResources {
+		return backend.DownstreamError(fmt.Errorf("the query has %d resources, which exceeds the maximum of %d", len(azJSONModel.Resources), maxQueryResources))
+	}
+	filterValues := 0
+	for _, filter := range azJSONModel.DimensionFilters {
+		// A filter without values still adds a "eq '*'" clause.
+		filterValues += max(1, len(filter.Filters))
+		if filterValues > maxDimensionFilterValues {
+			return backend.DownstreamError(fmt.Errorf("the number of dimension filter values in the query exceeds the maximum of %d", maxDimensionFilterValues))
+		}
+	}
+	return nil
 }
 
 // buildDimensionFilterString constructs the dimension portion of the metrics
