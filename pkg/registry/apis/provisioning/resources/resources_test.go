@@ -27,6 +27,8 @@ import (
 var (
 	replaceTestGVK = schema.GroupVersionKind{Group: "alerting.grafana.app", Version: "v0alpha1", Kind: "AlertRule"}
 	replaceTestGVR = schema.GroupVersionResource{Group: "alerting.grafana.app", Resource: "alertrules"}
+
+	replaceTestSupported = append([]SupportedResource{{GroupKind: replaceTestGVK.GroupKind()}}, SupportedProvisioningResources...)
 )
 
 func replaceRepoConfig() *provisioning.Repository {
@@ -228,7 +230,7 @@ func TestReplaceResourceFromFile(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockParser := NewMockParser(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 		deleteClient := &MockDynamicResourceInterface{}
 
 		fileInfo := &repository.FileInfo{Data: []byte(`{}`), Path: "alerts/rule.json"}
@@ -269,7 +271,7 @@ func TestReplaceResourceFromFile(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockParser := NewMockParser(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 		deleteClient := &MockDynamicResourceInterface{}
 
 		fileInfo := &repository.FileInfo{Data: []byte(`{}`), Path: "alerts/rule.json"}
@@ -297,7 +299,7 @@ func TestReplaceResourceFromFile(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockParser := NewMockParser(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 
 		fileInfo := &repository.FileInfo{Data: []byte(`{}`), Path: "alerts/rule.json"}
 		repo.On("Read", mock.Anything, "alerts/rule.json", "").Return(fileInfo, nil)
@@ -342,7 +344,7 @@ func TestReplaceResourceFromFileByRef(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockParser := NewMockParser(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 		deleteClient := &MockDynamicResourceInterface{}
 
 		oldFileInfo := &repository.FileInfo{Data: []byte(`{"old": true}`), Path: "alerts/rule.json"}
@@ -423,7 +425,7 @@ func TestReplaceResourceFromFileByRef(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockParser := NewMockParser(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 		deleteClient := &MockDynamicResourceInterface{}
 
 		oldFileInfo := &repository.FileInfo{Data: []byte(`{"old": true}`), Path: "alerts/rule.json"}
@@ -478,7 +480,7 @@ func TestDeleteOldResource(t *testing.T) {
 	t.Run("successful delete", func(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 		mockClient := &MockDynamicResourceInterface{}
 
 		repo.On("Config").Return(replaceRepoConfig())
@@ -500,7 +502,7 @@ func TestDeleteOldResource(t *testing.T) {
 	t.Run("ForResource error is propagated", func(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 
 		mockClients.On("ForResource", mock.Anything, replaceTestGVR).
 			Return(nil, schema.GroupVersionKind{}, fmt.Errorf("unknown resource"))
@@ -516,7 +518,7 @@ func TestDeleteOldResource(t *testing.T) {
 	t.Run("sets correct namespace from repo config", func(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 		mockClient := &MockDynamicResourceInterface{}
 
 		cfg := &provisioning.Repository{
@@ -540,7 +542,7 @@ func TestDeleteOldResource(t *testing.T) {
 	t.Run("ownership check failure wraps error", func(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 		mockClient := &MockDynamicResourceInterface{}
 
 		repo.On("Config").Return(replaceRepoConfig())
@@ -569,7 +571,7 @@ func TestDeleteOldResource(t *testing.T) {
 	t.Run("skips delete when sourcePath points to a different file", func(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 		mockClient := &MockDynamicResourceInterface{}
 
 		repo.On("Config").Return(replaceRepoConfig())
@@ -597,7 +599,7 @@ func TestDeleteOldResource(t *testing.T) {
 	t.Run("proceeds with delete when sourcePath is empty", func(t *testing.T) {
 		repo := repository.NewMockReaderWriter(t)
 		mockClients := NewMockResourceClients(t)
-		mockClients.EXPECT().SupportedResources().Return(SupportedProvisioningResources).Maybe()
+		mockClients.EXPECT().SupportedResources().Return(replaceTestSupported).Maybe()
 		mockClient := &MockDynamicResourceInterface{}
 
 		repo.On("Config").Return(replaceRepoConfig())

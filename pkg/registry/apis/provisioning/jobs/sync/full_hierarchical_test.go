@@ -401,6 +401,7 @@ func TestFullSync_HierarchicalErrorHandling(t *testing.T) { // nolint:gocyclo
 			repo := repository.NewMockRepository(t)
 			repoResources := resources.NewMockRepositoryResources(t)
 			clients := resources.NewMockResourceClients(t)
+			clients.EXPECT().SupportedResources().Return(resources.SupportedProvisioningResources).Maybe()
 			progress := jobs.NewMockJobProgressRecorder(t)
 			compareFn := NewMockCompareFn(t)
 

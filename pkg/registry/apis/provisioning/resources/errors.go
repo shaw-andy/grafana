@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	foldermodel "github.com/grafana/grafana/pkg/services/folder"
@@ -484,6 +485,26 @@ func IsFolderValidationAPIError(err error) bool {
 	}
 
 	return false
+}
+
+// ErrUnsupportedKind is the sentinel for a resource kind that is not an active
+// entry of the configured supported set and so must not be written or deleted
+// by provisioning.
+var ErrUnsupportedKind = errors.New("resource kind is not supported by provisioning")
+
+// UnsupportedKindError is a hard failure rather than a validation warning, so a
+// repository cannot quietly carry objects of kinds provisioning refuses to manage.
+// It maps to 400 Bad Request on the API.
+type UnsupportedKindError struct {
+	GroupKind schema.GroupKind
+}
+
+func (e *UnsupportedKindError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrUnsupportedKind, e.GroupKind)
+}
+
+func (e *UnsupportedKindError) Unwrap() []error {
+	return []error{ErrUnsupportedKind, apierrors.NewBadRequest(e.Error())}
 }
 
 // ErrResourceNotFound is the sentinel for a resource that does not exist in

@@ -134,6 +134,16 @@ func ParseSupportedResources(entries []string) ([]SupportedResource, error) {
 	return out, nil
 }
 
+// CheckActiveKind returns an UnsupportedKindError unless gk is an active entry of supported.
+func CheckActiveKind(supported []SupportedResource, gk schema.GroupKind) error {
+	for _, r := range supported {
+		if r.GroupKind == gk && r.IsActive() {
+			return nil
+		}
+	}
+	return &UnsupportedKindError{GroupKind: gk}
+}
+
 // supportsFolderAnnotation reports whether gvk is a supported, folder-scoped resource that
 // carries the folder header annotation when written.
 func supportsFolderAnnotation(supported []SupportedResource, gvk schema.GroupVersionKind) bool {
@@ -175,7 +185,14 @@ type clientFactory struct {
 //
 //go:generate mockery --name ResourceClients --structname MockResourceClients --inpackage --filename clients_mock.go --with-expecter
 type ResourceClients interface {
+	// ForKind returns a client for a kind that is an active entry of SupportedResources;
+	// any other kind is rejected with ErrUnsupportedKind. Repository files are written
+	// through this client, so it is the allowlist for what a repository can create.
 	ForKind(ctx context.Context, gvk schema.GroupVersionKind) (dynamic.ResourceInterface, schema.GroupVersionResource, error)
+	// ForResource returns a client for any resource, including ones outside
+	// SupportedResources (e.g. users, or resources a repository managed before their
+	// kind was disabled). Callers that mutate on behalf of repository content must
+	// check the returned kind with CheckActiveKind.
 	ForResource(ctx context.Context, gvr schema.GroupVersionResource) (dynamic.ResourceInterface, schema.GroupVersionKind, error)
 	// Folder returns a dynamic client for the folder API. The version is resolved
 	// via discovery (the server's preferred version); the resolved GVK is returned.
@@ -360,6 +377,12 @@ type clientInfo struct {
 // If the kind has a version, it will be used.
 // If the kind does not have a version, the preferred version will be used.
 func (c *resourceClients) ForKind(ctx context.Context, gvk schema.GroupVersionKind) (dynamic.ResourceInterface, schema.GroupVersionResource, error) {
+	// Checked before the cache: ForResource also populates byKind, including for
+	// kinds outside the supported set.
+	if err := CheckActiveKind(c.supportedResources, gvk.GroupKind()); err != nil {
+		return nil, schema.GroupVersionResource{}, err
+	}
+
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
@@ -488,6 +511,10 @@ type multiResourceClients struct {
 // If the kind has a version, it will be used.
 // If the kind does not have a version, the preferred version will be used.
 func (c *multiResourceClients) ForKind(ctx context.Context, gvk schema.GroupVersionKind) (dynamic.ResourceInterface, schema.GroupVersionResource, error) {
+	if err := CheckActiveKind(c.supportedResources, gvk.GroupKind()); err != nil {
+		return nil, schema.GroupVersionResource{}, err
+	}
+
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
