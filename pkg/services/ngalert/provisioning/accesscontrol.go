@@ -44,6 +44,16 @@ func (p *provisioningRuleAccessControl) AuthorizeRuleRead(ctx context.Context, u
 	return nil
 }
 
+// HasRuleReadAccess returns true if the user can read the rule, either because it can read all rules
+// or because it can read rules in the rule's folder.
+func (p *provisioningRuleAccessControl) HasRuleReadAccess(ctx context.Context, user identity.Requester, rule *models.AlertRule) (bool, error) {
+	can, err := p.CanReadAllRules(ctx, user)
+	if err != nil || can {
+		return can, err
+	}
+	return p.HasAccessInFolder(ctx, user, rule)
+}
+
 // AuthorizeRuleGroupRead authorizes the read access to a group of rules for a user.
 // It first checks if the user has permission to read all rules. If yes, it bypasses the authorization.
 // If not, it calls the RuleAccessControlService to authorize access to the rule group.

@@ -657,7 +657,7 @@ func TestRouteGetRuleVersionsByUID(t *testing.T) {
 		require.Empty(t, result)
 	})
 
-	t.Run("Unauthorized if user does not have access to the current rule", func(t *testing.T) {
+	t.Run("NotFound if user does not have access to the current rule", func(t *testing.T) {
 		ruleStore := fakes.NewRuleStore(t)
 		anotherFolder := randFolder()
 		ruleStore.Folders[orgID] = append(ruleStore.Folders[orgID], f, anotherFolder)
@@ -682,7 +682,8 @@ func TestRouteGetRuleVersionsByUID(t *testing.T) {
 		req := createRequestContextWithPerms(orgID, perms, nil)
 		response := createService(ruleStore, nil).RouteGetRuleVersionsByUID(req, ruleKey.UID)
 
-		require.Equal(t, http.StatusForbidden, response.Status())
+		require.Equal(t, http.StatusNotFound, response.Status())
+		require.NotContains(t, string(response.Body()), anotherFolder.UID)
 	})
 }
 

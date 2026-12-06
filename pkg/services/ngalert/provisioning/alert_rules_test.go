@@ -1719,10 +1719,10 @@ func TestGetAlertRule(t *testing.T) {
 		service, _, _, ac := initServiceWithData(t)
 
 		expected := errors.New("test")
-		ac.AuthorizeAccessInFolderFunc = func(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error {
+		ac.HasRuleReadAccessFunc = func(ctx context.Context, user identity.Requester, r *models.AlertRule) (bool, error) {
 			assert.Equal(t, u, user)
-			assert.EqualValues(t, rule, namespaced)
-			return expected
+			assert.EqualValues(t, rule, r)
+			return false, expected
 		}
 
 		_, _, err := service.GetAlertRule(context.Background(), u, rule.UID)
@@ -1730,11 +1730,19 @@ func TestGetAlertRule(t *testing.T) {
 		require.Equal(t, expected, err)
 
 		assert.Len(t, ac.Calls, 1)
-		assert.Equal(t, "AuthorizeRuleRead", ac.Calls[0].Method)
+		assert.Equal(t, "HasRuleReadAccess", ac.Calls[0].Method)
 
 		ac.Calls = nil
-		ac.AuthorizeAccessInFolderFunc = func(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error {
-			return nil
+		ac.HasRuleReadAccessFunc = func(ctx context.Context, user identity.Requester, r *models.AlertRule) (bool, error) {
+			return false, nil
+		}
+
+		_, _, err = service.GetAlertRule(context.Background(), u, rule.UID)
+		require.ErrorIs(t, err, models.ErrAlertRuleNotFound)
+
+		ac.Calls = nil
+		ac.HasRuleReadAccessFunc = func(ctx context.Context, user identity.Requester, r *models.AlertRule) (bool, error) {
+			return true, nil
 		}
 
 		actual, provenance, err := service.GetAlertRule(context.Background(), u, rule.UID)
@@ -3557,16 +3565,27 @@ func TestGetAlertRuleVersions(t *testing.T) {
 		assert.Equal(t, "second", versions[1].Message)
 	})
 
-	t.Run("propagates authorization failure", func(t *testing.T) {
+	t.Run("propagates authorization evaluation failure", func(t *testing.T) {
 		service, ruleStore, _, ac := initService(t)
 		ruleStore.Rules = map[int64][]*models.AlertRule{orgID: {rule}}
 		expected := errors.New("denied")
-		ac.AuthorizeAccessInFolderFunc = func(_ context.Context, _ identity.Requester, _ models.Namespaced) error {
-			return expected
+		ac.HasRuleReadAccessFunc = func(_ context.Context, _ identity.Requester, _ *models.AlertRule) (bool, error) {
+			return false, expected
 		}
 
 		_, err := service.GetAlertRuleVersions(context.Background(), u, rule.UID)
 		require.ErrorIs(t, err, expected)
+	})
+
+	t.Run("returns ErrAlertRuleNotFound for a rule the user cannot read", func(t *testing.T) {
+		service, ruleStore, _, ac := initService(t)
+		ruleStore.Rules = map[int64][]*models.AlertRule{orgID: {rule}}
+		ac.HasRuleReadAccessFunc = func(_ context.Context, _ identity.Requester, _ *models.AlertRule) (bool, error) {
+			return false, nil
+		}
+
+		_, err := service.GetAlertRuleVersions(context.Background(), u, rule.UID)
+		require.ErrorIs(t, err, models.ErrAlertRuleNotFound)
 	})
 
 	t.Run("returns ErrAlertRuleNotFound for unknown rule", func(t *testing.T) {

@@ -930,8 +930,8 @@ func TestGetFolderUIDsForFilter(t *testing.T) {
 			ac.CanReadAllRulesFunc = func(ctx context.Context, requester identity.Requester) (bool, error) {
 				return false, nil
 			}
-			ac.AuthorizeAccessInFolderFunc = func(ctx context.Context, requester identity.Requester, namespaced models.Namespaced) error {
-				return nil
+			ac.HasAccessInFolderFunc = func(ctx context.Context, requester identity.Requester, namespaced models.Namespaced) (bool, error) {
+				return true, nil
 			}
 			loki := createLoki(ac)
 
@@ -943,17 +943,27 @@ func TestGetFolderUIDsForFilter(t *testing.T) {
 			assert.Len(t, ac.Calls, 2)
 			assert.Equal(t, "CanReadAllRules", ac.Calls[0].MethodName)
 			assert.Equal(t, usr, ac.Calls[0].Arguments[1])
-			assert.Equal(t, "AuthorizeAccessInFolder", ac.Calls[1].MethodName)
+			assert.Equal(t, "HasAccessInFolder", ac.Calls[1].MethodName)
 			assert.Equal(t, usr, ac.Calls[1].Arguments[1])
 			assert.Equal(t, rule, ac.Calls[1].Arguments[2])
 
-			t.Run("should fail if unauthorized", func(t *testing.T) {
+			t.Run("should fail if access evaluation fails", func(t *testing.T) {
 				authzErr := errors.New("generic error")
-				ac.AuthorizeAccessInFolderFunc = func(ctx context.Context, requester identity.Requester, namespaced models.Namespaced) error {
-					return authzErr
+				ac.HasAccessInFolderFunc = func(ctx context.Context, requester identity.Requester, namespaced models.Namespaced) (bool, error) {
+					return false, authzErr
 				}
 				result, err = loki.getFolderUIDsForFilter(context.Background(), models.HistoryQuery{OrgID: orgID, RuleUID: rule.UID, SignedInUser: usr})
 				require.ErrorIs(t, err, authzErr)
+			})
+
+			t.Run("should report a rule the user cannot read like a missing rule", func(t *testing.T) {
+				ac.HasAccessInFolderFunc = func(ctx context.Context, requester identity.Requester, namespaced models.Namespaced) (bool, error) {
+					return false, nil
+				}
+				_, deniedErr := loki.getFolderUIDsForFilter(context.Background(), models.HistoryQuery{OrgID: orgID, RuleUID: rule.UID, SignedInUser: usr})
+				require.ErrorIs(t, deniedErr, models.ErrAlertRuleNotFound)
+				_, missingErr := loki.getFolderUIDsForFilter(context.Background(), models.HistoryQuery{OrgID: orgID, RuleUID: "not-found", SignedInUser: usr})
+				require.Equal(t, missingErr.Error(), deniedErr.Error())
 			})
 
 			t.Run("should fail if rule does not exist", func(t *testing.T) {
@@ -968,6 +978,9 @@ func TestGetFolderUIDsForFilter(t *testing.T) {
 					ac := &acfakes.FakeRuleService{}
 					ac.CanReadAllRulesFunc = func(ctx context.Context, requester identity.Requester) (bool, error) {
 						return authBypass, nil
+					}
+					ac.HasAccessInFolderFunc = func(ctx context.Context, requester identity.Requester, namespaced models.Namespaced) (bool, error) {
+						return true, nil
 					}
 					result, err := createLoki(ac).getFolderUIDsForFilter(context.Background(), models.HistoryQuery{OrgID: orgID, RuleUID: rule.UID, SignedInUser: usr})
 					assert.NoError(t, err)
