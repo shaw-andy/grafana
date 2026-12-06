@@ -1,4 +1,5 @@
-import { SceneTimeRange } from '@grafana/scenes';
+import { ConstantVariable, QueryVariable, SceneTimeRange, SceneVariableSet, TextBoxVariable, VizPanel } from '@grafana/scenes';
+import { VariableHide } from '@grafana/schema';
 import { type notifyApp } from 'app/core/reducers/appNotification';
 import {
   getDashboardSnapshotSrv,
@@ -12,6 +13,7 @@ import { DashboardScene } from '../scene/DashboardScene';
 import { DefaultGridLayoutManager } from '../scene/layout-default/DefaultGridLayoutManager';
 import { DashboardInteractions } from '../utils/interactions';
 
+import { ShareSnapshot } from './ShareButton/share-snapshot/ShareSnapshot';
 import {
   formatSnapshotSize,
   getExpireOptions,
@@ -170,6 +172,31 @@ describe('ShareSnapshotTab', () => {
       expect(notification.text).toContain('Snapshot a single panel, shorten the time range');
     });
   });
+
+  describe('constant and text box values', () => {
+    it.each([
+      { schema: 'v1' as const, external: false, panel: false },
+      { schema: 'v1' as const, external: true, panel: false },
+      { schema: 'v1' as const, external: false, panel: true },
+      { schema: 'v2' as const, external: false, panel: false },
+      { schema: 'v2' as const, external: true, panel: false },
+      { schema: 'v2' as const, external: false, panel: true },
+    ])(
+      'leaves them out of the $schema dashboard posted for external=$external panel=$panel',
+      async ({ schema, external, panel }) => {
+        const { tab, panelRef } = buildSnapshotWithSecretVariables(schema);
+        if (panel && panelRef) {
+          tab.setState({ panelRef });
+        }
+
+        await tab.onSnapshotCreate(external);
+
+        const dashboard = createSnapshot.mock.calls[0][0].dashboard;
+        expect(createSnapshot.mock.calls[0][0].external).toBe(external);
+        expectPublishedSnapshotOmitsSecretValues(dashboard);
+      }
+    );
+  });
 });
 
 // Exercises the guard without serializing a payload over the real 16 MiB limit
@@ -194,6 +221,11 @@ function getDispatchedNotification(): AppNotification {
   return (action as ReturnType<typeof notifyApp>).payload;
 }
 
+const CONSTANT_VALUE_PLACEHOLDER = 'CONSTANT_VALUE_PLACEHOLDER';
+const TEXTBOX_VALUE_PLACEHOLDER = 'TEXTBOX_VALUE_PLACEHOLDER';
+const QUERY_DEFINITION = 'metric_query_for_server';
+const QUERY_SELECTION = 'QUERY_SELECTION_web_1';
+
 function buildScene() {
   return new DashboardScene({
     title: 'my dashboard',
@@ -202,6 +234,57 @@ function buildScene() {
     $timeRange: new SceneTimeRange({}),
     body: DefaultGridLayoutManager.fromVizPanels([]),
   });
+}
+
+function buildSnapshotWithSecretVariables(schema: 'v1' | 'v2') {
+  const panel = new VizPanel({ key: 'panel-1', pluginId: 'text', title: 'Panel' });
+  const scene = new DashboardScene(
+    {
+      title: 'my dashboard',
+      uid: 'dash-1',
+      meta: { canEdit: true },
+      $timeRange: new SceneTimeRange({ from: 'now-6h', to: 'now' }),
+      $variables: new SceneVariableSet({
+        variables: [
+          new ConstantVariable({
+            name: 'apiToken',
+            value: CONSTANT_VALUE_PLACEHOLDER,
+            hide: VariableHide.hideVariable,
+          }),
+          new TextBoxVariable({
+            name: 'box',
+            value: TEXTBOX_VALUE_PLACEHOLDER,
+          }),
+          new QueryVariable({
+            name: 'server',
+            query: QUERY_DEFINITION,
+            value: QUERY_SELECTION,
+            text: QUERY_SELECTION,
+            datasource: { uid: 'prom-uid', type: 'prometheus' },
+          }),
+        ],
+      }),
+      body: DefaultGridLayoutManager.fromVizPanels([panel]),
+    },
+    schema
+  );
+
+  if (schema === 'v2') {
+    scene.setInitialSaveModel(undefined, undefined, 'dashboard.grafana.app/v2');
+  }
+
+  const tab = new ShareSnapshot({ dashboardRef: scene.getRef() });
+  scene.setState({ overlay: tab });
+
+  return { tab, panelRef: panel.getRef() };
+}
+
+function expectPublishedSnapshotOmitsSecretValues(dashboard: unknown) {
+  const published = JSON.stringify(dashboard);
+  expect(published).not.toContain(CONSTANT_VALUE_PLACEHOLDER);
+  expect(published).not.toContain(TEXTBOX_VALUE_PLACEHOLDER);
+  expect(published).not.toContain(QUERY_DEFINITION);
+  expect(published).toContain(QUERY_SELECTION);
 }
 
 function buildSnapshotTab() {
