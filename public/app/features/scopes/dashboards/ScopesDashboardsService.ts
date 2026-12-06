@@ -41,8 +41,8 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
       drawerOpened: false,
       dashboards: [],
       scopeNavigations: [],
-      filteredFolders: {},
-      folders: {},
+      filteredFolders: createRecord(),
+      folders: createRecord(),
       forScopeNames: [],
       loading: false,
       searchQuery: '',
@@ -127,35 +127,38 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
       return;
     }
 
+    const rootFolders = getOwnEntry(this.state.folders, '')?.folders;
+    const groups = (activeScopeNavigation.status.groups ?? []).filter((group) => getOwnEntry(rootFolders, group));
+
     // Check if the activeScopeNavigation is in a folder that is already expanded
-    if (activeScopeNavigation.status.groups) {
-      for (const group of activeScopeNavigation.status.groups) {
-        if (this.state.folders[''].folders[group].expanded) {
-          return;
-        }
-      }
+    if (groups.some((group) => getOwnEntry(rootFolders, group)?.expanded)) {
+      return;
     }
 
     // Expand the first group, as we don't know which one to prioritize
-    if (activeScopeNavigation.status.groups) {
-      this.updateFolder(['', activeScopeNavigation.status.groups[0]], true);
+    if (groups.length > 0) {
+      this.updateFolder(['', groups[0]], true);
     }
   };
 
   public updateFolder = (path: string[], expanded: boolean) => {
-    let folders = { ...this.state.folders };
-    let filteredFolders = { ...this.state.filteredFolders };
-    let currentLevelFolders: SuggestedNavigationsFoldersMap = folders;
-    let currentLevelFilteredFolders: SuggestedNavigationsFoldersMap = filteredFolders;
+    let folders = copyRecord(this.state.folders);
+    let filteredFolders = copyRecord(this.state.filteredFolders);
+    let currentLevelFolders: SuggestedNavigationsFoldersMap | undefined = folders;
+    let currentLevelFilteredFolders: SuggestedNavigationsFoldersMap | undefined = filteredFolders;
 
     for (let idx = 0; idx < path.length - 1; idx++) {
-      currentLevelFolders = currentLevelFolders[path[idx]].folders;
-      currentLevelFilteredFolders = currentLevelFilteredFolders[path[idx]].folders;
+      currentLevelFolders = getOwnEntry(currentLevelFolders, path[idx])?.folders;
+      currentLevelFilteredFolders = getOwnEntry(currentLevelFilteredFolders, path[idx])?.folders;
     }
 
     const name = path[path.length - 1];
-    const currentFolder = currentLevelFolders[name];
-    const currentFilteredFolder = currentLevelFilteredFolders[name];
+    const currentFolder = getOwnEntry(currentLevelFolders, name);
+    const currentFilteredFolder = getOwnEntry(currentLevelFilteredFolders, name);
+
+    if (!currentFolder || !currentFilteredFolder) {
+      return;
+    }
 
     currentFolder.expanded = expanded;
     currentFilteredFolder.expanded = expanded;
@@ -226,19 +229,23 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
     }
 
     // Get the current state and navigate to the target folder
-    let folders = { ...this.state.folders };
-    let filteredFolders = { ...this.state.filteredFolders };
-    let currentLevelFolders: SuggestedNavigationsFoldersMap = folders;
-    let currentLevelFilteredFolders: SuggestedNavigationsFoldersMap = filteredFolders;
+    let folders = copyRecord(this.state.folders);
+    let filteredFolders = copyRecord(this.state.filteredFolders);
+    let currentLevelFolders: SuggestedNavigationsFoldersMap | undefined = folders;
+    let currentLevelFilteredFolders: SuggestedNavigationsFoldersMap | undefined = filteredFolders;
 
     for (let idx = 0; idx < path.length - 1; idx++) {
-      currentLevelFolders = currentLevelFolders[path[idx]].folders;
-      currentLevelFilteredFolders = currentLevelFilteredFolders[path[idx]].folders;
+      currentLevelFolders = getOwnEntry(currentLevelFolders, path[idx])?.folders;
+      currentLevelFilteredFolders = getOwnEntry(currentLevelFilteredFolders, path[idx])?.folders;
     }
 
     const name = path[path.length - 1];
-    const currentFolder = currentLevelFolders[name];
-    const currentFilteredFolder = currentLevelFilteredFolders[name];
+    const currentFolder = getOwnEntry(currentLevelFolders, name);
+    const currentFilteredFolder = getOwnEntry(currentLevelFilteredFolders, name);
+
+    if (!currentFolder || !currentFilteredFolder) {
+      return;
+    }
 
     // Clear loading state
     currentFolder.loading = false;
@@ -248,18 +255,18 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
     if (subScopeFolders) {
       // Take items from the root of the grouped structure
       const rootSubScopeFolder = subScopeFolders[''];
-      currentFolder.folders = { ...currentFolder.folders, ...rootSubScopeFolder.folders };
-      currentFolder.suggestedNavigations = {
-        ...currentFolder.suggestedNavigations,
-        ...rootSubScopeFolder.suggestedNavigations,
-      };
+      currentFolder.folders = copyRecord(currentFolder.folders, rootSubScopeFolder.folders);
+      currentFolder.suggestedNavigations = copyRecord(
+        currentFolder.suggestedNavigations,
+        rootSubScopeFolder.suggestedNavigations
+      );
 
       // Also update filtered folders
-      currentFilteredFolder.folders = { ...currentFilteredFolder.folders, ...rootSubScopeFolder.folders };
-      currentFilteredFolder.suggestedNavigations = {
-        ...currentFilteredFolder.suggestedNavigations,
-        ...rootSubScopeFolder.suggestedNavigations,
-      };
+      currentFilteredFolder.folders = copyRecord(currentFilteredFolder.folders, rootSubScopeFolder.folders);
+      currentFilteredFolder.suggestedNavigations = copyRecord(
+        currentFilteredFolder.suggestedNavigations,
+        rootSubScopeFolder.suggestedNavigations
+      );
 
       this.updateState({ folders, filteredFolders });
 
@@ -272,11 +279,11 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
 
   // Helper to get a folder at a given path
   private getFolder = (path: string[]): SuggestedNavigationsFolder | undefined => {
-    let folder: SuggestedNavigationsFoldersMap = this.state.folders;
+    let folder: SuggestedNavigationsFoldersMap | undefined = this.state.folders;
     for (let i = 0; i < path.length - 1; i++) {
-      folder = folder[path[i]]?.folders ?? {};
+      folder = getOwnEntry(folder, path[i])?.folders;
     }
-    return folder[path[path.length - 1]];
+    return getOwnEntry(folder, path[path.length - 1]);
   };
 
   public changeSearchQuery = (searchQuery: string) => {
@@ -299,8 +306,8 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
     if (forScopeNames.length === 0) {
       this.updateState({
         dashboards: [],
-        filteredFolders: {},
-        folders: {},
+        filteredFolders: createRecord(),
+        folders: createRecord(),
         forScopeNames: [],
         loading: false,
         drawerOpened: false,
@@ -316,8 +323,21 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
       : await this.apiClient.fetchDashboards(forScopeNames);
 
     if (isEqual(this.state.forScopeNames, forScopeNames)) {
-      const folders = this.groupSuggestedItems(res);
-      const filteredFolders = this.filterFolders(folders, this.state.searchQuery);
+      let folders: SuggestedNavigationsFoldersMap;
+      let filteredFolders: SuggestedNavigationsFoldersMap;
+      try {
+        folders = this.groupSuggestedItems(res);
+        filteredFolders = this.filterFolders(folders, this.state.searchQuery);
+      } catch (error) {
+        this.updateState({
+          scopeNavigations: [],
+          filteredFolders: createRecord(),
+          folders: createRecord(),
+          loading: false,
+          drawerOpened: false,
+        });
+        return;
+      }
 
       this.updateState({
         scopeNavigations: res,
@@ -354,13 +374,12 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
     const currentPath = locationService.getLocation().pathname;
     const isCurrentDashboard = currentPath.startsWith('/d/');
 
-    const folders: SuggestedNavigationsFoldersMap = {
-      '': {
-        title: '',
-        expanded: true,
-        folders: {},
-        suggestedNavigations: {},
-      },
+    const folders = createRecord<SuggestedNavigationsFolder>();
+    folders[''] = {
+      title: '',
+      expanded: true,
+      folders: createRecord(),
+      suggestedNavigations: createRecord(),
     };
 
     // Process navigations
@@ -387,14 +406,18 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
         if (
           'dashboard' in navigation.spec &&
           'dashboardTitle' in navigation.status &&
-          !target[navigation.spec.dashboard]
+          !getOwnEntry(target, navigation.spec.dashboard)
         ) {
           target[navigation.spec.dashboard] = {
             url: '/d/' + navigation.spec.dashboard,
             title: navigation.status.dashboardTitle,
             id: navigation.spec.dashboard,
           };
-        } else if ('url' in navigation.spec && 'title' in navigation.status && !target[navigation.spec.url]) {
+        } else if (
+          'url' in navigation.spec &&
+          'title' in navigation.status &&
+          !getOwnEntry(target, navigation.spec.url)
+        ) {
           target[navigation.spec.url] = {
             title: navigation.status.title || navigation.metadata.name,
             url: navigation.spec.url,
@@ -415,7 +438,8 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
         // Create a separate folder for each item, using a unique key
         // All folders with the same subScope will load the same content when expanded
         const folderKey = `${subScope}-${navigation.metadata.name}`;
-        if (!rootNode.folders[folderKey]) {
+        let subScopeFolder = getOwnEntry(rootNode.folders, folderKey);
+        if (!subScopeFolder) {
           let disableSubScopeSelection: ScopeNavigationSpec['disableSubScopeSelection'] = undefined;
           if ('disableSubScopeSelection' in navigation.spec) {
             disableSubScopeSelection = navigation.spec.disableSubScopeSelection;
@@ -424,18 +448,19 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
           if ('preLoadSubScopeChildren' in navigation.spec) {
             preLoadSubScopeChildren = navigation.spec.preLoadSubScopeChildren;
           }
-          rootNode.folders[folderKey] = {
+          subScopeFolder = {
             title: navigationTitle,
             expanded,
-            folders: {},
-            suggestedNavigations: {},
+            folders: createRecord(),
+            suggestedNavigations: createRecord(),
             subScopeName: subScope,
             disableSubScopeSelection,
             preLoadSubScopeChildren,
           };
+          rootNode.folders[folderKey] = subScopeFolder;
         }
-        if (expanded && !rootNode.folders[folderKey].expanded) {
-          rootNode.folders[folderKey].expanded = true;
+        if (expanded && !subScopeFolder.expanded) {
+          subScopeFolder.expanded = true;
         }
         // Don't add the navigation item - it only creates/updates the folder
       } else {
@@ -445,20 +470,22 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
           // Each group gets the item separately, not nested
           groups.forEach((group) => {
             if (group) {
-              if (!rootNode.folders[group]) {
-                rootNode.folders[group] = {
+              let groupFolder = getOwnEntry(rootNode.folders, group);
+              if (!groupFolder) {
+                groupFolder = {
                   title: group,
                   expanded,
-                  folders: {},
-                  suggestedNavigations: {},
+                  folders: createRecord(),
+                  suggestedNavigations: createRecord(),
                 };
+                rootNode.folders[group] = groupFolder;
               }
-              if (expanded && !rootNode.folders[group].expanded) {
-                rootNode.folders[group].expanded = true;
+              if (expanded && !groupFolder.expanded) {
+                groupFolder.expanded = true;
               }
 
               // Add the navigation item directly to the group folder
-              addNavigationToTarget(rootNode.folders[group].suggestedNavigations);
+              addNavigationToTarget(groupFolder.suggestedNavigations);
             } else {
               // Empty string group means add to root folder
               addNavigationToTarget(rootNode.suggestedNavigations);
@@ -477,7 +504,7 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
   public filterFolders = (folders: SuggestedNavigationsFoldersMap, query: string): SuggestedNavigationsFoldersMap => {
     query = (query ?? '').toLowerCase();
 
-    return Object.entries(folders).reduce<SuggestedNavigationsFoldersMap>((acc, [folderId, folder]) => {
+    return Object.entries(folders).reduce((acc, [folderId, folder]) => {
       // If folder matches the query, we show everything inside
       if (folder.title.toLowerCase().includes(query)) {
         acc[folderId] = {
@@ -499,12 +526,12 @@ export class ScopesDashboardsService extends ScopesServiceBase<ScopesDashboardsS
           ...folder,
           expanded: true,
           folders: filteredFolders,
-          suggestedNavigations: Object.fromEntries(filteredNavigations),
+          suggestedNavigations: copyRecord(Object.fromEntries(filteredNavigations)),
         };
       }
 
       return acc;
-    }, {});
+    }, createRecord<SuggestedNavigationsFolder>());
   };
 
   public toggleDrawer = () => this.updateState({ drawerOpened: !this.state.drawerOpened });
@@ -532,7 +559,7 @@ export function filterItemsWithSubScopesInPath(
   // Traverse the path and collect all subScope names
   let currentLevelFolders: SuggestedNavigationsFoldersMap = folders;
   for (const folderKey of path) {
-    const folder = currentLevelFolders[folderKey];
+    const folder = getOwnEntry(currentLevelFolders, folderKey);
     if (folder?.subScopeName) {
       subScopesInPath.add(folder.subScopeName);
     }
@@ -548,4 +575,19 @@ export function filterItemsWithSubScopesInPath(
     const itemSubScope = 'subScope' in item.spec ? item.spec.subScope : undefined;
     return !itemSubScope || !subScopesInPath.has(itemSubScope);
   });
+}
+
+// Folder and navigation maps are keyed by names taken from scope navigation and binding statuses, so they must
+// not inherit from Object.prototype: names like `__proto__` or `constructor` would otherwise resolve to inherited
+// values instead of missing entries, and assigning `__proto__` would replace the map's prototype.
+function createRecord<T>(): Record<string, T> {
+  return Object.create(null);
+}
+
+function copyRecord<T>(...sources: Array<Record<string, T>>): Record<string, T> {
+  return Object.assign(createRecord<T>(), ...sources);
+}
+
+function getOwnEntry<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+  return record && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }
