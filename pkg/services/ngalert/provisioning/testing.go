@@ -117,6 +117,7 @@ type fakeRuleAccessControlService struct {
 	CanReadAllRulesFunc            func(ctx context.Context, user identity.Requester) (bool, error)
 	CanWriteAllRulesFunc           func(ctx context.Context, user identity.Requester) (bool, error)
 	HasAccessInFolderFunc          func(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
+	HasRuleReadAccessFunc          func(ctx context.Context, user identity.Requester, rule *models.AlertRule) (bool, error)
 }
 
 func (s *fakeRuleAccessControlService) RecordCall(method string, args ...interface{}) {
@@ -145,6 +146,14 @@ func (s *fakeRuleAccessControlService) AuthorizeRuleRead(ctx context.Context, us
 		return s.AuthorizeAccessInFolderFunc(ctx, user, rule)
 	}
 	return nil
+}
+
+func (s *fakeRuleAccessControlService) HasRuleReadAccess(ctx context.Context, user identity.Requester, rule *models.AlertRule) (bool, error) {
+	s.RecordCall("HasRuleReadAccess", ctx, user, rule)
+	if s.HasRuleReadAccessFunc != nil {
+		return s.HasRuleReadAccessFunc(ctx, user, rule)
+	}
+	return true, nil
 }
 
 func (s *fakeRuleAccessControlService) AuthorizeRuleGroupWrite(ctx context.Context, user identity.Requester, change *store.GroupDelta) error {

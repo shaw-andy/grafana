@@ -783,7 +783,8 @@ func shouldValidate(delta store.RuleDelta) bool {
 }
 
 // getAuthorizedRuleByUid fetches the rule by uid and checks whether the user is authorized to read it.
-// Returns rule identified by provided UID or ErrAuthorization if user is not authorized to access the rule.
+// Returns ErrAlertRuleNotFound both when the rule does not exist and when the user cannot read the rule's folder,
+// so that the response does not reveal the existence or the folder of rules the user cannot access.
 func (srv RulerSrv) getAuthorizedRuleByUid(ctx context.Context, c *contextmodel.ReqContext, ruleUID string) (ngmodels.AlertRule, error) {
 	q := ngmodels.GetAlertRuleByUIDQuery{
 		UID:   ruleUID,
@@ -794,8 +795,13 @@ func (srv RulerSrv) getAuthorizedRuleByUid(ctx context.Context, c *contextmodel.
 	if err != nil {
 		return ngmodels.AlertRule{}, err
 	}
-	if err := srv.authz.AuthorizeAccessInFolder(ctx, c.SignedInUser, rule); err != nil {
+	canRead, err := srv.authz.HasAccessInFolder(ctx, c.SignedInUser, rule)
+	if err != nil {
 		return ngmodels.AlertRule{}, err
+	}
+	if !canRead {
+		srv.log.FromContext(ctx).Debug("User is not authorized to read the rule's folder", "rule_uid", rule.UID, "folder_uid", rule.NamespaceUID)
+		return ngmodels.AlertRule{}, ngmodels.ErrAlertRuleNotFound
 	}
 	return *rule, nil
 }

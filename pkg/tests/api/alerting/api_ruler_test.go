@@ -322,19 +322,24 @@ func TestIntegrationAlertRulePermissions(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, status)
 		})
 
-		t.Run("Export single rule", func(t *testing.T) {
+		t.Run("Export single rule responds as if the rule does not exist", func(t *testing.T) {
 			uid := allRules["folder2"][0].Rules[0].GrafanaManagedAlert.UID
-			status, _ := apiClient.ExportRulesWithStatus(t, &apimodels.AlertRulesExportParameters{
+			status, body := apiClient.ExportRulesWithStatus(t, &apimodels.AlertRulesExportParameters{
 				ExportQueryParams: apimodels.ExportQueryParams{Format: "json"},
 				RuleUID:           uid,
 			})
-			require.Equal(t, http.StatusForbidden, status)
+			missingStatus, missingBody := apiClient.ExportRulesWithStatus(t, &apimodels.AlertRulesExportParameters{
+				ExportQueryParams: apimodels.ExportQueryParams{Format: "json"},
+				RuleUID:           "does-not-exist",
+			})
+			require.Equal(t, missingStatus, status)
+			require.Equal(t, missingBody, body)
 		})
 
-		t.Run("Versions of rule", func(t *testing.T) {
+		t.Run("Versions of rule responds as if the rule does not exist", func(t *testing.T) {
 			uid := allRules["folder2"][0].Rules[0].GrafanaManagedAlert.UID
 			_, status, raw := apiClient.GetRuleVersionsWithStatus(t, uid)
-			require.Equalf(t, http.StatusForbidden, status, "Expected status 403, got %d: %s", status, raw)
+			require.Equalf(t, http.StatusNotFound, status, "Expected status 404, got %d: %s", status, raw)
 		})
 
 		t.Run("when all permissions are revoked", func(t *testing.T) {
@@ -688,13 +693,18 @@ func TestIntegrationAlertRuleNestedPermissions(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, status)
 		})
 
-		t.Run("Export single rule", func(t *testing.T) {
+		t.Run("Export single rule responds as if the rule does not exist", func(t *testing.T) {
 			uid := allRules["folder2"][0].Rules[0].GrafanaManagedAlert.UID
-			status, _ := apiClient.ExportRulesWithStatus(t, &apimodels.AlertRulesExportParameters{
+			status, body := apiClient.ExportRulesWithStatus(t, &apimodels.AlertRulesExportParameters{
 				ExportQueryParams: apimodels.ExportQueryParams{Format: "json"},
 				RuleUID:           uid,
 			})
-			require.Equal(t, http.StatusForbidden, status)
+			missingStatus, missingBody := apiClient.ExportRulesWithStatus(t, &apimodels.AlertRulesExportParameters{
+				ExportQueryParams: apimodels.ExportQueryParams{Format: "json"},
+				RuleUID:           "does-not-exist",
+			})
+			require.Equal(t, missingStatus, status)
+			require.Equal(t, missingBody, body)
 		})
 
 		t.Run("when all permissions are revoked", func(t *testing.T) {

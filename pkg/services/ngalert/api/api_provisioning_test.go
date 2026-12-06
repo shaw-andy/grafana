@@ -2396,7 +2396,11 @@ func createTestEnv(t *testing.T, testConfig string) testEnvironment {
 		*/
 	}
 
-	ruleAuthz := &fakes.FakeRuleService{}
+	ruleAuthz := &fakes.FakeRuleService{
+		HasAccessInFolderFunc: func(context.Context, identity.Requester, models.Namespaced) (bool, error) {
+			return true, nil
+		},
+	}
 
 	features := featuremgmt.WithFeatures()
 

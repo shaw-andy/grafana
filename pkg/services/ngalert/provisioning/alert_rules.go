@@ -25,7 +25,7 @@ import (
 type ruleAccessControlService interface {
 	AuthorizeRuleGroupRead(ctx context.Context, user identity.Requester, rules models.RulesGroup) error
 	AuthorizeRuleGroupWrite(ctx context.Context, user identity.Requester, change *store.GroupDelta) error
-	AuthorizeRuleRead(ctx context.Context, user identity.Requester, rule *models.AlertRule) error
+	HasRuleReadAccess(ctx context.Context, user identity.Requester, rule *models.AlertRule) (bool, error)
 	// CanReadAllRules returns true if the user has full access to read rules via provisioning API and bypass regular checks
 	CanReadAllRules(ctx context.Context, user identity.Requester) (bool, error)
 	// CanWriteAllRules returns true if the user has full access to write rules via provisioning API and bypass regular checks
@@ -366,8 +366,15 @@ func (service *AlertRuleService) getAlertRuleAuthorized(ctx context.Context, use
 	if err != nil {
 		return models.AlertRule{}, err
 	}
-	if err := service.authz.AuthorizeRuleRead(ctx, user, rule); err != nil {
+	// A rule the user cannot read is reported exactly like a missing one, so the response
+	// reveals neither its existence nor its folder.
+	canRead, err := service.authz.HasRuleReadAccess(ctx, user, rule)
+	if err != nil {
 		return models.AlertRule{}, err
+	}
+	if !canRead {
+		service.log.FromContext(ctx).Debug("User is not authorized to read the rule's folder", "rule_uid", rule.UID, "folder_uid", rule.NamespaceUID)
+		return models.AlertRule{}, models.ErrAlertRuleNotFound
 	}
 	return *rule, nil
 }
