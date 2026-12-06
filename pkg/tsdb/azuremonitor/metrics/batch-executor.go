@@ -14,6 +14,47 @@ import (
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/types"
 )
 
+// maxMetricsCallsPerQuery caps how many upstream Azure Monitor metrics requests
+// a single query may start, whether it fans out per resource (non-batchable
+// queries) or splits into several Metrics Batch API requests. Template
+// variables can expand one query into an arbitrary number of resources, so
+// without this cap a single query could start an unbounded number of calls
+// against the datasource's shared Azure quota.
+const maxMetricsCallsPerQuery = 20
+
+func tooManyMetricsCallsError(refID string) error {
+	return backend.DownstreamError(fmt.Errorf(
+		"query %q needs more than %d Azure Monitor metrics requests; only the first %d were run. Select fewer resources or narrow the template variables",
+		refID, maxMetricsCallsPerQuery, maxMetricsCallsPerQuery))
+}
+
+// limitBatchesPerQuery keeps a batch only while at least one query it serves
+// has been part of fewer than maxMetricsCallsPerQuery kept batches, so the
+// number of kept batches is at most maxMetricsCallsPerQuery per distinct RefID.
+// The remaining batches are returned as dropped and must not be executed.
+func limitBatchesPerQuery(batches []Batch) (kept, dropped []Batch) {
+	calls := make(map[string]int)
+	for _, b := range batches {
+		refIDs := make(map[string]struct{}, len(b.Queries))
+		keep := false
+		for _, q := range b.Queries {
+			refIDs[q.RefID] = struct{}{}
+			if calls[q.RefID] < maxMetricsCallsPerQuery {
+				keep = true
+			}
+		}
+		if !keep {
+			dropped = append(dropped, b)
+			continue
+		}
+		for refID := range refIDs {
+			calls[refID]++
+		}
+		kept = append(kept, b)
+	}
+	return kept, dropped
+}
+
 // isBatchableModel reports whether a query model can be sent to the Metrics
 // Batch API. Queries that use a custom namespace (custom metrics, Application
 // Insights custom telemetry) or a Guest OS / Windows Azure Diagnostics (WAD)
@@ -311,6 +352,11 @@ func (e *AzureMonitorDatasource) executeBatchTimeSeriesQuery(ctx context.Context
 			}
 			e.Logger.Debug("split non-batchable query", "refID", query.RefID, "numSubQueries", len(subQueries))
 			var subErrs []error
+			if len(subQueries) > maxMetricsCallsPerQuery {
+				e.Logger.Warn("non-batchable query exceeds the per-query metrics request cap; truncating", "refID", query.RefID, "numSubQueries", len(subQueries), "max", maxMetricsCallsPerQuery)
+				subErrs = append(subErrs, tooManyMetricsCallsError(query.RefID))
+				subQueries = subQueries[:maxMetricsCallsPerQuery]
+			}
 			for i, subQuery := range subQueries {
 				azureQuery, err := e.buildQuery(subQuery, dsInfo)
 				if err != nil {
@@ -357,7 +403,15 @@ func (e *AzureMonitorDatasource) executeBatchTimeSeriesQuery(ctx context.Context
 	}
 
 	// Group into batches and execute all in parallel.
-	batches := createBatches(groupQueriesForBatch(azureQueries), dataPlaneURL)
+	batches, dropped := limitBatchesPerQuery(createBatches(groupQueriesForBatch(azureQueries), dataPlaneURL))
+	for _, b := range dropped {
+		for _, q := range b.Queries {
+			attachErr(result, q.RefID, tooManyMetricsCallsError(q.RefID))
+		}
+	}
+	if len(dropped) > 0 {
+		e.Logger.Warn("batch queries exceed the per-query metrics request cap; truncating", "numBatches", len(batches)+len(dropped), "numDropped", len(dropped), "max", maxMetricsCallsPerQuery)
+	}
 	batchResults := executeBatchRequests(ctx, batches, batchClient)
 
 	// When a batch fails with a retryable error, fall back to re-fetching that batch's

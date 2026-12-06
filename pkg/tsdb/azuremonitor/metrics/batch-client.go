@@ -25,7 +25,7 @@ const batchAPIVersion = "2023-10-01"
 var validRegionRe = regexp.MustCompile(`^[a-zA-Z0-9]*$`)
 
 // maxConcurrentBatches limits how many Metrics Batch API requests run in parallel.
-const maxConcurrentBatches = 10
+const maxConcurrentBatches = 5
 
 // maxBatchResponseBodyBytes caps how much of a batch response body is read into
 // memory, guarding against unexpectedly large or malicious responses.
