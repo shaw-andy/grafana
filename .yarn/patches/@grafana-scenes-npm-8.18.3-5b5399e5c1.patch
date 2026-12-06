@@ -1,0 +1,34 @@
+diff --git a/dist/esm/variables/variants/MultiValueVariable.js b/dist/esm/variables/variants/MultiValueVariable.js
+index 1ead72e4a66ecbe768b781e2f3686c760fb130d7..37f3a922ca2c1be471b491f477af60b59f21faab 100644
+--- a/dist/esm/variables/variants/MultiValueVariable.js
++++ b/dist/esm/variables/variants/MultiValueVariable.js
+@@ -107,10 +107,11 @@ const _MultiValueVariable = class _MultiValueVariable extends SceneObjectBase {
+   /**
+    * Values set by initial URL sync needs to survive the next validation and update.
+    * This function can intercept and make sure those values are preserved.
++   * When custom values are disabled, a URL value that is not one of the options must not survive.
+    */
+   interceptStateUpdateAfterValidation(stateUpdate) {
+     const isAllValueFix = stateUpdate.value === ALL_VARIABLE_VALUE && this.state.text === ALL_VARIABLE_TEXT;
+-    if (this.skipNextValidation && stateUpdate.value !== this.state.value && stateUpdate.text !== this.state.text && !isAllValueFix) {
++    if (this.skipNextValidation && this.state.allowCustomValue !== false && stateUpdate.value !== this.state.value && stateUpdate.text !== this.state.text && !isAllValueFix) {
+       stateUpdate.value = this.state.value;
+       stateUpdate.text = this.state.text;
+     }
+diff --git a/dist/index.js b/dist/index.js
+index 907aa6b3c775a05b8eedfa7eed3ba274cdf78f45..b13c42c1e180e6251f264bd999b28e748098fa01 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1920,10 +1920,11 @@ const _MultiValueVariable = class _MultiValueVariable extends SceneObjectBase {
+   /**
+    * Values set by initial URL sync needs to survive the next validation and update.
+    * This function can intercept and make sure those values are preserved.
++   * When custom values are disabled, a URL value that is not one of the options must not survive.
+    */
+   interceptStateUpdateAfterValidation(stateUpdate) {
+     const isAllValueFix = stateUpdate.value === ALL_VARIABLE_VALUE && this.state.text === ALL_VARIABLE_TEXT;
+-    if (this.skipNextValidation && stateUpdate.value !== this.state.value && stateUpdate.text !== this.state.text && !isAllValueFix) {
++    if (this.skipNextValidation && this.state.allowCustomValue !== false && stateUpdate.value !== this.state.value && stateUpdate.text !== this.state.text && !isAllValueFix) {
+       stateUpdate.value = this.state.value;
+       stateUpdate.text = this.state.text;
+     }

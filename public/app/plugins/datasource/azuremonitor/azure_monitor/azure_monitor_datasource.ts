@@ -28,7 +28,13 @@ import {
   type Subscription,
   TablePlan,
 } from '../types/types';
-import { fetchAllArmPages, replaceTemplateVariables, routeNames } from '../utils/common';
+import {
+  fetchAllArmPages,
+  MAX_TEMPLATE_VARIABLE_EXPANSION,
+  notifyTemplateVariableExpansionTruncated,
+  replaceTemplateVariables,
+  routeNames,
+} from '../utils/common';
 import migrateQuery from '../utils/migrateQuery';
 
 import ResponseParser from './response_parser';
@@ -164,9 +170,16 @@ export default class AzureMonitorDatasource extends DataSourceWithBackend<
           let expanded = [rawValue];
           for (const variable of uniqueVariables) {
             const values = variable.value.split(',');
-            expanded = expanded.flatMap((expression) =>
-              values.map((value) => expression.replaceAll(variable.match, value))
-            );
+            const next: string[] = [];
+            for (let i = 0; i < expanded.length && next.length < MAX_TEMPLATE_VARIABLE_EXPANSION; i++) {
+              for (let j = 0; j < values.length && next.length < MAX_TEMPLATE_VARIABLE_EXPANSION; j++) {
+                next.push(expanded[i].replaceAll(variable.match, values[j]));
+              }
+            }
+            if (next.length < expanded.length * values.length) {
+              notifyTemplateVariableExpansionTruncated();
+            }
+            expanded = next;
           }
           return expanded;
         });
