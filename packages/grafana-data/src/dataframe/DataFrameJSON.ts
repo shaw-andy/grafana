@@ -126,6 +126,12 @@ const ENTITY_MAP: Record<keyof FieldValueEntityLookup, number | undefined> = {
 };
 
 /**
+ * Padding grows with fields × rows rather than with the size of the input, so frames that
+ * would need more padding than this, and more than the values they already hold, are rejected.
+ */
+const MAX_PADDING_VALUES = 1_000_000;
+
+/**
  * @internal use locally
  */
 export function decodeFieldValueEntities(lookup: FieldValueEntityLookup, values: FieldValues) {
@@ -170,10 +176,40 @@ export function dataFrameFromJSON(dto: DataFrameJSON): DataFrame {
     throw new Error('JSON needs a fields definition');
   }
 
+  const values: unknown[] | undefined = data?.values;
+  if (data && !Array.isArray(values)) {
+    throw new Error('JSON data values must be an array');
+  }
+
   // Find the longest field length
-  const length = data ? data.values.reduce((max, vals) => Math.max(max, vals.length), 0) : 0;
+  let length = 0;
+  let valueCount = 0;
+  for (const vals of values ?? []) {
+    if (!Array.isArray(vals)) {
+      throw new Error('JSON field values must be arrays');
+    }
+    length = Math.max(length, vals.length);
+    valueCount += vals.length;
+  }
+
+  const buffers: FieldValues[] = schema.fields.map((_, index) => {
+    if (!values) {
+      return [];
+    }
+    const buffer = values[index];
+    if (!Array.isArray(buffer)) {
+      throw new Error('JSON field values must be arrays');
+    }
+    return buffer;
+  });
+
+  const padding = buffers.reduce((sum, buffer) => sum + (length - buffer.length), 0);
+  if (padding > Math.max(valueCount, MAX_PADDING_VALUES)) {
+    throw new Error('JSON field values differ too much in length');
+  }
+
   const fields = schema.fields.map((f, index) => {
-    let buffer = data ? data.values[index] : [];
+    let buffer = buffers[index];
     let origLen = buffer.length;
     let type = f.type;
 
