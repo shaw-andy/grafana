@@ -215,6 +215,10 @@ export class StreamingDataFrame implements DataFrame {
   push(msg: DataFrameJSON): StreamPacketInfo {
     const { schema, data } = msg;
 
+    if (data && !(Array.isArray(data.values) && data.values.every((vals) => Array.isArray(vals)))) {
+      throw new Error('push message values must be arrays');
+    }
+
     this.packetInfo.number++;
     this.packetInfo.length = 0;
     this.packetInfo.schemaChanged = false;
