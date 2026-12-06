@@ -52,6 +52,7 @@ import {
   defaultFieldConfig,
   defaultDataQueryKind,
   type SwitchVariableKind,
+  type VariableKind,
   defaultDashboardLinkType,
   defaultDashboardLink,
   type Preferences,
@@ -841,23 +842,44 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
     spec.annotations = trimedAnnotations;
   }
 
-  if (spec.variables) {
-    spec.variables.forEach((variable) => {
-      if ('query' in variable.spec) {
-        variable.spec.query = '';
-      }
-      if ('options' in variable.spec && 'current' in variable.spec) {
-        variable.spec.options =
-          variable.spec.current && !isEmptyObject(variable.spec.current) ? [variable.spec.current] : [];
-      }
-
-      if ('refresh' in variable.spec) {
-        variable.spec.refresh = 'never';
-      }
-    });
-  }
+  trimVariablesForSnapshot(spec.variables);
+  trimSectionVariablesForSnapshot(spec.layout);
 
   return spec;
+}
+
+function trimVariablesForSnapshot(variables?: VariableKind[]) {
+  variables?.forEach((variable) => {
+    // Constant and text box variables store their query as the selected value, so current must go too
+    if (variable.kind === 'ConstantVariable' || variable.kind === 'TextVariable') {
+      variable.spec.current = { text: '', value: '' };
+    }
+    if ('query' in variable.spec) {
+      variable.spec.query = '';
+    }
+    if ('options' in variable.spec && 'current' in variable.spec) {
+      variable.spec.options =
+        variable.spec.current && !isEmptyObject(variable.spec.current) ? [variable.spec.current] : [];
+    }
+
+    if ('refresh' in variable.spec) {
+      variable.spec.refresh = 'never';
+    }
+  });
+}
+
+function trimSectionVariablesForSnapshot(layout?: DashboardV2Spec['layout']) {
+  if (layout?.kind === 'RowsLayout') {
+    for (const row of layout.spec.rows ?? []) {
+      trimVariablesForSnapshot(row.spec.variables);
+      trimSectionVariablesForSnapshot(row.spec.layout);
+    }
+  } else if (layout?.kind === 'TabsLayout') {
+    for (const tab of layout.spec.tabs ?? []) {
+      trimVariablesForSnapshot(tab.spec.variables);
+      trimSectionVariablesForSnapshot(tab.spec.layout);
+    }
+  }
 }
 
 // Function to know if the dashboard transformed is a valid DashboardV2Spec

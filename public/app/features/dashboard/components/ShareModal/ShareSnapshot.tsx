@@ -172,6 +172,10 @@ export class ShareSnapshot extends PureComponent<Props, State> {
 
     // remove template queries
     dash.getVariables().forEach((variable) => {
+      // Constant and text box variables store their query as the selected value, so current must go too
+      if (variable.type === 'constant' || variable.type === 'textbox') {
+        variable.current = { text: '', value: '', selected: true };
+      }
       if ('query' in variable) {
         variable.query = '';
       }
