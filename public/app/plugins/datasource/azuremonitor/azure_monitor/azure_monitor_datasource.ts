@@ -28,7 +28,7 @@ import {
   type Subscription,
   TablePlan,
 } from '../types/types';
-import { fetchAllArmPages, replaceTemplateVariables, routeNames } from '../utils/common';
+import { fetchAllArmPages, MAX_EXPANDED_TEMPLATE_VALUES, replaceTemplateVariables, routeNames } from '../utils/common';
 import migrateQuery from '../utils/migrateQuery';
 
 import ResponseParser from './response_parser';
@@ -130,24 +130,46 @@ export default class AzureMonitorDatasource extends DataSourceWithBackend<
       migratedTarget.subscription || this.defaultSubscriptionId,
       scopedVars
     );
-    const resources = migratedQuery.resources
-      ?.map((r) => replaceTemplateVariables(this.templateSrv, r, scopedVars))
-      .flat();
+    let resources: AzureMetricQuery['resources'];
+    if (migratedQuery.resources) {
+      resources = [];
+      for (const r of migratedQuery.resources) {
+        resources.push(...replaceTemplateVariables(this.templateSrv, r, scopedVars));
+        if (resources.length > MAX_EXPANDED_TEMPLATE_VALUES) {
+          throw new Error(
+            `The number of resources in the query exceeds the maximum of ${MAX_EXPANDED_TEMPLATE_VALUES}`
+          );
+        }
+      }
+    }
     const metricNamespace = this.templateSrv.replace(migratedQuery.metricNamespace, scopedVars);
     const customNamespace = this.templateSrv.replace(migratedQuery.customNamespace, scopedVars);
     const timeGrain = this.templateSrv.replace((migratedQuery.timeGrain || '').toString(), scopedVars);
     const aggregation = this.templateSrv.replace(migratedQuery.aggregation, scopedVars);
     const top = this.templateSrv.replace(migratedQuery.top || '', scopedVars);
 
+    let expandedFilterValues = 0;
+    const reserveFilterValues = (count: number) => {
+      expandedFilterValues += count;
+      if (expandedFilterValues > MAX_EXPANDED_TEMPLATE_VALUES) {
+        throw new Error(
+          `The number of dimension filter values in the query exceeds the maximum of ${MAX_EXPANDED_TEMPLATE_VALUES}`
+        );
+      }
+    };
     const dimensionFilters = (migratedQuery.dimensionFilters ?? [])
       .filter((f) => f.dimension && f.dimension !== 'None')
       .map((f) => {
+        if (!f.filters?.length) {
+          reserveFilterValues(1);
+        }
         const filters = (f.filters ?? []).flatMap((filter) => {
           const rawValue = filter ?? '';
           const interpolated: VariableInterpolation[] = [];
           const replaced = this.templateSrv.replace(rawValue, scopedVars, 'raw', interpolated);
           const foundVariables = interpolated.filter((v) => v.found !== false);
           if (!foundVariables.some((v) => v.value?.includes(','))) {
+            reserveFilterValues(1);
             return [replaced];
           }
           // A multi-value template variable interpolates to a
@@ -161,9 +183,20 @@ export default class AzureMonitorDatasource extends DataSourceWithBackend<
           const uniqueVariables = foundVariables.filter(
             (variable, index) => foundVariables.findIndex((other) => other.match === variable.match) === index
           );
+          const valuesByVariable = uniqueVariables.map((variable) => variable.value.split(','));
+          // Reserve the full product before building it so an oversized
+          // combination is rejected without being materialized.
+          let combinations = 1;
+          for (const values of valuesByVariable) {
+            combinations *= values.length;
+            if (expandedFilterValues + combinations > MAX_EXPANDED_TEMPLATE_VALUES) {
+              break;
+            }
+          }
+          reserveFilterValues(combinations);
           let expanded = [rawValue];
-          for (const variable of uniqueVariables) {
-            const values = variable.value.split(',');
+          for (const [index, variable] of uniqueVariables.entries()) {
+            const values = valuesByVariable[index];
             expanded = expanded.flatMap((expression) =>
               values.map((value) => expression.replaceAll(variable.match, value))
             );

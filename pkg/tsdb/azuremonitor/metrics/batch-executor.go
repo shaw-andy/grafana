@@ -303,6 +303,12 @@ func (e *AzureMonitorDatasource) executeBatchTimeSeriesQuery(ctx context.Context
 			result.Responses[query.RefID] = backend.ErrorResponseWithErrorSource(err)
 			continue
 		}
+		// Checked before splitting: each split query carries only a subset of
+		// the resources, so buildQuery cannot see the original count.
+		if err := validateQuerySize(model.AzureMonitor); err != nil {
+			result.Responses[query.RefID] = backend.ErrorResponseWithErrorSource(err)
+			continue
+		}
 		if !isBatchableModel(model) {
 			subQueries, err := fanOutByResource(query, model)
 			if err != nil {
