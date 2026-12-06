@@ -147,8 +147,15 @@ func (h *AnnotationBackend) Query(ctx context.Context, query ngmodels.HistoryQue
 		return nil, fmt.Errorf("no such rule exists")
 	}
 
-	if err := h.ac.AuthorizeAccessInFolder(ctx, query.SignedInUser, rule); err != nil {
+	// A rule the user cannot read is reported exactly like a missing one, so the response
+	// reveals neither its existence nor its folder.
+	canRead, err := h.ac.HasAccessInFolder(ctx, query.SignedInUser, rule)
+	if err != nil {
 		return nil, err
+	}
+	if !canRead {
+		logger.Debug("User is not authorized to read the rule's folder", "rule_uid", rule.UID, "folder_uid", rule.NamespaceUID)
+		return nil, fmt.Errorf("failed to look up the requested rule")
 	}
 
 	q := annotations.ItemQuery{

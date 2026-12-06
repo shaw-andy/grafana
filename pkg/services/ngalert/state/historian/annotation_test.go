@@ -60,8 +60,8 @@ func TestAnnotationHistorian(t *testing.T) {
 		anns := createTestAnnotationBackendSut(t)
 		ac := &acfakes.FakeRuleService{}
 		expectedErr := errors.New("test-error")
-		ac.AuthorizeAccessInFolderFunc = func(ctx context.Context, requester identity.Requester, namespaced models.Namespaced) error {
-			return expectedErr
+		ac.HasAccessInFolderFunc = func(ctx context.Context, requester identity.Requester, namespaced models.Namespaced) (bool, error) {
+			return false, expectedErr
 		}
 		anns.ac = ac
 
@@ -77,8 +77,21 @@ func TestAnnotationHistorian(t *testing.T) {
 
 		require.ErrorIs(t, err, expectedErr)
 		assert.Len(t, ac.Calls, 1)
-		assert.Equal(t, "AuthorizeAccessInFolder", ac.Calls[0].MethodName)
+		assert.Equal(t, "HasAccessInFolder", ac.Calls[0].MethodName)
 		assert.Equal(t, q.SignedInUser, ac.Calls[0].Arguments[1])
+
+		t.Run("a rule the user cannot read is reported like a missing rule", func(t *testing.T) {
+			ac.HasAccessInFolderFunc = func(ctx context.Context, requester identity.Requester, namespaced models.Namespaced) (bool, error) {
+				return false, nil
+			}
+			_, deniedErr := anns.Query(context.Background(), q)
+			require.Error(t, deniedErr)
+
+			q.RuleUID = "missing-rule"
+			_, missingErr := anns.Query(context.Background(), q)
+			require.Error(t, missingErr)
+			require.Equal(t, missingErr.Error(), deniedErr.Error())
+		})
 	})
 
 	t.Run("annotation queries send expected item query", func(t *testing.T) {
@@ -218,7 +231,7 @@ func createTestAnnotationSutWithStore(t *testing.T, annotations AnnotationStore)
 		models.RuleGen.With(models.RuleMuts.WithOrgID(1), withUID("my-rule")).GenerateRef(),
 	}
 	annotationBackendLogger := log.New("ngalert.state.historian", "backend", "annotations")
-	ac := &acfakes.FakeRuleService{}
+	ac := allowAllRuleReads()
 	return NewAnnotationBackend(annotationBackendLogger, annotations, rules, met, ac, 500)
 }
 
@@ -233,7 +246,7 @@ func createTestAnnotationBackendSutWithMetrics(t *testing.T, met *metrics.Histor
 	dbs.On("GetDashboard", mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil)
 	store := NewAnnotationStore(fakeAnnoRepo, dbs, met)
 	annotationBackendLogger := log.New("ngalert.state.historian", "backend", "annotations")
-	ac := &acfakes.FakeRuleService{}
+	ac := allowAllRuleReads()
 	return NewAnnotationBackend(annotationBackendLogger, store, rules, met, ac, 500)
 }
 
@@ -247,8 +260,16 @@ func createFailingAnnotationSut(t *testing.T, met *metrics.Historian) *Annotatio
 	dbs.On("GetDashboard", mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil)
 	annotationBackendLogger := log.New("ngalert.state.historian", "backend", "annotations")
 	store := NewAnnotationStore(fakeAnnoRepo, dbs, met)
-	ac := &acfakes.FakeRuleService{}
+	ac := allowAllRuleReads()
 	return NewAnnotationBackend(annotationBackendLogger, store, rules, met, ac, 500)
+}
+
+func allowAllRuleReads() *acfakes.FakeRuleService {
+	return &acfakes.FakeRuleService{
+		HasAccessInFolderFunc: func(context.Context, identity.Requester, models.Namespaced) (bool, error) {
+			return true, nil
+		},
+	}
 }
 
 func createAnnotation() annotations.Item {

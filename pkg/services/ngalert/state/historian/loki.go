@@ -624,8 +624,14 @@ func (h *RemoteLokiBackend) getFolderUIDsForRuleFilter(ctx context.Context, quer
 	// Whether we should check historical folders they might still have access to is not 100% clear, but it seems more
 	// intuitive to deny access in this case.
 	if !canReadAll {
-		if err := h.ac.AuthorizeAccessInFolder(ctx, query.SignedInUser, rule); err != nil {
+		canRead, err := h.ac.HasAccessInFolder(ctx, query.SignedInUser, rule)
+		if err != nil {
 			return nil, err
+		}
+		if !canRead {
+			// Report the rule exactly like a missing one, so the response reveals neither its existence nor its folder.
+			h.log.FromContext(ctx).Debug("User is not authorized to read the rule's folder", "rule_uid", rule.UID, "folder_uid", rule.NamespaceUID)
+			return nil, fmt.Errorf("failed to fetch alert rule by UID: %w", models.ErrAlertRuleNotFound)
 		}
 	}
 
