@@ -118,10 +118,16 @@ export function interpolateVariable(
   return quotedValues.join(',');
 }
 
+// Template variable values can come from the dashboard URL and are not checked
+// against the variable's options, so every comma-separated expansion is capped
+// to keep a single query from building or sending an unbounded product.
+export const MAX_EXPANDED_TEMPLATE_VALUES = 100;
+
 export function replaceTemplateVariables<T extends { [K in keyof T]: string }>(
   templateSrv: TemplateSrv,
   query: T,
-  scopedVars?: ScopedVars
+  scopedVars?: ScopedVars,
+  maxResults = MAX_EXPANDED_TEMPLATE_VALUES
 ) {
   const workingQueries: Array<{ [K in keyof T]: string }> = [{ ...query }];
   const keys = Object.keys(query) as Array<keyof T>;
@@ -136,6 +142,9 @@ export function replaceTemplateVariables<T extends { [K in keyof T]: string }>(
         }
         if (variable.value.includes(',')) {
           const multiple = variable.value.split(',');
+          if (workingQueries.length * multiple.length > maxResults) {
+            throw new Error(`Expanding template variables exceeds the maximum of ${maxResults} combinations`);
+          }
           const currentQueries = [...workingQueries];
           multiple.forEach((value, i) => {
             currentQueries.forEach((q) => {
