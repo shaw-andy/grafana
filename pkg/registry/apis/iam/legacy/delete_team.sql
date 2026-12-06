@@ -1,2 +1,4 @@
-DELETE FROM {{ .Ident .TeamTable }} 
-WHERE uid = {{ .Arg .Command.UID }}
+DELETE FROM {{ .Ident .TeamTable }}
+WHERE id = {{ .Arg .Command.ID }}
+  AND org_id = {{ .Arg .Command.OrgID }}
+  AND uid = {{ .Arg .Command.UID }}

@@ -394,6 +394,7 @@ func TestIdentityQueries(t *testing.T) {
 				{
 					Name: "update_team_member_basic",
 					Data: updateTeamMember(&UpdateTeamMemberCommand{
+						OrgID:      1,
 						UID:        "team-member-1",
 						Permission: team.PermissionTypeAdmin,
 						Updated:    legacysql.NewDBTime(time.Date(2023, 1, 1, 12, 0, 0, 0, time.UTC)),
@@ -422,7 +423,8 @@ func TestIdentityQueries(t *testing.T) {
 				{
 					Name: "delete_team_member_basic",
 					Data: deleteTeamMember(&DeleteTeamMemberCommand{
-						UID: "team-member-1",
+						OrgID: 1,
+						UID:   "team-member-1",
 					}),
 				},
 			},
@@ -683,6 +685,8 @@ func TestIdentityQueries(t *testing.T) {
 				{
 					Name: "update_team_basic",
 					Data: updateTeam(&UpdateTeamCommand{
+						ID:            1,
+						OrgID:         1,
 						UID:           "team-1",
 						Name:          "Team 1",
 						Email:         "team1@example.com",
@@ -696,7 +700,9 @@ func TestIdentityQueries(t *testing.T) {
 				{
 					Name: "delete_team_basic",
 					Data: deleteTeam(&DeleteTeamCommand{
-						UID: "team-1",
+						ID:    1,
+						OrgID: 1,
+						UID:   "team-1",
 					}),
 				},
 			},

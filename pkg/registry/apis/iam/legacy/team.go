@@ -399,6 +399,10 @@ func (s *legacySQLStore) CreateTeam(ctx context.Context, ns claims.NamespaceInfo
 }
 
 type UpdateTeamCommand struct {
+	// ID and OrgID are set by UpdateTeam from the org-scoped lookup of UID;
+	// any caller-provided values are overwritten.
+	ID            int64
+	OrgID         int64
 	UID           string
 	Name          string
 	Updated       legacysql.DBTime
@@ -476,6 +480,8 @@ func (s *legacySQLStore) UpdateTeam(ctx context.Context, ns claims.NamespaceInfo
 		return nil, fmt.Errorf("team not found: %w", err)
 	}
 	teamID := existing.ID
+	cmd.ID = teamID
+	cmd.OrgID = ns.OrgID
 
 	teamReq := newUpdateTeam(sql, &cmd)
 	var updatedTeam team.Team
@@ -522,6 +528,7 @@ func (s *legacySQLStore) UpdateTeam(ctx context.Context, ns claims.NamespaceInfo
 		// shows it.
 		for i := range cmd.MemberUpdates {
 			cmd.MemberUpdates[i].Updated = legacysql.NewDBTime(now)
+			cmd.MemberUpdates[i].OrgID = ns.OrgID
 			ureq := newUpdateTeamMember(sql, &cmd.MemberUpdates[i])
 			uq, err := sqltemplate.Execute(sqlUpdateTeamMemberQuery, ureq)
 			if err != nil {
@@ -576,7 +583,11 @@ func (s *legacySQLStore) UpdateTeam(ctx context.Context, ns claims.NamespaceInfo
 }
 
 type DeleteTeamCommand struct {
-	UID string
+	// ID and OrgID are set by DeleteTeam from the org-scoped lookup of UID;
+	// any caller-provided values are overwritten.
+	ID    int64
+	OrgID int64
+	UID   string
 
 	// Cleans up team_group rows in the same tx as the team row delete.
 	ExternalGroupReconciler ExternalGroupReconciler
@@ -624,6 +635,8 @@ func (s *legacySQLStore) DeleteTeam(ctx context.Context, ns claims.NamespaceInfo
 		return err
 	}
 	teamID := existing.ID
+	cmd.ID = teamID
+	cmd.OrgID = ns.OrgID
 
 	memberDeleteReq := newDeleteTeamMembersByTeam(sql, &DeleteTeamMembersByTeamCommand{
 		OrgID:  ns.OrgID,
