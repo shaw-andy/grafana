@@ -343,6 +343,18 @@ make devenv sources=mysql
 
 ### 2. Create dedicated ini files for every service
 
+The examples below bind `memberlist` to loopback addresses, so only processes on the same machine can reach it.
+Memberlist has no per-member credential, so when `memberlist_bind_addr` is unset or is not a loopback address,
+Grafana refuses to start memberlist unless the gossip transport is protected:
+
+* `memberlist_cluster_label` must be set to a hard-to-guess value shared only by the cluster members. Inbound peers
+  that present a different label are rejected, and `memberlist_cluster_label_verification_disabled` is not allowed.
+* `memberlist_tls_cert_path` and `memberlist_tls_key_path` must be set. The transport always uses TLS so the label is
+  never sent in cleartext. Set `memberlist_tls_ca_path` and `memberlist_tls_server_name` to verify the certificate
+  presented by other members.
+
+Memberlist only starts when `enable_sharding = true`.
+
 Example distributor ini file:
 
 * Bind grpc/http server to `127.0.0.1`
