@@ -96,6 +96,20 @@ func hasK6Ancestor(info *folders.FolderInfoList, self string) bool {
 	return false
 }
 
+// serviceParents walks the ancestors as the service identity. A walk as the caller
+// stops at the first parent they cannot read, which would hide a k6 root (and
+// depth) above it from the admission checks. The result must not be returned to
+// the caller.
+func serviceParents(parents parentsGetter) parentsGetter {
+	return func(ctx context.Context, f *folders.Folder) (*folders.FolderInfoList, error) {
+		ns, err := authlib.ParseNamespace(f.Namespace)
+		if err != nil {
+			return nil, fmt.Errorf("parse namespace: %w", err)
+		}
+		return parents(identity.WithServiceIdentityContext(ctx, ns.OrgID), f)
+	}
+}
+
 func validateOnCreate(ctx context.Context, f *folders.Folder, getter parentsGetter, maxDepth int) error {
 	id := f.Name
 
