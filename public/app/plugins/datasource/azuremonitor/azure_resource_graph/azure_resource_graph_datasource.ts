@@ -18,7 +18,13 @@ import {
   type RawAzureSubscriptionItem,
   type ResourceGraphFilters,
 } from '../types/types';
-import { interpolateVariable, replaceTemplateVariables, routeNames } from '../utils/common';
+import {
+  interpolateVariable,
+  MAX_CONCURRENT_AZURE_REQUESTS,
+  mapWithConcurrency,
+  replaceTemplateVariables,
+  routeNames,
+} from '../utils/common';
 
 export default class AzureResourceGraphDatasource extends DataSourceWithBackend<
   AzureMonitorQuery,
@@ -160,7 +166,9 @@ export default class AzureResourceGraphDatasource extends DataSourceWithBackend<
     metricNamespacesFilter?: string,
     resourceFilters?: ResourceGraphFilters
   ) {
-    const promises = replaceTemplateVariables(this.templateSrv, query).map(
+    const results = await mapWithConcurrency(
+      replaceTemplateVariables(this.templateSrv, query),
+      MAX_CONCURRENT_AZURE_REQUESTS,
       async ({ metricNamespace, subscriptionId, resourceGroup, region, uri }) => {
         const validMetricNamespace = startsWith(metricNamespace?.toLowerCase(), 'microsoft.storage/storageaccounts/')
           ? 'microsoft.storage/storageaccounts'
@@ -200,14 +208,17 @@ export default class AzureResourceGraphDatasource extends DataSourceWithBackend<
         return resources;
       }
     );
-    return (await Promise.all(promises)).flat();
+    return results.flat();
   }
 
   // Retrieve metric namespaces relevant to a subscription/resource group/resource
   async getMetricNamespaces(resourceUri: string) {
-    const promises = replaceTemplateVariables(this.templateSrv, { resourceUri }).map(async ({ resourceUri }) => {
-      const namespacesFilter = resourceTypes.map((type) => `"${type}"`).join(',');
-      const query = `
+    const results = await mapWithConcurrency(
+      replaceTemplateVariables(this.templateSrv, { resourceUri }),
+      MAX_CONCURRENT_AZURE_REQUESTS,
+      async ({ resourceUri }) => {
+        const namespacesFilter = resourceTypes.map((type) => `"${type}"`).join(',');
+        const query = `
         resources
         | where id hasprefix "${resourceUri}"
         | where type in (${namespacesFilter})
@@ -215,15 +226,16 @@ export default class AzureResourceGraphDatasource extends DataSourceWithBackend<
         | distinct type
         | order by tolower(type) asc`;
 
-      const namespaces = await this.pagedResourceGraphRequest<RawAzureResourceItem>(query);
+        const namespaces = await this.pagedResourceGraphRequest<RawAzureResourceItem>(query);
 
-      return namespaces.map((r) => {
-        return {
-          text: r.type,
-          value: r.type,
-        };
-      });
-    });
-    return (await Promise.all(promises)).flat();
+        return namespaces.map((r) => {
+          return {
+            text: r.type,
+            value: r.type,
+          };
+        });
+      }
+    );
+    return results.flat();
   }
 }

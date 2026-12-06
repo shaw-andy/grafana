@@ -327,6 +327,10 @@
       "placeholder-select-table": "Select a table",
       "tooltip-remove-all-columns": "Remove all columns"
     },
+    "template-variable-expansion": {
+      "truncated-message": "Template variables expanded to more than {{maxValues}} values; only the first {{maxValues}} were used.",
+      "truncated-title": "Azure Monitor"
+    },
     "time-grain-field": {
       "label-time-grain": "Time grain"
     },

@@ -118,12 +118,65 @@ export function interpolateVariable(
   return quotedValues.join(',');
 }
 
+// Every query produced by a template-variable expansion becomes its own Azure
+// request, and the expansion multiplies across fields. Variable values can be
+// set from the dashboard URL, so the expansion and the number of requests in
+// flight must both stay bounded.
+export const MAX_TEMPLATE_VARIABLE_EXPANSION = 20;
+export const MAX_CONCURRENT_AZURE_REQUESTS = 5;
+
+export function notifyTemplateVariableExpansionTruncated() {
+  logWarning(
+    `[azuremonitor] Template variable expansion exceeded ${MAX_TEMPLATE_VARIABLE_EXPANSION} values; the remaining values were ignored.`
+  );
+  // The app event bus may not be registered yet; the warning must never fail the query.
+  getAppEvents()?.publish({
+    type: AppEvents.alertWarning.name,
+    payload: [
+      t('components.template-variable-expansion.truncated-title', 'Azure Monitor'),
+      t(
+        'components.template-variable-expansion.truncated-message',
+        'Template variables expanded to more than {{maxValues}} values; only the first {{maxValues}} were used.',
+        { maxValues: MAX_TEMPLATE_VARIABLE_EXPANSION }
+      ),
+    ],
+  });
+}
+
+/**
+ * Runs fn over items with at most `concurrency` calls in flight, preserving
+ * input order in the result. After a call fails no further calls are started.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await fn(items[index]);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return results;
+}
+
 export function replaceTemplateVariables<T extends { [K in keyof T]: string }>(
   templateSrv: TemplateSrv,
   query: T,
   scopedVars?: ScopedVars
 ) {
   const workingQueries: Array<{ [K in keyof T]: string }> = [{ ...query }];
+  let truncated = false;
   const keys = Object.keys(query) as Array<keyof T>;
   keys.forEach((key) => {
     const rawValue = workingQueries[0][key];
@@ -137,15 +190,18 @@ export function replaceTemplateVariables<T extends { [K in keyof T]: string }>(
         if (variable.value.includes(',')) {
           const multiple = variable.value.split(',');
           const currentQueries = [...workingQueries];
-          multiple.forEach((value, i) => {
-            currentQueries.forEach((q) => {
-              if (i === 0) {
-                q[key] = rawValue.replace(variable.match, value);
-              } else {
-                workingQueries.push({ ...q, [key]: rawValue.replace(variable.match, value) });
+          for (const q of currentQueries) {
+            q[key] = rawValue.replace(variable.match, multiple[0]);
+          }
+          for (let i = 1; i < multiple.length && !truncated; i++) {
+            for (const q of currentQueries) {
+              if (workingQueries.length >= MAX_TEMPLATE_VARIABLE_EXPANSION) {
+                truncated = true;
+                break;
               }
-            });
-          });
+              workingQueries.push({ ...q, [key]: rawValue.replace(variable.match, multiple[i]) });
+            }
+          }
         } else {
           workingQueries.forEach((q) => {
             q[key] = replaced;
@@ -159,5 +215,8 @@ export function replaceTemplateVariables<T extends { [K in keyof T]: string }>(
     }
   });
 
+  if (truncated) {
+    notifyTemplateVariableExpansionTruncated();
+  }
   return workingQueries;
 }
