@@ -4,7 +4,9 @@ SET name = {{ .Arg .Command.Name }},
     email = {{ .Arg .Command.Email }},
     is_provisioned = {{ .Arg .Command.IsProvisioned }},
     external_uid = {{ .Arg .Command.ExternalUID }}
-WHERE uid = {{ .Arg .Command.UID }}
+WHERE org_id = {{ .Arg .Command.OrgID }}
+  AND id = {{ .Arg .Command.ID }}
+  AND uid = {{ .Arg .Command.UID }}
 {{ if .Command.HasPreviousUpdated }}
   AND updated = {{ .Arg .Command.PreviousUpdated }}
 {{ end }}
