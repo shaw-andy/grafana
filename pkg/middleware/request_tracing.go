@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/grafana/grafana/pkg/infra/tracing"
+	"github.com/grafana/grafana/pkg/util"
 	"github.com/grafana/grafana/pkg/web"
 )
 
@@ -107,11 +109,11 @@ func RequestTracing(tracer trace.Tracer, shouldTrace func(*http.Request) bool) w
 			spanName := fmt.Sprintf("HTTP %s <unknown>", req.Method)
 
 			ctx, span := tracer.Start(ctx, spanName, trace.WithAttributes(
-				semconv.HTTPURLKey.String(req.RequestURI),
+				semconv.HTTPURLKey.String(sanitizedRequestURL(req)),
 				// url.path is the routed path with any serve_from_sub_path prefix
 				// already trimmed (unlike RequestURI), so downstream consumers such
 				// as the tracing endpoint filter can match on a stable value.
-				attribute.String("url.path", req.URL.Path),
+				attribute.String("url.path", redactCredentialPath(req.URL.Path)),
 				semconv.HTTPMethodKey.String(req.Method),
 			), trace.WithSpanKind(trace.SpanKindServer))
 			defer span.End()
@@ -146,4 +148,94 @@ func RequestTracing(tracer trace.Tracer, shouldTrace func(*http.Request) bool) w
 			}
 		})
 	}
+}
+
+const redactedValue = "hidden"
+
+// credentialPathRoutes are path segment sequences whose next segment is a
+// bearer credential: whoever holds it can open the shared dashboard or
+// snapshot, delete the snapshot, or accept the invite it names.
+var credentialPathRoutes = [][]string{
+	{"api", "public", "dashboards"},
+	{"public-dashboards"},
+	{"bootdata"},
+	{"dashboard", "snapshot"},
+	{"dashboard-solo", "snapshot"},
+	{"api", "snapshots"},
+	{"api", "snapshots-delete"},
+	{"invite"},
+	{"invites"},
+}
+
+// tracedSensitiveQueryKeys are masked in addition to the keys util.SanitizeURI
+// masks. Password reset, sign-up verification and OAuth callback links carry a
+// one-time code in the query.
+var tracedSensitiveQueryKeys = map[string]struct{}{
+	"code": {},
+}
+
+// sanitizedRequestURL returns the request target with credentials removed.
+// It is built from the original RequestURI because authentication clients
+// strip credentials from req.URL only after the span has been started.
+func sanitizedRequestURL(req *http.Request) string {
+	target := req.RequestURI
+	if target == "" {
+		target = req.URL.RequestURI()
+	}
+
+	u, err := url.ParseRequestURI(target)
+	if err != nil {
+		return redactCredentialPath(req.URL.Path)
+	}
+
+	u.User = nil
+	u.Path = redactCredentialPath(u.Path)
+	u.RawPath = ""
+
+	query := u.Query()
+	for key := range query {
+		if _, ok := tracedSensitiveQueryKeys[strings.ToLower(key)]; ok {
+			query.Set(key, redactedValue)
+		}
+	}
+	u.RawQuery = query.Encode()
+
+	sanitized, err := util.SanitizeURI(u.String())
+	if err != nil {
+		return u.EscapedPath()
+	}
+	return sanitized
+}
+
+// redactCredentialPath replaces credential segments of p. Matching ignores
+// case and empty or "." segments, and is not anchored to the start of the path
+// because RequestURI still carries any serve_from_sub_path prefix.
+func redactCredentialPath(p string) string {
+	segments := strings.Split(p, "/")
+	significant := make([]int, 0, len(segments))
+	for i, s := range segments {
+		if s != "" && s != "." {
+			significant = append(significant, i)
+		}
+	}
+
+	for i := range significant {
+		for _, route := range credentialPathRoutes {
+			if i+len(route) >= len(significant) {
+				continue
+			}
+			matched := true
+			for j, want := range route {
+				if !strings.EqualFold(segments[significant[i+j]], want) {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				segments[significant[i+len(route)]] = redactedValue
+			}
+		}
+	}
+
+	return strings.Join(segments, "/")
 }
