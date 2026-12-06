@@ -42,10 +42,10 @@ type ObjectFunc func(namespace, name string) runtime.Object
 // delivery: an event routed to another replica, or a hard delete that is never
 // announced, is reconciled on the next list.
 //
-// The list resource version dates the snapshot relative to live write-throughs
-// that raced it (the subscription is open while the LIST runs), letting Replace
-// tell a live write that outran the snapshot from an object the snapshot dropped;
-// 0 disables that reconciliation. See Store.Replace.
+// The list resource version dates the snapshot relative to reader write-throughs
+// that raced it, letting Replace tell an API read that outran the snapshot from
+// an object the snapshot dropped; 0 disables that reconciliation. See
+// Store.Replace.
 type ListFunc func(ctx context.Context) (objs []runtime.Object, listRV int64, err error)
 
 // Verb values passed to the Metrics event observations.
@@ -449,20 +449,13 @@ func (n *Informer) onNotification() nats.MessageHandler {
 		// reconcile, so the minimal object and old == new are both fine.
 		switch evt.Type {
 		case resourcepb.WatchNotification_ADDED:
-			// Write the add through to the snapshot, the counterpart to the Delete
-			// below: without it the object is absent until the next re-list, whose
-			// diff would then re-report a delivered live add as a recovery — inflating
-			// the relist metrics and re-dispatching OnAdd. MODIFIED is deliberately not
-			// written through: it carries only namespace/name, so a soft-delete
-			// (delivered as MODIFIED with a deletionTimestamp) would overwrite the
-			// stored object's real deletionTimestamp with a nil one and mislead the
-			// staleness-tolerant readers of the snapshot (the repository quota count).
-			//
-			// Stamp the notification's resource version onto the minimal object so
-			// the store records it: a re-list whose snapshot predates this add must
-			// carry the object forward rather than diff it as a spurious delete.
+			// Record the delivered add so the next re-list does not re-report it as
+			// a recovery — inflating the relist metrics and re-dispatching OnAdd.
+			// The notification is not written into the snapshot: anyone who can
+			// publish on the bus can send one, and readers of the snapshot (the
+			// repository quota count) must only see objects the API returned.
 			setResourceVersion(obj, evt.ResourceVersion)
-			n.store.Update(context.Background(), obj)
+			n.store.ObserveLiveAdd(context.Background(), evt.Namespace, evt.Name)
 			n.observeLiveEvent(VerbAdd, evt.ResourceVersion)
 			n.dispatch(func(h cache.ResourceEventHandler) { h.OnAdd(obj, false) })
 		case resourcepb.WatchNotification_DELETED:
@@ -473,10 +466,10 @@ func (n *Informer) onNotification() nats.MessageHandler {
 			// Deliver it as OnDelete — the standard delete signal handlers already
 			// ignore or key off — rather than OnUpdate: a re-fetching controller would
 			// otherwise enqueue a key whose only possible outcome is a spurious "not
-			// found" reconcile error. Drop it from the snapshot too, so a
-			// staleness-tolerant reader (e.g. a quota count) stops counting it without
-			// waiting for the next re-list.
-			n.store.DeleteAt(context.Background(), evt.Namespace, evt.Name, evt.ResourceVersion)
+			// found" reconcile error. The snapshot keeps the object until an API
+			// read (a re-list or a reader's NotFound) confirms it is gone; the
+			// store only records that the delete was delivered.
+			n.store.ObserveLiveDelete(context.Background(), evt.Namespace, evt.Name)
 			n.observeLiveEvent(VerbDelete, evt.ResourceVersion)
 			n.dispatch(func(h cache.ResourceEventHandler) { h.OnDelete(obj) })
 		default: // MODIFIED
@@ -506,10 +499,9 @@ func (n *Informer) relist(ctx context.Context, initial bool) error {
 		return err
 	}
 
-	// Swap the snapshot for the fresh set, reconciled at listRV against live
-	// write-throughs that raced the LIST (see Store.Replace): added/updated/removed
-	// are the keys to dispatch as adds/updates/deletes, with objects a live write
-	// already delivered here filtered out.
+	// Swap the snapshot for the fresh set (see Store.Replace): added/updated/removed
+	// are the keys to dispatch as adds/updates/deletes, with adds and deletes a
+	// live notification already delivered here filtered out.
 	added, updated, removed := n.store.Replace(objs, listRV)
 	n.log.Debug("nats informer re-listed", "gvr", n.gvr.String(), "initial", initial,
 		"count", len(objs), "added", len(added), "updated", len(updated), "removed", len(removed))
@@ -561,8 +553,8 @@ func (n *Informer) observeLiveSubscription(open bool) {
 }
 
 // setResourceVersion stamps rv onto an object's metadata, so a minimal object
-// built from a live notification carries the version the store keys its
-// re-list reconciliation off. A non-meta object is left as-is.
+// built from a live notification carries the notification's version to the
+// handlers. A non-meta object is left as-is.
 func setResourceVersion(obj runtime.Object, rv int64) {
 	if acc, err := meta.Accessor(obj); err == nil {
 		acc.SetResourceVersion(strconv.FormatInt(rv, 10))

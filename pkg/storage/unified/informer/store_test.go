@@ -61,62 +61,99 @@ func TestStore_WriteThrough(t *testing.T) {
 	assert.Equal(t, []string{"b"}, storeNames(s.List(ctx)))
 }
 
-// A live write (Update) newer than the LIST snapshot is carried forward by
-// Replace rather than reported removed: the subscription is open while the LIST
-// runs, so a write can land after the snapshot was read, and the snapshot's
-// silence about it is stale, not authoritative. Regression test for the
-// live-add / re-list race.
-func TestStore_ReplaceCarriesForwardLiveWriteNewerThanSnapshot(t *testing.T) {
+// A reader write-through (an object just read from the API) newer than the LIST
+// snapshot is carried forward once rather than reported removed: the read can
+// land after the snapshot was taken. A second snapshot that still omits it is
+// authoritative and removes it.
+func TestStore_ReplaceCarriesForwardReaderWriteNewerThanSnapshotOnce(t *testing.T) {
 	s := NewStore()
 	ctx := context.Background()
 	s.Replace([]runtime.Object{objRV("a", 100)}, 100)
 
-	// "b" is live-added at rv 200 — after a snapshot the next re-list reads at 150.
 	s.Update(ctx, objRV("b", 200))
 
 	added, updated, removed := s.Replace([]runtime.Object{objRV("a", 100)}, 150)
 	assert.Empty(t, added)
 	assert.Equal(t, []string{"a"}, storeNames(updated))
-	assert.Empty(t, removed, "a live write newer than the snapshot must not be reported removed")
+	assert.Empty(t, removed, "a reader write newer than the snapshot must not be reported removed")
 	assert.ElementsMatch(t, []string{"a", "b"}, storeNames(s.List(ctx)), "b is carried forward")
 
-	// A later snapshot that postdates the write lists b — a normal retained update.
-	added, updated, _ = s.Replace([]runtime.Object{objRV("a", 100), objRV("b", 200)}, 250)
-	assert.Empty(t, added, "b is already in the store, not a new add")
-	assert.ElementsMatch(t, []string{"a", "b"}, storeNames(updated))
+	added, updated, removed = s.Replace([]runtime.Object{objRV("a", 100)}, 160)
+	assert.Empty(t, added)
+	assert.Equal(t, []string{"a"}, storeNames(updated))
+	assert.Equal(t, []string{"b"}, storeNames(removed), "a second snapshot omitting b removes it")
+	assert.Equal(t, []string{"a"}, storeNames(s.List(ctx)))
 }
 
-// A live delete newer than the LIST snapshot is honored by Replace: an object
-// the snapshot still lists (because the snapshot predates the delete) is
-// suppressed, not resurrected as a spurious add. Once a snapshot postdates the
-// delete the tombstone is spent, so a genuine later re-create adds normally.
-// Regression test for the live-delete / re-list race.
-func TestStore_ReplaceSuppressesResurrectionOfLiveDeleted(t *testing.T) {
+// A live add is not written into the snapshot, but a re-list that then lists
+// the object reports it as updated rather than re-dispatching it as an add, and
+// one that omits it reports nothing.
+func TestStore_LiveAddIsBookkeepingOnly(t *testing.T) {
+	s := NewStore()
+	ctx := context.Background()
+	s.Replace([]runtime.Object{objRV("a", 100)}, 100)
+
+	s.ObserveLiveAdd(ctx, testNamespace, "b")
+	assert.Equal(t, []string{"a"}, storeNames(s.List(ctx)), "a live add must not be counted before the API lists it")
+
+	added, updated, removed := s.Replace([]runtime.Object{objRV("a", 100)}, 150)
+	assert.Empty(t, added)
+	assert.Equal(t, []string{"a"}, storeNames(updated))
+	assert.Empty(t, removed)
+	assert.Equal(t, []string{"a"}, storeNames(s.List(ctx)))
+
+	added, updated, _ = s.Replace([]runtime.Object{objRV("a", 100), objRV("b", 200)}, 250)
+	assert.Empty(t, added, "b was already delivered live, not a new add")
+	assert.ElementsMatch(t, []string{"a", "b"}, storeNames(updated))
+	assert.ElementsMatch(t, []string{"a", "b"}, storeNames(s.List(ctx)))
+}
+
+// A live delete does not evict the object: the API list decides what is
+// counted. When a later list omits the object, the delete is not re-dispatched.
+func TestStore_LiveDeleteIsBookkeepingOnly(t *testing.T) {
 	s := NewStore()
 	ctx := context.Background()
 	s.Replace([]runtime.Object{objRV("a", 100), objRV("x", 120)}, 120)
 
-	// x is live-deleted at rv 200.
-	s.DeleteAt(ctx, testNamespace, "x", 200)
+	s.ObserveLiveDelete(ctx, testNamespace, "x")
+	assert.ElementsMatch(t, []string{"a", "x"}, storeNames(s.List(ctx)), "a live delete must not uncount an object the API still lists")
+
+	added, updated, removed := s.Replace([]runtime.Object{objRV("a", 100), objRV("x", 120)}, 150)
+	assert.Empty(t, added)
+	assert.ElementsMatch(t, []string{"a", "x"}, storeNames(updated))
+	assert.Empty(t, removed)
+	assert.ElementsMatch(t, []string{"a", "x"}, storeNames(s.List(ctx)), "x stays while the API lists it")
+
+	added, _, removed = s.Replace([]runtime.Object{objRV("a", 100)}, 250)
+	assert.Empty(t, added)
+	assert.Empty(t, removed, "the delete was already delivered live")
 	assert.Equal(t, []string{"a"}, storeNames(s.List(ctx)))
 
-	// A stale snapshot (rv 150, predating the delete) still lists x; it must not
-	// be resurrected.
-	added, _, removed := s.Replace([]runtime.Object{objRV("a", 100), objRV("x", 120)}, 150)
-	assert.Empty(t, added, "the stale snapshot must not resurrect the live-deleted object")
-	assert.Empty(t, removed)
-	assert.Equal(t, []string{"a"}, storeNames(s.List(ctx)), "x stays evicted")
-
-	// A fresh snapshot postdating the delete no longer lists x, spending the
-	// tombstone; a later re-create at a higher version is then a real add.
-	s.Replace([]runtime.Object{objRV("a", 100)}, 250)
 	added, _, _ = s.Replace([]runtime.Object{objRV("a", 100), objRV("x", 300)}, 300)
-	assert.Equal(t, []string{"x"}, storeNames(added), "a re-create after the tombstone is spent is a real add")
+	assert.Equal(t, []string{"x"}, storeNames(added), "a re-create is a real add")
 }
 
-// A reader's Delete (a NotFound it cannot date) records no tombstone, so it does
-// not suppress a re-list that legitimately lists the object — only the informer's
-// version-dated DeleteAt guards against resurrection.
+// Live bookkeeping lasts two re-lists at most, so notifications for names the
+// API never lists do not accumulate, and a stale mark cannot hide a later
+// removal.
+func TestStore_LiveMarksExpireAfterTwoReplaces(t *testing.T) {
+	s := NewStore().(*store)
+	ctx := context.Background()
+	s.Replace([]runtime.Object{objRV("a", 100)}, 100)
+
+	s.ObserveLiveAdd(ctx, testNamespace, "never-listed")
+	s.ObserveLiveDelete(ctx, testNamespace, "a")
+	s.Replace([]runtime.Object{objRV("a", 100)}, 150)
+	assert.Len(t, s.live, 2)
+	s.Replace([]runtime.Object{objRV("a", 100)}, 200)
+	assert.Empty(t, s.live)
+
+	_, _, removed := s.Replace(nil, 300)
+	assert.Equal(t, []string{"a"}, storeNames(removed), "an expired live delete must not suppress a real removal")
+}
+
+// A reader's Delete (a NotFound) does not suppress a re-list that legitimately
+// lists the object.
 func TestStore_ReaderDeleteLeavesNoTombstone(t *testing.T) {
 	s := NewStore()
 	ctx := context.Background()
@@ -132,22 +169,18 @@ func TestStore_ReaderDeleteLeavesNoTombstone(t *testing.T) {
 // A non-positive listRV disables RV reconciliation and does a plain wholesale
 // swap, as documented: an object the snapshot omits is removed even though its
 // cached RV is positive (an older server or unparseable list metadata must not
-// pin deleted objects in the cache forever), and no tombstone lingers.
+// pin deleted objects in the cache forever).
 func TestStore_ZeroListRVDoesWholesaleSwap(t *testing.T) {
 	s := NewStore()
 	ctx := context.Background()
 	s.Replace([]runtime.Object{objRV("a", 100), objRV("b", 200)}, 0)
 
+	s.Update(ctx, objRV("c", 300))
 	added, updated, removed := s.Replace([]runtime.Object{objRV("a", 100)}, 0)
 	assert.Empty(t, added)
 	assert.Equal(t, []string{"a"}, storeNames(updated))
-	assert.Equal(t, []string{"b"}, storeNames(removed), "listRV 0 must remove a vanished object regardless of its RV")
+	assert.ElementsMatch(t, []string{"b", "c"}, storeNames(removed), "listRV 0 must remove a vanished object regardless of its RV")
 	assert.Equal(t, []string{"a"}, storeNames(s.List(ctx)))
-
-	// A live delete leaves no tombstone able to suppress a later wholesale swap.
-	s.DeleteAt(ctx, testNamespace, "a", 300)
-	added, _, _ = s.Replace([]runtime.Object{objRV("a", 100)}, 0)
-	assert.Equal(t, []string{"a"}, storeNames(added), "listRV 0 must not suppress via a tombstone")
 }
 
 func TestStore_ListEmpty(t *testing.T) {

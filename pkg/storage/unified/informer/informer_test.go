@@ -243,9 +243,10 @@ func TestInformer_LiveEventsDispatchMinimalObject(t *testing.T) {
 	})
 }
 
-// A live DELETED drops the object from the informer's snapshot so a
-// staleness-tolerant reader stops counting it before the next re-list.
-func TestInformer_LiveDeleteEvictsFromStore(t *testing.T) {
+// A live DELETED is dispatched but does not drop the object from the snapshot:
+// only an API read may uncount it, since anyone who can publish on the bus can
+// send a notification.
+func TestInformer_LiveDeleteDoesNotEvictFromStore(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sub := newFakeSubscriber()
 		handler := &recordingHandler{}
@@ -255,18 +256,14 @@ func TestInformer_LiveDeleteEvictsFromStore(t *testing.T) {
 		sub.publish(t, subject(), event(resourcepb.WatchNotification_DELETED, "gone"))
 		synctest.Wait()
 
-		snapshot := n.store.List(context.Background())
-		got := make([]string, 0, len(snapshot))
-		for _, o := range snapshot {
-			got = append(got, o.(*metav1.PartialObjectMetadata).Name)
-		}
-		assert.Equal(t, []string{"keep"}, got)
+		assert.Equal(t, []string{"gone"}, handler.deletedNames())
+		assert.ElementsMatch(t, []string{"keep", "gone"}, storeNames(n.store.List(context.Background())))
 	})
 }
 
-// A live ADD writes through to the snapshot — the counterpart to the live DELETE
-// eviction above — so the object is present before the next re-list can diff it.
-func TestInformer_LiveAddWritesToStore(t *testing.T) {
+// A live ADD is dispatched but not written into the snapshot: the object is
+// counted once the API lists it or a reader reads it.
+func TestInformer_LiveAddDoesNotWriteToStore(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sub := newFakeSubscriber()
 		handler := &recordingHandler{}
@@ -276,12 +273,8 @@ func TestInformer_LiveAddWritesToStore(t *testing.T) {
 		sub.publish(t, subject(), event(resourcepb.WatchNotification_ADDED, "fresh"))
 		synctest.Wait()
 
-		snapshot := n.store.List(context.Background())
-		got := make([]string, 0, len(snapshot))
-		for _, o := range snapshot {
-			got = append(got, o.(*metav1.PartialObjectMetadata).Name)
-		}
-		assert.Equal(t, []string{"fresh"}, got)
+		assert.Equal(t, []string{"fresh"}, handler.addedNames())
+		assert.Empty(t, n.store.List(context.Background()))
 	})
 }
 
@@ -751,7 +744,7 @@ func TestInformer_MetricsObserveRelist(t *testing.T) {
 	assert.Empty(t, m.observedLiveEvents(), "re-list deliveries must not count as live events")
 }
 
-// A live ADD is written to the snapshot, so the next re-list re-delivers the
+// A live ADD is recorded by the store, so the next re-list re-delivers the
 // object as a retained update rather than re-reporting a delivered add as a
 // recovery — which would double-count it on relist_events and inflate the
 // recovery latency. Regression test for the live-add miscount.
@@ -795,11 +788,9 @@ func TestInformer_LiveAddNotReCountedAsRelistRecovery(t *testing.T) {
 }
 
 // A live ADD that lands after a re-list has read its LIST snapshot (so the
-// snapshot predates it and omits it) must not be diffed as a delete: the store
-// carries the live-added object forward until a snapshot that postdates it,
-// rather than dropping it and emitting a spurious OnDelete. The subscription is
-// open while the LIST runs precisely so such an add is delivered, so this window
-// is expected. Regression test for the live-add / re-list race.
+// snapshot predates it and omits it) must not be diffed as a delete or a
+// recovery. It is also not counted in the snapshot until the API lists it.
+// Regression test for the live-add / re-list race.
 func TestInformer_LiveAddNewerThanRelistSnapshotIsNotDeleted(t *testing.T) {
 	sub := newFakeSubscriber()
 	m := &recordingMetrics{}
@@ -827,23 +818,28 @@ func TestInformer_LiveAddNewerThanRelistSnapshotIsNotDeleted(t *testing.T) {
 
 	assert.Equal(t, []string{"x"}, handler.addedNames(), "the live ADD is the only add")
 	assert.Empty(t, handler.deletedNames(), "a live add newer than the snapshot must not be diffed as a delete")
-	assert.Equal(t, []string{"x"}, storeNames(n.store.List(context.Background())), "x is carried forward in the snapshot")
+	assert.Empty(t, n.store.List(context.Background()), "x is not counted until the API lists it")
 	assert.Equal(t, []observedEvent{{verb: VerbAdd, rv: 200}}, m.observedLiveEvents())
 	assert.Empty(t, m.observedRelistEvents(), "no spurious relist add or delete for the live-added object")
 }
 
 // A live DELETE that lands after a re-list has read its LIST snapshot (so the
-// snapshot still lists the object) must not be resurrected: the store suppresses
-// the stale re-add rather than emitting a spurious OnAdd and re-inserting a
-// just-deleted object. Regression test for the live-delete / re-list race.
-func TestInformer_LiveDeleteNewerThanRelistSnapshotIsNotResurrected(t *testing.T) {
+// snapshot still lists the object) leaves the object in the snapshot until a
+// LIST omits it, and that LIST does not deliver the delete a second time.
+// Regression test for the live-delete / re-list race.
+func TestInformer_LiveDeleteNewerThanRelistSnapshotIsDeliveredOnce(t *testing.T) {
 	sub := newFakeSubscriber()
 	m := &recordingMetrics{}
 	handler := &recordingHandler{}
 
-	// Every LIST is read at rv 150 and still lists "x" (version 120); "x" is
-	// live-deleted at rv 200, after that snapshot.
+	// The first two LISTs are read at rv 150 and still list "x" (version 120);
+	// "x" is live-deleted at rv 200, after that snapshot. The third omits it.
+	var calls int
 	list := func(context.Context) ([]runtime.Object, int64, error) {
+		calls++
+		if calls > 2 {
+			return nil, 250, nil
+		}
 		return []runtime.Object{objRV("x", 120)}, 150, nil
 	}
 	n := NewInformer(sub, testGVR, testNamespace, time.Minute, testQueueGroup, NewStore(), newObjectFunc, list)
@@ -860,11 +856,13 @@ func TestInformer_LiveDeleteNewerThanRelistSnapshotIsNotResurrected(t *testing.T
 	n.onNotification()(subject(), data)
 
 	require.NoError(t, n.relist(context.Background(), false)) // resync: the rv-150 snapshot still lists x
+	assert.Equal(t, []string{"x"}, storeNames(n.store.List(context.Background())), "x stays while the API lists it")
+
+	require.NoError(t, n.relist(context.Background(), false)) // resync: the rv-250 snapshot omits x
 
 	assert.Equal(t, []string{"x"}, handler.addedNames(), "x is added once, by the initial list")
-	assert.Equal(t, []string{"x"}, handler.deletedNames(), "the live DELETE is delivered")
-	assert.Empty(t, handler.updatedNames(), "the stale re-list must not re-deliver the deleted object")
-	assert.Empty(t, storeNames(n.store.List(context.Background())), "x stays evicted; the stale snapshot must not resurrect it")
+	assert.Equal(t, []string{"x"}, handler.deletedNames(), "the live DELETE is delivered once")
+	assert.Empty(t, storeNames(n.store.List(context.Background())))
 }
 
 // Every reconnect of the live subscription is observed — each one is a window
