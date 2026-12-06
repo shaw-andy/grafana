@@ -82,11 +82,10 @@ func ValidateWrite(cfg config.RuntimeConfig) validation.ValidateFunc[*model.Rule
 				if err != nil {
 					return fmt.Errorf("failed to resolve rule %q: %w", ruleUID, err)
 				}
-				if !found {
-					return fmt.Errorf("rule %q does not exist", ruleUID)
-				}
-				if ruleRef.FolderUID != seqFolderUID {
-					return fmt.Errorf("rule %q is in folder %q but rule sequence is in folder %q: all rules must be in the same folder as the sequence", ruleUID, ruleRef.FolderUID, seqFolderUID)
+				// A rule in another folder gets the same error as a missing rule: the caller may not be allowed
+				// to read that folder, so the error must reveal neither the rule's folder nor whether it exists.
+				if !found || ruleRef.FolderUID != seqFolderUID {
+					return fmt.Errorf("rule %q does not exist in folder %q: all rules must be in the same folder as the sequence", ruleUID, seqFolderUID)
 				}
 			}
 
