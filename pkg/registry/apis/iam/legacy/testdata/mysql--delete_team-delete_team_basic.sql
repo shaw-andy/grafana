@@ -1,2 +1,4 @@
-DELETE FROM `grafana`.`team` 
-WHERE uid = 'team-1'
+DELETE FROM `grafana`.`team`
+WHERE id = 1
+  AND org_id = 1
+  AND uid = 'team-1'
