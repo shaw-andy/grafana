@@ -37,6 +37,19 @@ type TagsQuery struct {
 	Limit int64 `json:"limit"`
 }
 
+// MaxTagsLimit bounds a single tags search. The limit is caller-controlled and
+// every store materializes (and may cache) the whole page, so it must stay small.
+const MaxTagsLimit int64 = 100
+
+// ClampTagsLimit returns limit bounded to MaxTagsLimit. Non-positive values,
+// which some SQL dialects treat as "no limit", fall back to MaxTagsLimit.
+func ClampTagsLimit(limit int64) int64 {
+	if limit <= 0 || limit > MaxTagsLimit {
+		return MaxTagsLimit
+	}
+	return limit
+}
+
 // Tag is the DB result of a tags search.
 type Tag struct {
 	Key   string

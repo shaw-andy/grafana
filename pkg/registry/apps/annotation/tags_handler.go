@@ -59,12 +59,8 @@ func newTagsHandler(
 		opts.Prefix = prefix
 		opts.Contains = contains
 
-		opts.Limit = 100 // default limit
-		if v := queryParams.Get("limit"); v != "" {
-			if limit, err := strconv.Atoi(v); err == nil && limit > 0 {
-				opts.Limit = limit
-			}
-		}
+		limit, _ := strconv.Atoi(queryParams.Get("limit"))
+		opts.Limit = clampTagLimit(limit)
 
 		tags, err := tagProvider.ListTags(ctx, namespace, opts)
 		if err != nil {

@@ -266,6 +266,10 @@ func (r *migrationRepository) FindTags(ctx context.Context, query *annotations.T
 	))
 	defer span.End()
 
+	clamped := *query
+	clamped.Limit = annotations.ClampTagsLimit(clamped.Limit)
+	query = &clamped
+
 	newResult, err := r.proxy.FindTags(ctx, query.OrgID, query)
 	if err != nil {
 		if r.cfg.AnnotationAppPlatform.ProxyAll() {
