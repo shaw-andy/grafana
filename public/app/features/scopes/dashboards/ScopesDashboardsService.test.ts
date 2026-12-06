@@ -12,7 +12,7 @@ import {
 } from '../tests/utils/mockData';
 
 import { ScopesDashboardsService, filterItemsWithSubScopesInPath } from './ScopesDashboardsService';
-import { type ScopeNavigation } from './types';
+import { type ScopeNavigation, type SuggestedNavigationsFoldersMap } from './types';
 
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
@@ -1542,5 +1542,216 @@ describe('ScopesDashboardsService', () => {
       expect(folders[folder2Key!].disableSubScopeSelection).toBe(false);
       expect(folders[folder3Key!].disableSubScopeSelection).toBeUndefined();
     });
+  });
+
+  describe('inherited group names', () => {
+    const inheritedGroupNames = ['__proto__', 'constructor'];
+
+    const clearInheritedWrites = () => {
+      delete (Object.prototype as { expanded?: boolean }).expanded;
+      delete (Object as { expanded?: boolean }).expanded;
+    };
+
+    beforeEach(() => {
+      clearInheritedWrites();
+    });
+
+    afterEach(() => {
+      clearInheritedWrites();
+      config.featureToggles.useScopesNavigationEndpoint = true;
+    });
+
+    const expectNoInheritedExpanded = () => {
+      expect(Object.hasOwn(Object.prototype, 'expanded')).toBe(false);
+      expect(({} as { expanded?: boolean }).expanded).toBeUndefined();
+      expect((Object as { expanded?: boolean }).expanded).toBeUndefined();
+      expect(({}).constructor).toBe(Object);
+    };
+
+    const expectFolderMapIsNotInherited = (folders: SuggestedNavigationsFoldersMap) => {
+      const prototype = Object.getPrototypeOf(folders);
+      expect(prototype === Object.prototype || prototype === null).toBe(true);
+      expect('title' in folders).toBe(false);
+      expect('expanded' in folders).toBe(false);
+      expect('suggestedNavigations' in folders).toBe(false);
+      expect(folders.notARealGroup).toBeUndefined();
+    };
+
+    it.each(inheritedGroupNames)(
+      'groups a %s group from a scope navigation without leaving the drawer loading',
+      async (inheritedGroup) => {
+        (locationService.getLocation as jest.Mock).mockReturnValue({ pathname: '/d/current' } as Location);
+        const locationSubject = new Subject<Location>();
+        (locationService.getLocationObservable as jest.Mock).mockReturnValue(locationSubject);
+
+        // JSON.parse is the transform the browser applies to the find response.
+        const items = JSON.parse(
+          `{"items":[{"metadata":{"name":"nav-inherited"},"spec":{"scope":"scope1","url":"/"},"status":{"title":"Inherited","groups":[${JSON.stringify(inheritedGroup)},"Billing"]}},{"metadata":{"name":"nav-safe"},"spec":{"scope":"scope1","url":"/d/safe-dash"},"status":{"title":"Safe dash","groups":["Billing"]}}]}`
+        ).items;
+
+        mockApiClient.fetchScopeNavigations.mockResolvedValue(items);
+        const testService = new ScopesDashboardsService(mockApiClient);
+
+        let loadError: unknown;
+        try {
+          await testService.setNavigationScope('scope1');
+        } catch (error) {
+          loadError = error;
+        }
+
+        expectNoInheritedExpanded();
+        expect(loadError).toBeUndefined();
+        expect(testService.state.loading).toBe(false);
+        expect(testService.state.drawerOpened).toBe(true);
+
+        const billing = testService.state.folders[''].folders.Billing;
+        expect(billing.title).toBe('Billing');
+        expect(billing.suggestedNavigations['/d/safe-dash']).toEqual({
+          title: 'Safe dash',
+          url: '/d/safe-dash',
+          id: 'nav-safe',
+        });
+        expect(billing.suggestedNavigations['/']).toEqual({
+          title: 'Inherited',
+          url: '/',
+          id: 'nav-inherited',
+        });
+        expectFolderMapIsNotInherited(testService.state.folders[''].folders);
+        expectFolderMapIsNotInherited(testService.state.filteredFolders[''].folders);
+
+        locationSubject.next({ pathname: '/d/safe-dash' } as Location);
+
+        expect(testService.state.loading).toBe(false);
+        expectNoInheritedExpanded();
+        expect(testService.state.folders[''].folders.Billing.suggestedNavigations['/d/safe-dash'].title).toBe(
+          'Safe dash'
+        );
+        expectFolderMapIsNotInherited(testService.state.folders[''].folders);
+      }
+    );
+
+    it.each(inheritedGroupNames)(
+      'expands a %s group on location change without writing inherited expanded',
+      async (inheritedGroup) => {
+        (locationService.getLocation as jest.Mock).mockReturnValue({ pathname: '/d/current' } as Location);
+        const locationSubject = new Subject<Location>();
+        (locationService.getLocationObservable as jest.Mock).mockReturnValue(locationSubject);
+
+        const items = JSON.parse(
+          `{"items":[{"metadata":{"name":"nav-inherited"},"spec":{"scope":"scope1","url":"/d/later"},"status":{"title":"Later","groups":[${JSON.stringify(inheritedGroup)},"Billing"]}}]}`
+        ).items;
+
+        mockApiClient.fetchScopeNavigations.mockResolvedValue(items);
+        const testService = new ScopesDashboardsService(mockApiClient);
+
+        let loadError: unknown;
+        try {
+          await testService.setNavigationScope('scope1');
+        } catch (error) {
+          loadError = error;
+        }
+
+        expectNoInheritedExpanded();
+        expect(loadError).toBeUndefined();
+        expect(testService.state.loading).toBe(false);
+        expect(testService.state.folders[''].folders.Billing.expanded).toBe(false);
+
+        locationSubject.next({ pathname: '/d/later' } as Location);
+
+        expectNoInheritedExpanded();
+        expectFolderMapIsNotInherited(testService.state.folders[''].folders);
+        expect(testService.state.folders[''].folders.Billing.suggestedNavigations['/d/later']).toEqual({
+          title: 'Later',
+          url: '/d/later',
+          id: 'nav-inherited',
+        });
+      }
+    );
+
+    it.each(inheritedGroupNames)(
+      'groups a %s group from a scope dashboard binding without leaving the drawer loading',
+      async (inheritedGroup) => {
+        config.featureToggles.useScopesNavigationEndpoint = false;
+        (locationService.getLocation as jest.Mock).mockReturnValue({ pathname: '/d/target-dash' } as Location);
+
+        const items = JSON.parse(
+          `{"items":[{"metadata":{"name":"bind-inherited"},"spec":{"dashboard":"target-dash","scope":"scope1"},"status":{"dashboardTitle":"Target","groups":[${JSON.stringify(inheritedGroup)},"Billing"]}},{"metadata":{"name":"bind-safe"},"spec":{"dashboard":"safe-dash","scope":"scope1"},"status":{"dashboardTitle":"Safe dash","groups":["Billing"]}}]}`
+        ).items;
+
+        mockApiClient.fetchDashboards.mockResolvedValue(items);
+
+        let loadError: unknown;
+        try {
+          await service.fetchDashboards(['scope1']);
+        } catch (error) {
+          loadError = error;
+        }
+
+        expectNoInheritedExpanded();
+        expect(loadError).toBeUndefined();
+        expect(service.state.loading).toBe(false);
+        expect(service.state.drawerOpened).toBe(true);
+
+        const billing = service.state.folders[''].folders.Billing;
+        expect(billing.title).toBe('Billing');
+        expect(billing.suggestedNavigations['/d/target-dash']).toEqual({
+          title: 'Target',
+          url: '/d/target-dash',
+          id: 'target-dash',
+        });
+        expect(billing.suggestedNavigations['/d/safe-dash']).toEqual({
+          title: 'Safe dash',
+          url: '/d/safe-dash',
+          id: 'safe-dash',
+        });
+        expect(billing.expanded).toBe(true);
+        expectFolderMapIsNotInherited(service.state.folders[''].folders);
+        expectFolderMapIsNotInherited(service.state.filteredFolders[''].folders);
+      }
+    );
+
+    it.each(inheritedGroupNames)(
+      'groups a %s group while preloading a subscope without polluting inherited objects',
+      async (inheritedGroup) => {
+        (locationService.getLocation as jest.Mock).mockReturnValue({ pathname: '/d/current' } as Location);
+
+        const parent = JSON.parse(
+          '{"items":[{"metadata":{"name":"parent-nav"},"spec":{"scope":"scope1","url":"/d/parent","subScope":"child-scope","preLoadSubScopeChildren":true},"status":{"title":"Child scope"}}]}'
+        ).items;
+        const children = JSON.parse(
+          `{"items":[{"metadata":{"name":"child-inherited"},"spec":{"scope":"child-scope","url":"/"},"status":{"title":"Inherited","groups":[${JSON.stringify(inheritedGroup)},"Billing"]}},{"metadata":{"name":"child-safe"},"spec":{"scope":"child-scope","url":"/d/child-safe"},"status":{"title":"Child safe","groups":["Billing"]}}]}`
+        ).items;
+
+        mockApiClient.fetchScopeNavigations.mockImplementation((scopeNames: string[]) => {
+          if (scopeNames.includes('scope1')) {
+            return Promise.resolve(parent);
+          }
+          if (scopeNames.includes('child-scope')) {
+            return Promise.resolve(children);
+          }
+          return Promise.resolve([]);
+        });
+
+        await service.fetchDashboards(['scope1']);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expectNoInheritedExpanded();
+        const parentKey = Object.keys(service.state.folders[''].folders).find((key) => key.includes('child-scope'));
+        expect(parentKey).toBe('child-scope-parent-nav');
+        const parentFolder = service.state.folders[''].folders[parentKey!];
+        expect(parentFolder.loading).toBeFalsy();
+        expect(parentFolder.folders.Billing.suggestedNavigations['/d/child-safe']).toEqual({
+          title: 'Child safe',
+          url: '/d/child-safe',
+          id: 'child-safe',
+        });
+        expect(parentFolder.folders.Billing.suggestedNavigations['/']).toEqual({
+          title: 'Inherited',
+          url: '/',
+          id: 'child-inherited',
+        });
+        expectFolderMapIsNotInherited(parentFolder.folders);
+      }
+    );
   });
 });
