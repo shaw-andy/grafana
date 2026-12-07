@@ -568,6 +568,9 @@ export const getLinksSupplier =
 
         if (href?.length > 0) {
           href = locationUtil.processUrl(href);
+          if (locationUtil.isSessionActionUrl(href)) {
+            href = 'about:blank';
+          }
         }
       }
 

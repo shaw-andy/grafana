@@ -113,6 +113,59 @@ const updateSearchParams = (init: string, partial: string) => {
   }
 };
 
+// Same-origin routes that change the viewer's session on a plain GET navigation.
+const SESSION_ACTION_ROUTES = [/^\/logout$/, /^\/profile\/switch-org\/[^/]+$/];
+
+// The backend routes on the decoded path and proxies in front of it may decode again,
+// so normalize until stable instead of trusting a single browser parse.
+const normalizeRoutePath = (pathname: string): string => {
+  let path = pathname;
+  for (let i = 0; i < 5; i++) {
+    let next = path;
+    try {
+      next = decodeURIComponent(next);
+    } catch {}
+    next = next.replace(/[\\/]+/g, '/');
+    try {
+      next = new URL(next, 'http://localhost').pathname;
+    } catch {}
+    if (next === path) {
+      break;
+    }
+    path = next;
+  }
+  return path.toLowerCase().replace(/\/+$/, '');
+};
+
+/**
+ * Returns true when the url navigates to a Grafana route on this host that logs the viewer out
+ * or switches their organization. Links built from interpolated data must never point there.
+ *
+ * @internal
+ */
+const isSessionActionUrl = (url: string): boolean => {
+  let parsed: URL;
+  try {
+    parsed = new URL(url, document.baseURI);
+  } catch {
+    return false;
+  }
+
+  // Cookies are scoped to the host regardless of scheme and port.
+  if (!/^https?:$/.test(parsed.protocol) || parsed.hostname !== window.location.hostname) {
+    return false;
+  }
+
+  const path = normalizeRoutePath(parsed.pathname);
+  const candidates = [path];
+  const appSubUrl = normalizeRoutePath(grafanaConfig.appSubUrl ?? '');
+  if (appSubUrl && (path === appSubUrl || path.startsWith(`${appSubUrl}/`))) {
+    candidates.push(path.slice(appSubUrl.length));
+  }
+
+  return candidates.some((candidate) => SESSION_ACTION_ROUTES.some((route) => route.test(candidate)));
+};
+
 interface LocationUtilDependencies {
   config: GrafanaConfig;
   getTimeRangeForUrl: () => RawTimeRange;
@@ -152,6 +205,7 @@ export const locationUtil = {
   processUrl: (url: string) => {
     return grafanaConfig.disableSanitizeHtml ? url : textUtil.sanitizeUrl(url);
   },
+  isSessionActionUrl,
   /**
    * Process a redirect URI by merging its query parameters with current location's query parameters.
    * Current query params are preserved, but redirect URI params take precedence.

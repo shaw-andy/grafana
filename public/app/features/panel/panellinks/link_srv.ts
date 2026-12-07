@@ -25,6 +25,8 @@ import { getTemplateSrv } from '@grafana/runtime';
 import { type DashboardLink, VariableFormatID } from '@grafana/schema';
 import { getConfig } from 'app/core/config';
 
+const BLANK_URL = 'about:blank';
+
 const timeRangeVars = [
   {
     value: `${DataLinkBuiltInVars.keepTime}`,
@@ -295,8 +297,9 @@ export class LinkSrv implements LinkService {
 
     url = getTemplateSrv().replace(url);
     url = locationUtil.assureBaseUrl(url);
+    url = getConfig().disableSanitizeHtml ? url : textUtil.sanitizeUrl(url);
 
-    return getConfig().disableSanitizeHtml ? url : textUtil.sanitizeUrl(url);
+    return locationUtil.isSessionActionUrl(url) ? BLANK_URL : url;
   }
 
   getAnchorInfo(link: DashboardLink) {
@@ -348,6 +351,9 @@ export class LinkSrv implements LinkService {
     }
 
     info.href = getConfig().disableSanitizeHtml ? info.href : textUtil.sanitizeUrl(info.href);
+    if (locationUtil.isSessionActionUrl(info.href)) {
+      info.href = BLANK_URL;
+    }
 
     return info;
   };
