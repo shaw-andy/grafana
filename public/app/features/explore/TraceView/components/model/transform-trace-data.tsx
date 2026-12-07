@@ -157,10 +157,14 @@ export default function transformTraceData(data: TraceResponse | undefined): Tra
   let traceEndTime = 0;
   let traceStartTime = Number.MAX_SAFE_INTEGER;
   const spanIdCounts = new Map();
+  const nextSuffixById = new Map<string, number>();
   const spanMap = new Map<string, TraceSpan>();
   // filter out spans with empty start times
   // eslint-disable-next-line no-param-reassign
   data.spans = data.spans.filter((span) => Boolean(span.startTime));
+  // A renamed duplicate must not take an id that another span already has (or has later in the list),
+  // otherwise two spans share one tree node and the tree can contain a cycle.
+  const usedSpanIds = new Set(data.spans.map((span) => span.spanID));
 
   // Sort process tags
   data.processes = Object.entries(data.processes).reduce<Record<string, TraceProcess>>((processes, [id, process]) => {
@@ -194,7 +198,13 @@ export default function transformTraceData(data: TraceResponse | undefined): Tra
         console.warn('\t two spans with same ID have `isEqual(...) === true`');
       }
       spanIdCounts.set(spanID, idCount + 1);
-      spanID = `${spanID}_${idCount}`;
+      let suffix = Math.max(idCount, nextSuffixById.get(spanID) ?? 0);
+      while (usedSpanIds.has(`${spanID}_${suffix}`)) {
+        suffix++;
+      }
+      nextSuffixById.set(spanID, suffix + 1);
+      spanID = `${spanID}_${suffix}`;
+      usedSpanIds.add(spanID);
       span.spanID = spanID;
     } else {
       spanIdCounts.set(spanID, 1);
