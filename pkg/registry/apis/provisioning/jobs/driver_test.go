@@ -830,6 +830,32 @@ func TestWithJobAuthorSignature(t *testing.T) {
 			expected:    nil,
 		},
 		{
+			name: "a Grafana user without an email keeps their name",
+			annotations: map[string]string{
+				appjobs.AnnoAuthor:       "Test User",
+				appjobs.AnnoAuthorID:     "user:abc123",
+				appjobs.AnnoAuthorOrigin: "Grafana",
+			},
+			expected: &repository.CommitSignature{Name: "Test User"},
+		},
+		{
+			name: "webhook attribution without an email keeps the default commit identity",
+			annotations: map[string]string{
+				appjobs.AnnoAuthor:       "grot",
+				appjobs.AnnoAuthorID:     "123",
+				appjobs.AnnoAuthorOrigin: "github",
+			},
+			expected: nil,
+		},
+		{
+			name: "values that could break the identity header are dropped",
+			annotations: map[string]string{
+				appjobs.AnnoAuthor:      "Test User\ncommitter Other <other@example.com>",
+				appjobs.AnnoAuthorEmail: "test@example.com",
+			},
+			expected: &repository.CommitSignature{Email: "test@example.com"},
+		},
+		{
 			name:        "no author annotations leaves the context untouched",
 			annotations: map[string]string{"unrelated": "value"},
 			expected:    nil,

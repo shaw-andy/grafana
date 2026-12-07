@@ -2167,6 +2167,31 @@ func TestGitRepository_createSignature(t *testing.T) {
 		require.False(t, committer.Time.IsZero())
 	})
 
+	t.Run("should drop signature values that could break the identity header", func(t *testing.T) {
+		ctx := repository.WithAuthorSignature(context.Background(), repository.CommitSignature{
+			Name:  "John Doe\ncommitter Other <other@example.com> 1000 +0000",
+			Email: "john@example.com>\r\ncommitter Other <other@example.com",
+		})
+		repo := &gitRepository{
+			config: &provisioning.Repository{
+				Spec: provisioning.RepositorySpec{
+					Type: provisioning.GitHubRepositoryType,
+					Commit: &provisioning.CommitOptions{
+						SignerName:  "Bot <other@example.com>",
+						SignerEmail: "signer@example.com",
+					},
+				},
+			},
+		}
+
+		author, committer := repo.createSignature(ctx)
+
+		require.Equal(t, "Grafana", author.Name)
+		require.Equal(t, "noreply@grafana.com", author.Email)
+		require.Equal(t, "Grafana", committer.Name)
+		require.Equal(t, "signer@example.com", committer.Email)
+	})
+
 	t.Run("should use current time when signature time is zero", func(t *testing.T) {
 		sig := repository.CommitSignature{
 			Name:  "John Doe",

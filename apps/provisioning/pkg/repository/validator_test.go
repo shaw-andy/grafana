@@ -1272,6 +1272,23 @@ func TestValidateCommitOptions(t *testing.T) {
 			},
 			expectedErrs: []string{"spec.commit.authorEmail"},
 		},
+		{
+			name: "author override that could break the identity header",
+			commit: &provisioning.CommitOptions{
+				AuthorName:  "Sync Bot\ncommitter Other <other@example.com>",
+				AuthorEmail: "bot@example.com>",
+			},
+			expectedErrs: []string{"spec.commit.authorName", "spec.commit.authorEmail"},
+		},
+		{
+			name: "signer identity that could break the identity header",
+			commit: &provisioning.CommitOptions{
+				SigningMethod: provisioning.SSHSigningMethod,
+				SignerName:    "Bot Signer\r",
+				SignerEmail:   "<signer@example.com>",
+			},
+			expectedErrs: []string{"spec.commit.signerName", "spec.commit.signerEmail"},
+		},
 	}
 
 	for _, tt := range tests {

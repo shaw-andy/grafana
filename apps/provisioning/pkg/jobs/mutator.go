@@ -8,6 +8,7 @@ import (
 
 	"github.com/grafana/authlib/types"
 
+	"github.com/grafana/grafana/apps/provisioning/pkg/apis/auth"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 )
@@ -58,8 +59,9 @@ func (m *AdmissionMutator) Mutate(ctx context.Context, a admission.Attributes, o
 	isUser := err == nil && requester.IsIdentityType(types.TypeUser)
 
 	if enabled && isUser {
-		job.Annotations[AnnoAuthor] = requester.GetName()
-		job.Annotations[AnnoAuthorEmail] = requester.GetEmail()
+		sig, _ := auth.GetUserSignature(ctx)
+		setOrDeleteAnnotation(job, AnnoAuthor, sig.Name)
+		setOrDeleteAnnotation(job, AnnoAuthorEmail, sig.Email)
 		job.Annotations[AnnoAuthorID] = requester.GetUID()
 		job.Annotations[AnnoAuthorOrigin] = "Grafana"
 		return nil
@@ -80,4 +82,12 @@ func (m *AdmissionMutator) Mutate(ctx context.Context, a admission.Attributes, o
 	delete(job.Annotations, AnnoAuthorOrigin)
 
 	return nil
+}
+
+func setOrDeleteAnnotation(job *provisioning.Job, key, value string) {
+	if value == "" {
+		delete(job.Annotations, key)
+		return
+	}
+	job.Annotations[key] = value
 }

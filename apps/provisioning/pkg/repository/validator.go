@@ -243,6 +243,21 @@ func validateCommitOptions(cfg *provisioning.Repository) field.ErrorList {
 	path := field.NewPath("spec", "commit")
 	var list field.ErrorList
 
+	for _, identityField := range []struct {
+		name  string
+		value string
+	}{
+		{"authorName", commit.AuthorName},
+		{"authorEmail", commit.AuthorEmail},
+		{"signerName", commit.SignerName},
+		{"signerEmail", commit.SignerEmail},
+	} {
+		if !IsValidSignatureField(identityField.value) {
+			list = append(list, field.Invalid(path.Child(identityField.name), identityField.value,
+				"must not contain line breaks, control characters, or angle brackets"))
+		}
+	}
+
 	if commit.SigningMethod == "" {
 		const detail = "signer identity requires a signing method; use authorName/authorEmail to set the commit author without signing"
 		if commit.SignerName != "" {

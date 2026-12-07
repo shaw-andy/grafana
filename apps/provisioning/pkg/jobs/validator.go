@@ -12,6 +12,7 @@ import (
 
 	"github.com/grafana/authlib/types"
 
+	"github.com/grafana/grafana/apps/provisioning/pkg/apis/auth"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository/git"
 	"github.com/grafana/grafana/apps/provisioning/pkg/resources"
@@ -420,10 +421,11 @@ func validateAuthor(ctx context.Context, a admission.Attributes, job *provisioni
 			if name == "" && email == "" && id == "" && origin == "" {
 				return nil
 			}
-			if name != requester.GetName() {
+			sig, _ := auth.GetUserSignature(ctx)
+			if name != sig.Name {
 				return apierrors.NewBadRequest(fmt.Sprintf("annotation %s must match the requesting user", AnnoAuthor))
 			}
-			if email != requester.GetEmail() {
+			if email != sig.Email {
 				return apierrors.NewBadRequest(fmt.Sprintf("annotation %s must match the requesting user", AnnoAuthorEmail))
 			}
 			if id != requester.GetUID() {
