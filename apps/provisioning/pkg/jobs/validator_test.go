@@ -1412,12 +1412,19 @@ func (f fakeProvisioningAuthInfo) GetAudience() []string { return f.audience }
 
 func TestValidateAuthor(t *testing.T) {
 	requester := &identity.StaticRequester{
+		Type:          authlib.TypeUser,
+		Name:          "Test User",
+		Email:         "test@example.com",
+		EmailVerified: true,
+		UserUID:       "abc123",
+	}
+	userCtx := identity.WithRequester(t.Context(), requester)
+	unverifiedCtx := identity.WithRequester(t.Context(), &identity.StaticRequester{
 		Type:    authlib.TypeUser,
 		Name:    "Test User",
 		Email:   "test@example.com",
 		UserUID: "abc123",
-	}
-	userCtx := identity.WithRequester(t.Context(), requester)
+	})
 	serviceCtx, _, err := identity.WithProvisioningIdentity(t.Context(), "default")
 	require.NoError(t, err)
 	audienceCtx := identity.WithRequester(t.Context(), fakeProvisioningAuthInfo{
@@ -1470,6 +1477,19 @@ func TestValidateAuthor(t *testing.T) {
 			ctx:             userCtx,
 			operation:       admission.Create,
 			annotations:     map[string]string{AnnoAuthor: requester.GetName(), AnnoAuthorEmail: "other@example.com", AnnoAuthorID: requester.GetUID()},
+			wantErrContains: AnnoAuthorEmail + " must match",
+		},
+		{
+			name:        "create by an unverified user without an email",
+			ctx:         unverifiedCtx,
+			operation:   admission.Create,
+			annotations: map[string]string{AnnoAuthor: requester.GetName(), AnnoAuthorID: requester.GetUID(), AnnoAuthorOrigin: "Grafana"},
+		},
+		{
+			name:            "create by an unverified user with their email",
+			ctx:             unverifiedCtx,
+			operation:       admission.Create,
+			annotations:     annotations,
 			wantErrContains: AnnoAuthorEmail + " must match",
 		},
 		{

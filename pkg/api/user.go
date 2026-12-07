@@ -260,16 +260,16 @@ func (hs *HTTPServer) handleUpdateUser(ctx context.Context, cmd user.UpdateUserC
 	// To avoid breaking changes, email verification is implemented in a way that if the email field is being updated,
 	// all the other fields being updated in the same request are disregarded. We do this because email might need to
 	// be verified and if so, it goes through a different code flow.
-	if hs.Cfg.Smtp.Enabled && hs.Cfg.VerifyEmailEnabled {
-		query := user.GetUserByIDQuery{ID: cmd.UserID}
-		usr, err := hs.userService.GetByID(ctx, &query)
-		if err != nil {
-			if errors.Is(err, user.ErrUserNotFound) {
-				return response.Error(http.StatusNotFound, user.ErrUserNotFound.Error(), err)
-			}
-			return response.Error(http.StatusInternalServerError, "Failed to get user", err)
+	query := user.GetUserByIDQuery{ID: cmd.UserID}
+	usr, err := hs.userService.GetByID(ctx, &query)
+	if err != nil {
+		if errors.Is(err, user.ErrUserNotFound) {
+			return response.Error(http.StatusNotFound, user.ErrUserNotFound.Error(), err)
 		}
+		return response.Error(http.StatusInternalServerError, "Failed to get user", err)
+	}
 
+	if hs.Cfg.Smtp.Enabled && hs.Cfg.VerifyEmailEnabled {
 		if len(cmd.Email) != 0 && usr.Email != cmd.Email {
 			normalized, err := ValidateAndNormalizeEmail(cmd.Email)
 			if err != nil {
@@ -283,6 +283,13 @@ func (hs *HTTPServer) handleUpdateUser(ctx context.Context, cmd user.UpdateUserC
 				return hs.startEmailVerification(ctx, cmd.Login, user.LoginUpdateAction, usr)
 			}
 		}
+	}
+
+	// The verification belonged to the previous address, so an address set
+	// without going through verification must not inherit it.
+	if usr.EmailVerified && len(cmd.Email) != 0 && !strings.EqualFold(usr.Email, cmd.Email) {
+		verified := false
+		cmd.EmailVerified = &verified
 	}
 
 	if err := hs.userService.Update(ctx, &cmd); err != nil {

@@ -478,13 +478,16 @@ func (d *jobProcessor) processJobWithLeaseCheck(ctx context.Context, recorder Jo
 // withJobAuthorSignature carries the job's recorded author into ctx as the git
 // commit signature. The author annotations are set at creation time by the job
 // admission mutator, which is where the user-attribution feature flag is
-// enforced; the driver simply applies whatever was recorded on the job. An
-// email is required: webhook attribution carries none, so webhook-created jobs
-// keep the default Grafana commit identity.
+// enforced; the driver simply applies whatever was recorded on the job. Webhook
+// attribution carries no email, so webhook-created jobs keep the default
+// Grafana commit identity. A job created by a Grafana user keeps the user's
+// name even without an email, since the mutator only records a verified one.
+// Values that could break out of the git identity header are dropped.
 func withJobAuthorSignature(ctx context.Context, job *provisioning.Job) context.Context {
-	name := job.Annotations[appjobs.AnnoAuthor]
-	email := job.Annotations[appjobs.AnnoAuthorEmail]
-	if email == "" {
+	name := repository.SignatureFieldOr(job.Annotations[appjobs.AnnoAuthor], "")
+	email := repository.SignatureFieldOr(job.Annotations[appjobs.AnnoAuthorEmail], "")
+	createdByUser := job.Annotations[appjobs.AnnoAuthorOrigin] == "Grafana" && job.Annotations[appjobs.AnnoAuthorID] != ""
+	if email == "" && (name == "" || !createdByUser) {
 		return ctx
 	}
 	return repository.WithAuthorSignature(ctx, repository.CommitSignature{Name: name, Email: email})

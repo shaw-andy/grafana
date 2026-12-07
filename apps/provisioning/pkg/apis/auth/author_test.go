@@ -20,12 +20,46 @@ func TestGetUserSignature(t *testing.T) {
 		{
 			name: "user identity returns author",
 			requester: &identity.StaticRequester{
+				Type:          authlib.TypeUser,
+				Name:          "Test User",
+				Email:         "test@example.com",
+				EmailVerified: true,
+				UserUID:       "abc123",
+			},
+			expected: &repository.CommitSignature{Name: "Test User", Email: "test@example.com"},
+		},
+		{
+			name: "unverified email is not returned",
+			requester: &identity.StaticRequester{
 				Type:    authlib.TypeUser,
 				Name:    "Test User",
 				Email:   "test@example.com",
 				UserUID: "abc123",
 			},
-			expected: &repository.CommitSignature{Name: "Test User", Email: "test@example.com"},
+			expected: &repository.CommitSignature{Name: "Test User"},
+		},
+		{
+			name: "unsafe name falls back to the login",
+			requester: &identity.StaticRequester{
+				Type:          authlib.TypeUser,
+				Name:          "Test User\r\ncommitter Other <other@example.com>",
+				Login:         "testuser",
+				Email:         "test@example.com",
+				EmailVerified: true,
+				UserUID:       "abc123",
+			},
+			expected: &repository.CommitSignature{Name: "testuser", Email: "test@example.com"},
+		},
+		{
+			name: "unsafe verified email is not returned",
+			requester: &identity.StaticRequester{
+				Type:          authlib.TypeUser,
+				Name:          "Test User",
+				Email:         "test@example.com>\ncommitter Other <other@example.com",
+				EmailVerified: true,
+				UserUID:       "abc123",
+			},
+			expected: &repository.CommitSignature{Name: "Test User"},
 		},
 		{
 			name: "service identity returns nothing",

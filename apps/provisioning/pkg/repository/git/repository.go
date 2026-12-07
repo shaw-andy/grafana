@@ -2,7 +2,6 @@ package git
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1011,22 +1010,25 @@ func (r *gitRepository) ensureBranchExists(ctx context.Context, branchName strin
 // spec.commit.authorName/Email when set. The committer is overridden by
 // spec.commit.signerName/Email when set; that identity must match the signing
 // key for providers to mark commits as Verified. The author is overridden by
-// the signer identity when spec.commit.signerIsAuthor is true.
+// the signer identity when spec.commit.signerIsAuthor is true. A name or email
+// that could break out of the git identity header is never used; the default
+// Grafana value takes its place.
 func (r *gitRepository) createSignature(ctx context.Context) (nanogit.Author, nanogit.Committer) {
+	const (
+		defaultName  = "Grafana"
+		defaultEmail = "noreply@grafana.com"
+	)
+
 	author := nanogit.Author{
-		Name:  "Grafana",
-		Email: "noreply@grafana.com",
+		Name:  defaultName,
+		Email: defaultEmail,
 		Time:  time.Now(),
 	}
 
 	// Use signature from context if available
 	if sig := repository.GetAuthorSignature(ctx); sig != nil {
-		if sig.Name != "" {
-			author.Name = sig.Name
-		}
-		if sig.Email != "" {
-			author.Email = sig.Email
-		}
+		author.Name = repository.SignatureFieldOr(sig.Name, author.Name)
+		author.Email = repository.SignatureFieldOr(sig.Email, author.Email)
 		if !sig.When.IsZero() {
 			author.Time = sig.When
 		}
@@ -1037,14 +1039,14 @@ func (r *gitRepository) createSignature(ctx context.Context) (nanogit.Author, na
 	}
 
 	if commit := r.config.Spec.Commit; commit != nil && (commit.AuthorName != "" || commit.AuthorEmail != "") {
-		author.Name = cmp.Or(commit.AuthorName, "Grafana")
-		author.Email = cmp.Or(commit.AuthorEmail, "noreply@grafana.com")
+		author.Name = repository.SignatureFieldOr(commit.AuthorName, defaultName)
+		author.Email = repository.SignatureFieldOr(commit.AuthorEmail, defaultEmail)
 	}
 
 	committer := nanogit.Committer(author)
 	if commit := r.config.Spec.Commit; commit != nil && (commit.SignerName != "" || commit.SignerEmail != "") {
-		committer.Name = cmp.Or(commit.SignerName, "Grafana")
-		committer.Email = cmp.Or(commit.SignerEmail, "noreply@grafana.com")
+		committer.Name = repository.SignatureFieldOr(commit.SignerName, defaultName)
+		committer.Email = repository.SignatureFieldOr(commit.SignerEmail, defaultEmail)
 		if commit.SignerIsAuthor {
 			author.Name = committer.Name
 			author.Email = committer.Email

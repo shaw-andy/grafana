@@ -652,7 +652,12 @@ func TestIntegrationHTTPServer_UpdateUser(t *testing.T) {
 		},
 	}, hs)
 
-	hs.userService = &usertest.FakeUserService{ExpectedError: user.ErrUserAlreadyExists}
+	hs.userService = &usertest.FakeUserService{
+		ExpectedUser: &user.User{ID: 1, Email: "admin@test.com", Login: "admin"},
+		UpdateFn: func(context.Context, *user.UpdateUserCommand) error {
+			return user.ErrUserAlreadyExists
+		},
+	}
 
 	updateUserScenario(t, updateUserContext{
 		desc:         "Should return 409 when the login or email is taken by another user",
@@ -705,6 +710,44 @@ func setupUpdateEmailTests(t *testing.T, cfg *setting.Cfg) (*user.User, *HTTPSer
 		userVerifier:        verifier,
 	}
 	return usr, hs, nsMock
+}
+
+func TestIntegrationUser_UpdateEmailWithoutVerificationClearsVerifiedFlag(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	settings := setting.NewCfg()
+	settings.VerifyEmailEnabled = false
+
+	usr, hs, _ := setupUpdateEmailTests(t, settings)
+	verified := true
+	require.NoError(t, hs.userService.Update(context.Background(), &user.UpdateUserCommand{
+		UserID:        usr.ID,
+		EmailVerified: &verified,
+	}))
+
+	update := func(cmd user.UpdateUserCommand) *user.User {
+		updateUserScenario(t, updateUserContext{
+			desc:         "update",
+			url:          fmt.Sprintf("/api/users/%d", usr.ID),
+			routePattern: "/api/users/:id",
+			cmd:          cmd,
+			fn: func(sc *scenarioContext) {
+				sc.authInfoService.ExpectedError = user.ErrUserNotFound
+				sc.fakeReqWithParams("PUT", sc.url, nil).exec()
+				require.Equal(t, http.StatusOK, sc.resp.Code)
+			},
+		}, hs)
+		updated, err := hs.userService.GetByID(context.Background(), &user.GetUserByIDQuery{ID: usr.ID})
+		require.NoError(t, err)
+		return updated
+	}
+
+	updated := update(user.UpdateUserCommand{Email: usr.Email, Login: usr.Login, Name: "renamed", UserID: usr.ID})
+	require.True(t, updated.EmailVerified, "keeping the same email keeps it verified")
+
+	updated = update(user.UpdateUserCommand{Email: newEmail, Login: usr.Login, Name: "renamed", UserID: usr.ID})
+	require.Equal(t, newEmail, updated.Email)
+	require.False(t, updated.EmailVerified, "a new email set without verification is not verified")
 }
 
 func TestIntegrationUser_UpdateEmail(t *testing.T) {

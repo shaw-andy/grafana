@@ -17,10 +17,11 @@ import (
 
 func TestAdmissionMutator_Mutate(t *testing.T) {
 	userRequester := &identity.StaticRequester{
-		Type:    authlib.TypeUser,
-		Name:    "Test User",
-		Email:   "test@example.com",
-		UserUID: "abc123",
+		Type:          authlib.TypeUser,
+		Name:          "Test User",
+		Email:         "test@example.com",
+		EmailVerified: true,
+		UserUID:       "abc123",
 	}
 
 	tests := []struct {
@@ -51,6 +52,43 @@ func TestAdmissionMutator_Mutate(t *testing.T) {
 			annotations: map[string]string{AnnoAuthor: "Spoofed", AnnoAuthorEmail: "spoof@evil.com"},
 			expected: map[string]string{
 				AnnoAuthor:       "Test User",
+				AnnoAuthorEmail:  "test@example.com",
+				AnnoAuthorID:     "user:abc123",
+				AnnoAuthorOrigin: "Grafana",
+			},
+		},
+		{
+			name:      "user with an unverified email is attributed without the email",
+			operation: admission.Create,
+			requester: &identity.StaticRequester{
+				Type:    authlib.TypeUser,
+				Name:    "Test User",
+				Email:   "test@example.com",
+				UserUID: "abc123",
+			},
+			enabled:     true,
+			annotations: map[string]string{AnnoAuthorEmail: "spoof@evil.com"},
+			expected: map[string]string{
+				AnnoAuthor:       "Test User",
+				AnnoAuthorID:     "user:abc123",
+				AnnoAuthorOrigin: "Grafana",
+			},
+		},
+		{
+			name:      "user with an unsafe name is attributed by login",
+			operation: admission.Create,
+			requester: &identity.StaticRequester{
+				Type:          authlib.TypeUser,
+				Name:          "Test User\ncommitter Other <other@example.com>",
+				Login:         "testuser",
+				Email:         "test@example.com",
+				EmailVerified: true,
+				UserUID:       "abc123",
+			},
+			enabled:     true,
+			annotations: map[string]string{AnnoAuthor: "Spoofed"},
+			expected: map[string]string{
+				AnnoAuthor:       "testuser",
 				AnnoAuthorEmail:  "test@example.com",
 				AnnoAuthorID:     "user:abc123",
 				AnnoAuthorOrigin: "Grafana",
