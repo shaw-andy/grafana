@@ -15,6 +15,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
+// maxErrorBodyBytes bounds how much of an error response is read and placed in the returned error.
+const maxErrorBodyBytes = 1 << 10
+
 type S3 struct {
 	httpClient *http.Client
 	tracer     tracing.Tracer
@@ -96,7 +99,7 @@ func (s3 *S3) PresignedURLUpload(ctx context.Context, presignedURL, key string, 
 	}()
 
 	if response.StatusCode >= 400 {
-		body, _ := io.ReadAll(response.Body)
+		body, _ := io.ReadAll(io.LimitReader(response.Body, maxErrorBodyBytes))
 		return fmt.Errorf("unexpected response: status=%d body=%s", response.StatusCode, string(body))
 	}
 
