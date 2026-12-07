@@ -7,9 +7,14 @@ import (
 
 	"github.com/grafana/grafana/pkg/infra/log"
 	apimodels "github.com/grafana/grafana/pkg/services/ngalert/api/tooling/definitions"
+	"github.com/grafana/grafana/pkg/setting"
 )
 
 const alertBroadcastKey = "alerts:broadcast"
+
+// maxAlertBroadcastSize bounds the JSON body decoded from a peer, whichever
+// cluster transport delivered it.
+const maxAlertBroadcastSize = setting.HARedisDefaultMaxMessageSizeBytes
 
 type AlertBroadcastPayload struct {
 	OrgID  int64                    `json:"orgId"`
@@ -34,6 +39,10 @@ func (s *alertBroadcast) MarshalBinary() ([]byte, error) {
 
 func (s *alertBroadcast) Merge(b []byte) error {
 	if len(b) == 0 {
+		return nil
+	}
+	if len(b) > maxAlertBroadcastSize {
+		s.logger.Warn("Dropping broadcast alerts payload that exceeds the maximum size", "size", len(b), "limit", maxAlertBroadcastSize)
 		return nil
 	}
 

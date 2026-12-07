@@ -19,6 +19,7 @@ import (
 	alertingClusterPB "github.com/grafana/alerting/cluster/clusterpb"
 	dstls "github.com/grafana/dskit/crypto/tls"
 	"github.com/grafana/grafana/pkg/infra/log"
+	"github.com/grafana/grafana/pkg/setting"
 )
 
 type redisConfig struct {
@@ -29,6 +30,7 @@ type redisConfig struct {
 	name             string
 	prefix           string
 	maxConns         int
+	maxMessageSize   int
 	clusterMode      bool
 	sentinelMode     bool
 	masterName       string
@@ -73,6 +75,9 @@ type redisPeer struct {
 	shutdownc chan struct{}
 
 	pushPullInterval time.Duration
+	// Received messages larger than this are dropped before they are decoded.
+	// Zero means setting.HARedisDefaultMaxMessageSizeBytes.
+	maxMessageSize int
 
 	messagesReceived        *prometheus.CounterVec
 	messagesReceivedSize    *prometheus.CounterVec
@@ -144,6 +149,7 @@ func newRedisPeer(cfg redisConfig, logger log.Logger, reg prometheus.Registerer,
 		states:           map[string]alertingCluster.State{},
 		subs:             map[string]*redis.PubSub{},
 		pushPullInterval: pushPullInterval,
+		maxMessageSize:   cfg.maxMessageSize,
 		readyc:           make(chan struct{}),
 		shutdownc:        make(chan struct{}),
 		prefix:           cfg.prefix,
@@ -478,6 +484,9 @@ func (p *redisPeer) receiveLoop(channel *redis.PubSub) {
 		case <-p.shutdownc:
 			return
 		case data := <-channel.Channel():
+			if p.dropOversizedMessage(update, len(data.Payload)) {
+				continue
+			}
 			p.mergePartialState([]byte(data.Payload))
 		default:
 			time.Sleep(waitForMsgIdle)
@@ -485,9 +494,30 @@ func (p *redisPeer) receiveLoop(channel *redis.PubSub) {
 	}
 }
 
+func (p *redisPeer) messageSizeLimit() int {
+	if p.maxMessageSize > 0 {
+		return p.maxMessageSize
+	}
+	return setting.HARedisDefaultMaxMessageSizeBytes
+}
+
+// dropOversizedMessage reports whether a received message exceeds the size limit
+// and must be discarded without being copied or decoded.
+func (p *redisPeer) dropOversizedMessage(msgType string, size int) bool {
+	limit := p.messageSizeLimit()
+	if size <= limit {
+		return false
+	}
+	p.logger.Warn("Dropping received cluster message that exceeds the maximum size", "type", msgType, "size", size, "limit", limit)
+	return true
+}
+
 func (p *redisPeer) mergePartialState(buf []byte) {
 	p.messagesReceived.WithLabelValues(update).Inc()
 	p.messagesReceivedSize.WithLabelValues(update).Add(float64(len(buf)))
+	if p.dropOversizedMessage(update, len(buf)) {
+		return
+	}
 
 	var part alertingClusterPB.Part
 	if err := proto.Unmarshal(buf, &part); err != nil {
@@ -558,6 +588,9 @@ func (p *redisPeer) fullStateSyncReceiveLoop() {
 
 			select {
 			case data := <-sub.Channel():
+				if p.dropOversizedMessage(fullState, len(data.Payload)) {
+					continue
+				}
 				p.mergeFullState([]byte(data.Payload))
 			default:
 				time.Sleep(waitForMsgIdle)
@@ -569,6 +602,9 @@ func (p *redisPeer) fullStateSyncReceiveLoop() {
 func (p *redisPeer) mergeFullState(buf []byte) {
 	p.messagesReceived.WithLabelValues(fullState).Inc()
 	p.messagesReceivedSize.WithLabelValues(fullState).Add(float64(len(buf)))
+	if p.dropOversizedMessage(fullState, len(buf)) {
+		return
+	}
 
 	var fs alertingClusterPB.FullState
 	if err := proto.Unmarshal(buf, &fs); err != nil {
@@ -593,7 +629,11 @@ func (p *redisPeer) mergeFullState(buf []byte) {
 }
 
 func (p *redisPeer) fullStateSyncPublish() {
-	pub := p.redis.Publish(context.Background(), p.withPrefix(fullStateChannel), p.LocalState())
+	state := p.LocalState()
+	if limit := p.messageSizeLimit(); len(state) > limit {
+		p.logger.Warn("Local full state exceeds the maximum cluster message size and will be dropped by peers; increase ha_redis_max_message_size_bytes", "size", len(state), "limit", limit)
+	}
+	pub := p.redis.Publish(context.Background(), p.withPrefix(fullStateChannel), state)
 	if pub.Err() != nil {
 		p.messagesPublishFailures.WithLabelValues(fullState, reasonRedisIssue).Inc()
 		p.logger.Error("Error publishing a message to redis", "err", pub.Err(), "channel", p.withPrefix(fullStateChannel))

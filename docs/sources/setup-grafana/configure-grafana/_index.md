@@ -1927,6 +1927,10 @@ The name of the cluster peer to use as an identifier. If none is provided, a ran
 
 The maximum number of simultaneous Redis connections.
 
+#### `ha_redis_max_message_size_bytes`
+
+The maximum size, in bytes, of a cluster message that Grafana accepts from Redis. Grafana drops larger messages without decoding them. Increase this value if the full Alertmanager state of a large deployment exceeds the limit. Default is `8388608` (8 MiB).
+
 #### `ha_redis_tls_enabled`
 
 Enable TLS on the client used to communicate with the Redis server. This should be set to `true` if using any of the other `ha_redis_tls_*` fields.

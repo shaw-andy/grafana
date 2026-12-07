@@ -27,6 +27,10 @@ const (
 	alertmanagerDefaultConfigPollInterval = time.Minute
 	AlertBroadcastDefaultQueueSize        = 200
 	alertmanagerRedisDefaultMaxConns      = 5
+	// HARedisDefaultMaxMessageSizeBytes caps cluster messages received over Redis pub/sub.
+	// It is kept far below Redis's 512 MiB bulk limit so a single publish cannot force
+	// every replica to allocate and decode hundreds of megabytes.
+	HARedisDefaultMaxMessageSizeBytes = 8 << 20
 	// To start, the alertmanager needs at least one route defined.
 	// TODO: we should move this to Grafana settings and define this as the default.
 	alertmanagerDefaultConfiguration = `{
@@ -104,6 +108,7 @@ type UnifiedAlertingSettings struct {
 	HARedisPassword                           string
 	HARedisDB                                 int
 	HARedisMaxConns                           int
+	HARedisMaxMessageSizeBytes                int
 	HARedisTLSEnabled                         bool
 	HARedisTLSConfig                          dstls.ClientConfig
 	HASingleNodeEvaluation                    bool
@@ -393,6 +398,10 @@ func (cfg *Cfg) ReadUnifiedAlertingSettings(iniFile *ini.File) error {
 	uaCfg.HARedisPassword = ua.Key("ha_redis_password").MustString("")
 	uaCfg.HARedisDB = ua.Key("ha_redis_db").MustInt(0)
 	uaCfg.HARedisMaxConns = ua.Key("ha_redis_max_conns").MustInt(alertmanagerRedisDefaultMaxConns)
+	uaCfg.HARedisMaxMessageSizeBytes = ua.Key("ha_redis_max_message_size_bytes").MustInt(HARedisDefaultMaxMessageSizeBytes)
+	if uaCfg.HARedisMaxMessageSizeBytes <= 0 {
+		return fmt.Errorf("setting 'ha_redis_max_message_size_bytes' is invalid, only a positive integer is allowed")
+	}
 	peers := ua.Key("ha_peers").MustString("")
 	uaCfg.HAPeers = make([]string, 0)
 	if peers != "" {
