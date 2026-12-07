@@ -75,7 +75,12 @@ type CreateDashboardSnapshotCommand struct {
 	DashboardEncrypted []byte `json:"-"`
 }
 
+// DeleteDashboardSnapshotCommand identifies the exact snapshot row to delete. All fields
+// must come from the snapshot that was loaded and authorized; the row is only removed
+// while its id, org and delete key still match.
 type DeleteDashboardSnapshotCommand struct {
+	ID        int64  `json:"-"`
+	OrgID     int64  `json:"-"`
 	DeleteKey string `json:"-"`
 }
 

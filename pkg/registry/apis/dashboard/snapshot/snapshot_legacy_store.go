@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 
@@ -97,9 +98,14 @@ func (s *SnapshotLegacyStore) Delete(ctx context.Context, name string, deleteVal
 	}
 
 	err = s.Service.DeleteDashboardSnapshot(ctx, &dashboardsnapshots.DeleteDashboardSnapshotCommand{
+		ID:        snap.ID,
+		OrgID:     snap.OrgID,
 		DeleteKey: snap.DeleteKey,
 	})
 	if err != nil {
+		if errors.Is(err, dashboardsnapshots.ErrBaseNotFound) {
+			return nil, false, s.ResourceInfo.NewNotFound(name)
+		}
 		return nil, false, err
 	}
 	return nil, true, nil
