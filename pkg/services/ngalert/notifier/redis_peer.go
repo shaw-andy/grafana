@@ -2,7 +2,11 @@ package notifier
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
+	"errors"
 	"slices"
 	"sort"
 	"strconv"
@@ -37,6 +41,11 @@ type redisConfig struct {
 
 	tlsEnabled bool
 	tls        dstls.ClientConfig
+
+	// heartbeatSecret must be the same on every peer of the cluster. It
+	// authenticates heartbeat values so that keys not written by a peer are
+	// never counted as members.
+	heartbeatSecret string
 }
 
 const (
@@ -57,6 +66,8 @@ const (
 	defaultPoolSize         = 5
 	// The duration we want to return the members if the network is down.
 	membersValidFor = time.Minute
+	// Domain separation so the heartbeat MAC key differs from other uses of the secret.
+	heartbeatKeyLabel = "grafana-alerting-redis-peer-heartbeat-v1"
 )
 
 type redisPeer struct {
@@ -87,6 +98,8 @@ type redisPeer struct {
 	membersMtx sync.Mutex
 	// The time when we fetched the members from redis the last time successfully.
 	membersFetchedAt time.Time
+
+	heartbeatKey []byte
 }
 
 func newRedisPeer(cfg redisConfig, logger log.Logger, reg prometheus.Registerer,
@@ -148,6 +161,10 @@ func newRedisPeer(cfg redisConfig, logger log.Logger, reg prometheus.Registerer,
 		shutdownc:        make(chan struct{}),
 		prefix:           cfg.prefix,
 		members:          make([]string, 0),
+		heartbeatKey:     deriveHeartbeatKey(cfg.heartbeatSecret),
+	}
+	if cfg.heartbeatSecret == "" {
+		logger.Warn("No shared secret configured for redis heartbeats; any client that can write to redis can forge cluster members")
 	}
 
 	// The metrics for the redis peer are exactly the same as for the official
@@ -245,13 +262,55 @@ func (p *redisPeer) withPrefix(str string) string {
 	return p.prefix + str
 }
 
+func deriveHeartbeatKey(secret string) []byte {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(heartbeatKeyLabel))
+	return mac.Sum(nil)
+}
+
+// heartbeatMAC binds the timestamp to the full redis key, so a valid
+// heartbeat cannot be copied to a different key name.
+func (p *redisPeer) heartbeatMAC(key string, ts int64) []byte {
+	mac := hmac.New(sha256.New, p.heartbeatKey)
+	mac.Write([]byte(key))
+	mac.Write([]byte{0})
+	mac.Write([]byte(strconv.FormatInt(ts, 10)))
+	return mac.Sum(nil)
+}
+
+func (p *redisPeer) heartbeatValue(key string, ts int64) string {
+	return strconv.FormatInt(ts, 10) + ":" + hex.EncodeToString(p.heartbeatMAC(key, ts))
+}
+
+// parseHeartbeat returns the timestamp of a heartbeat value written by a peer
+// holding the same heartbeat secret.
+func (p *redisPeer) parseHeartbeat(key, val string) (int64, error) {
+	tsStr, macStr, ok := strings.Cut(val, ":")
+	if !ok {
+		return 0, errors.New("heartbeat value is not signed")
+	}
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	got, err := hex.DecodeString(macStr)
+	if err != nil {
+		return 0, err
+	}
+	if !hmac.Equal(got, p.heartbeatMAC(key, ts)) {
+		return 0, errors.New("heartbeat signature mismatch")
+	}
+	return ts, nil
+}
+
 func (p *redisPeer) heartbeatLoop() {
 	ticker := time.NewTicker(heartbeatInterval)
 	for {
 		select {
 		case <-ticker.C:
 			startTime := time.Now()
-			cmd := p.redis.Set(context.Background(), p.withPrefix(p.name), time.Now().Unix(), time.Minute*5)
+			key := p.withPrefix(p.name)
+			cmd := p.redis.Set(context.Background(), key, p.heartbeatValue(key, time.Now().Unix()), time.Minute*5)
 			reqDur := time.Since(startTime)
 			if cmd.Err() != nil {
 				p.nodePingFailures.Inc()
@@ -348,18 +407,22 @@ func (p *redisPeer) membersScan() ([]string, error) {
 	return members, nil
 }
 
-// filterUnhealthyMembers will filter out the members that have failed to send
-// a heartbeat since heartbeatTimeout.
+// filterUnhealthyMembers will filter out the keys that are not authenticated
+// heartbeats and the members that have failed to send a heartbeat since
+// heartbeatTimeout.
 func (p *redisPeer) filterUnhealthyMembers(members []string, values []any) []string {
 	peers := []string{}
 	for i, peer := range members {
-		val := values[i]
-		if val == nil {
+		if i >= len(values) {
+			break
+		}
+		val, ok := values[i].(string)
+		if !ok {
 			continue
 		}
-		ts, err := strconv.ParseInt(val.(string), 10, 64)
+		ts, err := p.parseHeartbeat(peer, val)
 		if err != nil {
-			p.logger.Error("Error parsing timestamp value", "err", err, "peer", peer, "val", val)
+			p.logger.Debug("Ignoring key that is not a valid peer heartbeat", "err", err, "key", peer)
 			continue
 		}
 		tm := time.Unix(ts, 0)
@@ -372,14 +435,17 @@ func (p *redisPeer) filterUnhealthyMembers(members []string, values []any) []str
 }
 
 func (p *redisPeer) Position() int {
-	for i, peer := range p.Members() {
-		if peer == p.withPrefix(p.name) {
-			p.logger.Debug("Cluster position found", "name", p.name, "position", i)
-			return i
-		}
+	self := p.withPrefix(p.name)
+	members := p.Members()
+	// Members is sorted, so the insertion point is our index if present and
+	// otherwise the position we take once our heartbeat becomes visible.
+	pos := sort.SearchStrings(members, self)
+	if pos < len(members) && members[pos] == self {
+		p.logger.Debug("Cluster position found", "name", p.name, "position", pos)
+		return pos
 	}
-	p.logger.Warn("Failed to look up position, falling back to position 0")
-	return 0
+	p.logger.Warn("Own heartbeat not found in cluster members, using sorted position", "name", p.name, "position", pos, "members", len(members))
+	return pos
 }
 
 // Returns the known size of the Cluster. This also includes dead nodes that

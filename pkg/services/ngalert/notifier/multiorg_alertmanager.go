@@ -241,6 +241,7 @@ func (moa *MultiOrgAlertmanager) setupClustering(cfg *setting.Cfg) error {
 			masterName:       cfg.UnifiedAlerting.HARedisSentinelMasterName,
 			sentinelUsername: cfg.UnifiedAlerting.HARedisSentinelUsername,
 			sentinelPassword: cfg.UnifiedAlerting.HARedisSentinelPassword,
+			heartbeatSecret:  cfg.SecretKey,
 		}, clusterLogger, moa.metrics.Registerer, cfg.UnifiedAlerting.HAPushPullInterval)
 		if err != nil {
 			return fmt.Errorf("unable to initialize redis: %w", err)
