@@ -75,11 +75,8 @@ func (c *CSRF) check(r *http.Request) error {
 	safeMethods := []string{"HEAD", "OPTIONS", "TRACE"}
 
 	// If the CSRF checks can be skipped.
-	if !c.alwaysCheck {
-		// If request has no login cookie - skip CSRF checks
-		if _, err := r.Cookie(c.cfg.LoginCookieName); errors.Is(err, http.ErrNoCookie) {
-			return nil
-		}
+	if !c.alwaysCheck && !c.mayCarryAmbientCredentials(r) {
+		return nil
 	}
 
 	// Skip CSRF checks for "safe" methods
@@ -137,6 +134,25 @@ func (c *CSRF) check(r *http.Request) error {
 	}
 
 	return nil
+}
+
+// mayCarryAmbientCredentials reports whether the request can be authenticated by
+// credentials that the browser, or a proxy in front of Grafana, attaches without the
+// requesting page's involvement. Only such requests can be forged cross-site.
+func (c *CSRF) mayCarryAmbientCredentials(r *http.Request) bool {
+	if _, err := r.Cookie(c.cfg.LoginCookieName); err == nil {
+		return true
+	}
+	// The auth proxy adds the user's identity to every request it forwards,
+	// including cross-site ones, and does not need a login cookie to do so.
+	if c.cfg.AuthProxy.Enabled {
+		return true
+	}
+	// Browsers resend cached HTTP Basic credentials with cross-site requests.
+	if _, _, ok := r.BasicAuth(); ok {
+		return true
+	}
+	return false
 }
 
 func (c *CSRF) TrustOrigin(origin string) {
