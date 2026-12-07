@@ -24,16 +24,21 @@ import { StreamingResponseDataType } from '../data/utils';
 
 import { type DataStreamSubscriptionKey, type StreamingDataQueryResponse } from './service';
 
+type PendingBuffer<T> = {
+  readonly length: number;
+  push: (value: T) => void;
+  take: () => T[];
+};
+
 const bufferIfNot =
-  (canEmitObservable: Observable<boolean>) =>
-  <T>(source: Observable<T>): Observable<T[]> => {
+  <T>(canEmitObservable: Observable<boolean>, createBuffer: () => PendingBuffer<T>) =>
+  (source: Observable<T>): Observable<T[]> => {
     return new Observable((subscriber: Subscriber<T[]>) => {
-      let buffer: T[] = [];
+      const buffer = createBuffer();
       let canEmit = true;
 
       const emitBuffer = () => {
-        subscriber.next(buffer);
-        buffer = [];
+        subscriber.next(buffer.take());
       };
 
       const canEmitSub = canEmitObservable.subscribe({
@@ -52,6 +57,7 @@ const bufferIfNot =
             if (!buffer.length) {
               subscriber.next([value]);
             } else {
+              buffer.push(value);
               emitBuffer();
             }
           } else {
@@ -125,6 +131,84 @@ const filterMessages = <T extends InternalStreamMessageType>(
   packets: InternalStreamMessage[],
   type: T
 ): Array<InternalStreamMessage<T>> => packets.filter((p) => p.type === type) as Array<InternalStreamMessage<T>>;
+
+/**
+ * Holds messages while the subscriber is not ready, merging them so memory stays within the frame buffer's window
+ * no matter how many packets arrive. The merged result leaves the subscriber with the same frame as the unmerged
+ * messages would.
+ */
+class PendingMessages implements PendingBuffer<InternalStreamMessage> {
+  private newValues: Array<InternalStreamMessage<InternalStreamMessageType.NewValuesSameSchema>> = [];
+  private newValuesRows = 0;
+  private lastError: InternalStreamMessage<InternalStreamMessageType.Error> | undefined;
+  private schemaChanged = false;
+
+  constructor(
+    private readonly lastPacketOnly: boolean,
+    private readonly maxRows: number
+  ) {}
+
+  get length() {
+    return this.newValues.length + (this.lastError ? 1 : 0) + (this.schemaChanged ? 1 : 0);
+  }
+
+  private get needsFullFrame() {
+    return Boolean(this.lastError) || this.schemaChanged;
+  }
+
+  private dropNewValues = () => {
+    this.newValues = [];
+    this.newValuesRows = 0;
+  };
+
+  push = (message: InternalStreamMessage) => {
+    switch (message.type) {
+      case InternalStreamMessageType.Error:
+        this.lastError = message;
+        this.dropNewValues();
+        return;
+      case InternalStreamMessageType.ChangedSchema:
+        this.schemaChanged = true;
+        this.dropNewValues();
+        return;
+    }
+
+    // A full frame built from the frame buffer already includes these values.
+    if (this.needsFullFrame) {
+      return;
+    }
+
+    if (this.lastPacketOnly) {
+      this.newValues = [message];
+      return;
+    }
+
+    this.newValuesRows += Math.max(1, message.values[0]?.length ?? 0);
+    if (this.newValuesRows > this.maxRows) {
+      // The subscriber would have trimmed every row it had, and the frame buffer already holds the newest rows,
+      // so a full frame replaces the appends.
+      this.schemaChanged = true;
+      this.dropNewValues();
+      return;
+    }
+
+    this.newValues.push(message);
+  };
+
+  take = () => {
+    const messages: InternalStreamMessage[] = [...this.newValues];
+    if (this.schemaChanged) {
+      messages.push({ type: InternalStreamMessageType.ChangedSchema });
+    }
+    if (this.lastError) {
+      messages.push(this.lastError);
+    }
+    this.dropNewValues();
+    this.lastError = undefined;
+    this.schemaChanged = false;
+    return messages;
+  };
+}
 
 export class LiveDataStream<T = unknown> {
   private frameBuffer: StreamingDataFrame;
@@ -333,9 +417,12 @@ export class LiveDataStream<T = unknown> {
       };
     };
 
+    const frameMaxLength = this.frameBuffer.options.maxLength;
+    const maxPendingRows = Number.isFinite(frameMaxLength) ? frameMaxLength : getStreamingFrameOptions().maxLength;
+
     let shouldSendFullFrame = true;
     const transformedInternalStream = this.stream.pipe(
-      bufferIfNot(this.deps.subscriberReadiness),
+      bufferIfNot(this.deps.subscriberReadiness, () => new PendingMessages(shouldSendLastPacketOnly, maxPendingRows)),
       map((messages, i) => {
         const errors = filterMessages(messages, InternalStreamMessageType.Error);
         const lastError = errors.length ? errors[errors.length - 1].error : undefined;
