@@ -761,6 +761,7 @@ type Cfg struct {
 	MemberlistClusterLabelVerificationDisabled bool
 	SearchRingReplicationFactor                int
 	SearchRingExtendReplicaSet                 bool
+	SearchRingTLSServerName                    string
 	InstanceID                                 string
 	SprinklesApiServer                         string
 	SprinklesApiServerPageLimit                int
