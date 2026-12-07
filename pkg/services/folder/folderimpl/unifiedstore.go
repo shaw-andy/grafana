@@ -193,9 +193,14 @@ func (ss *FolderUnifiedStoreImpl) GetParents(ctx context.Context, q folder.GetPa
 	defer span.End()
 
 	hits := []*folder.Folder{}
+	visited := map[string]struct{}{}
 
 	parentUID := q.UID
 	for parentUID != "" {
+		if _, seen := visited[parentUID]; seen {
+			return nil, folder.ErrCyclicReference.Errorf("cyclic folder references found: %s", parentUID)
+		}
+		visited[parentUID] = struct{}{}
 		folder, err := ss.Get(ctx, folder.GetFolderQuery{UID: &parentUID, OrgID: q.OrgID})
 		if err != nil {
 			if apierrors.IsForbidden(err) {
