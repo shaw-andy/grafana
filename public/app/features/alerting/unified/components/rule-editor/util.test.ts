@@ -227,6 +227,76 @@ describe('rule-editor', () => {
     it('should not rewire refs with partial variable match', () => {
       expect(updateMathExpressionRefs('$A3 + $B', 'A', 'C')).toBe('$A3 + $B');
     });
+
+    // 28 copies of "a" make the unescaped nested repetition take well over this limit on V8.
+    // A literal match of the same ref id finishes in well under it.
+    const repetition = 'a'.repeat(28);
+    const maxRewriteMs = 100;
+
+    function expectLiteralRewrite(expression: string, previousRefId: string, newRefId: string, expected: string) {
+      const started = performance.now();
+      const updated = updateMathExpressionRefs(expression, previousRefId, newRefId);
+      expect(performance.now() - started).toBeLessThan(maxRewriteMs);
+      expect(updated).toBe(expected);
+    }
+
+    it('rewrites a math expression that literally contains a regex-shaped ref id', () => {
+      expectLiteralRewrite('${(a+)+$}', '(a+)+$', 'C', '${C}');
+      expectLiteralRewrite('$(a+)+$A', '(a+)+$', 'C', '${C}A');
+      expectLiteralRewrite('${A+}', 'A+', 'C', '${C}');
+    });
+
+    it('does not treat regex metacharacters in a ref id as a pattern', () => {
+      expectLiteralRewrite('$AAAA!', 'A+', 'C', '$AAAA!');
+    });
+
+    it('finishes rewriting when the old ref id is nested repetition and the expression does not reference it', () => {
+      const expression = `$${repetition}!`;
+      expectLiteralRewrite(expression, '(a+)+$', 'C', expression);
+    });
+
+    it('finishes rewriting the braced form of that same ref id', () => {
+      const expression = `\${${repetition}!`;
+      expectLiteralRewrite(expression, '(a+)+$', 'C', expression);
+    });
+  });
+
+  describe('queriesWithUpdatedReferences with a regex-shaped ref id', () => {
+    const previousRefId = '(a+)+$';
+    const repetition = 'a'.repeat(28);
+
+    function mathQuery(expression: string): AlertQuery {
+      return {
+        refId: 'B',
+        datasourceUid: '__expr__',
+        queryType: '',
+        model: {
+          refId: 'B',
+          type: 'math',
+          expression,
+        },
+      };
+    }
+
+    it('rewrites only a literal reference inside a math expression', () => {
+      const queries = [dataSource, mathQuery('${(a+)+$} + ${A+}')];
+      const started = performance.now();
+      const rewired = queriesWithUpdatedReferences(queries, previousRefId, 'C');
+      expect(performance.now() - started).toBeLessThan(100);
+      expect((rewired[1].model as ExpressionQuery).expression).toBe('${C} + ${A+}');
+
+      const stillLiteral = queriesWithUpdatedReferences(rewired, 'A+', 'D');
+      expect((stillLiteral[1].model as ExpressionQuery).expression).toBe('${C} + ${D}');
+    });
+
+    it('does not hang while rewiring a math expression that merely contains many repeated letters', () => {
+      const expression = `$${repetition}!`;
+      const queries = [dataSource, mathQuery(expression)];
+      const started = performance.now();
+      const rewired = queriesWithUpdatedReferences(queries, previousRefId, 'C');
+      expect(performance.now() - started).toBeLessThan(100);
+      expect((rewired[1].model as ExpressionQuery).expression).toBe(expression);
+    });
   });
 });
 
