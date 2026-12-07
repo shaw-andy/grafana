@@ -22,8 +22,8 @@ func ProvideCleanupService(db db.DB, cfg *setting.Cfg) *CleanupServiceImpl {
 
 const (
 	alertAnnotationType     = "alert_id <> 0"
-	dashboardAnnotationType = "dashboard_id <> 0 AND alert_id = 0"
-	apiAnnotationType       = "alert_id = 0 AND dashboard_id = 0"
+	dashboardAnnotationType = "alert_id = 0 AND (dashboard_id <> 0 OR NOT " + noDashboardUIDCondition + ")"
+	apiAnnotationType       = "alert_id = 0 AND dashboard_id = 0 AND " + noDashboardUIDCondition
 )
 
 // Run deletes old annotations created by alert rules, API

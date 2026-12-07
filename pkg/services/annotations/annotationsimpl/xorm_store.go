@@ -22,6 +22,14 @@ import (
 	"github.com/grafana/grafana/pkg/setting"
 )
 
+// Organization annotations have neither a dashboard id nor a dashboard UID. Some writers
+// (e.g. the app-platform annotation API) store only the dashboard UID and leave dashboard_id
+// at 0, so dashboard_id = 0 alone must never classify a row as an organization annotation.
+const (
+	noDashboardUIDCondition      = "(dashboard_uid IS NULL OR dashboard_uid = '')"
+	orgAnnotationAccessCondition = "(a.dashboard_id = 0 AND (a.dashboard_uid IS NULL OR a.dashboard_uid = ''))"
+)
+
 // Update the item so that EpochEnd >= Epoch
 func validateTimeRange(item *annotations.Item) error {
 	if item.EpochEnd == 0 {
@@ -507,7 +515,7 @@ func (r *xormRepositoryImpl) getAccessControlFilter(accessResources *accesscontr
 	var params []any
 
 	if accessResources.CanAccessOrgAnnotations {
-		filters = append(filters, "a.dashboard_id = 0")
+		filters = append(filters, orgAnnotationAccessCondition)
 	}
 
 	if len(accessResources.Dashboards) == 0 {
@@ -558,8 +566,13 @@ func (r *xormRepositoryImpl) Delete(ctx context.Context, params *annotations.Del
 				return err
 			}
 		} else {
-			annoTagSQL = "DELETE FROM annotation_tag WHERE annotation_id IN (SELECT id FROM annotation WHERE dashboard_id = ? AND panel_id = ? AND org_id = ?)"
-			sql = "DELETE FROM annotation WHERE dashboard_id = ? AND panel_id = ? AND org_id = ?"
+			cond := "dashboard_id = ? AND panel_id = ? AND org_id = ?"
+			// nolint: staticcheck
+			if params.DashboardID == 0 {
+				cond += " AND " + noDashboardUIDCondition
+			}
+			annoTagSQL = "DELETE FROM annotation_tag WHERE annotation_id IN (SELECT id FROM annotation WHERE " + cond + ")"
+			sql = "DELETE FROM annotation WHERE " + cond
 
 			// nolint: staticcheck
 			if _, err := sess.Exec(annoTagSQL, params.DashboardID, params.PanelID, params.OrgID); err != nil {
