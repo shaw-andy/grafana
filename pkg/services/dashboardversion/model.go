@@ -2,15 +2,22 @@ package dashver
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/components/simplejson"
 )
 
+// MaxListLimit is the most dashboard versions one List call loads. Each version
+// carries the full dashboard body, so start+limit is bounded by this value and
+// further pages must be requested with the continue token.
+const MaxListLimit = 100
+
 var (
 	ErrDashboardVersionNotFound = errors.New("dashboard version not found")
 	ErrNoVersionsForDashboardID = errors.New("no dashboard versions found for the given DashboardId")
+	ErrListStartTooLarge        = fmt.Errorf("start must be lower than %d, use the continue token to fetch further versions", MaxListLimit)
 )
 
 // DashboardVersion represents a dashboard version in the database. Ideally this

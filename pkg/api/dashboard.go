@@ -811,6 +811,9 @@ func (hs *HTTPServer) GetDashboardVersions(c *contextmodel.ReqContext) response.
 
 	resp, err := hs.dashboardVersionService.List(c.Req.Context(), &query)
 	if err != nil {
+		if errors.Is(err, dashver.ErrListStartTooLarge) {
+			return response.Error(http.StatusBadRequest, err.Error(), err)
+		}
 		return response.Error(http.StatusNotFound, fmt.Sprintf("No versions found for dashboardId %d", dash.ID), err)
 	}
 
