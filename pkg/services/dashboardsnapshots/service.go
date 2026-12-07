@@ -274,21 +274,52 @@ func createExternalDashboardSnapshot(cmd CreateDashboardSnapshotCommand, externa
 	return &createSnapshotResponse, nil
 }
 
-func DeleteWithKey(ctx context.Context, key string, svc Service) error {
-	query := &GetDashboardSnapshotQuery{DeleteKey: key}
-	queryResult, err := svc.GetDashboardSnapshot(ctx, query)
+// DeleteWithKey deletes the snapshot owning the delete key on behalf of a caller in orgID.
+// Lookups by delete key are global, so a snapshot owned by another org is reported as
+// ErrBaseNotFound, the same as an unknown key.
+func DeleteWithKey(ctx context.Context, key string, orgID int64, svc Service) error {
+	snap, err := getByDeleteKey(ctx, key, svc)
 	if err != nil {
 		return err
 	}
+	if snap.OrgID != orgID {
+		return ErrBaseNotFound.Errorf("dashboard snapshot not found")
+	}
+	return deleteSnapshot(ctx, snap, svc)
+}
 
-	if queryResult.External {
-		err := DeleteExternalDashboardSnapshot(queryResult.ExternalDeleteURL)
+// DeleteWithKeyPublic deletes the snapshot owning the delete key when Grafana runs in
+// snapshot public mode, where the delete key is the only credential.
+func DeleteWithKeyPublic(ctx context.Context, key string, svc Service) error {
+	snap, err := getByDeleteKey(ctx, key, svc)
+	if err != nil {
+		return err
+	}
+	return deleteSnapshot(ctx, snap, svc)
+}
+
+func getByDeleteKey(ctx context.Context, key string, svc Service) (*DashboardSnapshot, error) {
+	snap, err := svc.GetDashboardSnapshot(ctx, &GetDashboardSnapshotQuery{DeleteKey: key})
+	if err != nil {
+		return nil, err
+	}
+	if snap == nil {
+		return nil, ErrBaseNotFound.Errorf("dashboard snapshot not found")
+	}
+	return snap, nil
+}
+
+func deleteSnapshot(ctx context.Context, snap *DashboardSnapshot, svc Service) error {
+	if snap.External {
+		err := DeleteExternalDashboardSnapshot(snap.ExternalDeleteURL)
 		if err != nil {
 			return err
 		}
 	}
 
-	cmd := &DeleteDashboardSnapshotCommand{DeleteKey: queryResult.DeleteKey}
-
-	return svc.DeleteDashboardSnapshot(ctx, cmd)
+	return svc.DeleteDashboardSnapshot(ctx, &DeleteDashboardSnapshotCommand{
+		ID:        snap.ID,
+		OrgID:     snap.OrgID,
+		DeleteKey: snap.DeleteKey,
+	})
 }

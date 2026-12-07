@@ -85,9 +85,19 @@ func (d *DashboardSnapshotStore) CreateDashboardSnapshot(ctx context.Context, cm
 
 func (d *DashboardSnapshotStore) DeleteDashboardSnapshot(ctx context.Context, cmd *dashboardsnapshots.DeleteDashboardSnapshotCommand) error {
 	return d.store.WithDbSession(ctx, func(sess *db.Session) error {
-		var rawSQL = "DELETE FROM dashboard_snapshot WHERE delete_key=?"
-		_, err := sess.Exec(rawSQL, cmd.DeleteKey)
-		return err
+		var rawSQL = "DELETE FROM dashboard_snapshot WHERE id=? AND org_id=? AND delete_key=?"
+		res, err := sess.Exec(rawSQL, cmd.ID, cmd.OrgID, cmd.DeleteKey)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return dashboardsnapshots.ErrBaseNotFound.Errorf("dashboard snapshot not found")
+		}
+		return nil
 	})
 }
 

@@ -190,7 +190,12 @@ func (hs *HTTPServer) DeleteDashboardSnapshotByDeleteKey(c *contextmodel.ReqCont
 		return response.Error(http.StatusNotFound, "Snapshot not found", nil)
 	}
 
-	err := dashboardsnapshots.DeleteWithKey(c.Req.Context(), key, hs.dashboardsnapshotsService)
+	var err error
+	if hs.Cfg.SnapshotPublicMode {
+		err = dashboardsnapshots.DeleteWithKeyPublic(c.Req.Context(), key, hs.dashboardsnapshotsService)
+	} else {
+		err = dashboardsnapshots.DeleteWithKey(c.Req.Context(), key, c.GetOrgID(), hs.dashboardsnapshotsService)
+	}
 	if err != nil {
 		if errors.Is(err, dashboardsnapshots.ErrBaseNotFound) {
 			return response.Error(http.StatusNotFound, "Snapshot not found", err)
@@ -269,9 +274,16 @@ func (hs *HTTPServer) DeleteDashboardSnapshot(c *contextmodel.ReqContext) respon
 		}
 	}
 
-	cmd := &dashboardsnapshots.DeleteDashboardSnapshotCommand{DeleteKey: queryResult.DeleteKey}
+	cmd := &dashboardsnapshots.DeleteDashboardSnapshotCommand{
+		ID:        queryResult.ID,
+		OrgID:     queryResult.OrgID,
+		DeleteKey: queryResult.DeleteKey,
+	}
 
 	if err := hs.dashboardsnapshotsService.DeleteDashboardSnapshot(c.Req.Context(), cmd); err != nil {
+		if errors.Is(err, dashboardsnapshots.ErrBaseNotFound) {
+			return response.Error(http.StatusNotFound, "Snapshot not found", err)
+		}
 		return response.Error(http.StatusInternalServerError, "Failed to delete dashboard snapshot", err)
 	}
 
