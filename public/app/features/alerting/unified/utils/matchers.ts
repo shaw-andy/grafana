@@ -89,9 +89,7 @@ export function parsePromQLStyleMatcher(matcher: string): Matcher[] {
  * @throws
  */
 export function parsePromQLStyleMatcherLoose(matcher: string): Matcher[] {
-  // split by `,` but not when it's used as a label value
-  const commaUnlessQuoted = /,(?=(?:[^"]*"[^"]*")*[^"]*$)/;
-  const parts = matcher.replace(/^\{/, '').replace(/\}$/, '').trim().split(commaUnlessQuoted);
+  const parts = splitOnUnquotedCommas(matcher.replace(/^\{/, '').replace(/\}$/, '').trim());
 
   return compact(parts)
     .flatMap(parseMatcher)
@@ -100,6 +98,35 @@ export function parsePromQLStyleMatcherLoose(matcher: string): Matcher[] {
       name: unquoteWithUnescape(matcher.name),
       value: unquoteWithUnescape(matcher.value),
     }));
+}
+
+/**
+ * Splits on every `,` that is followed by an even number of `"` characters, so commas inside a quoted
+ * label value are kept. This must stay a single linear pass: the input can come from the page URL, and
+ * a regex lookahead that rescans the rest of the string for each comma is quadratic and freezes the tab.
+ */
+function splitOnUnquotedCommas(input: string): string[] {
+  let quotesRemaining = 0;
+  for (let i = 0; i < input.length; i++) {
+    if (input[i] === '"') {
+      quotesRemaining++;
+    }
+  }
+
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (char === '"') {
+      quotesRemaining--;
+    } else if (char === ',' && quotesRemaining % 2 === 0) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(input.slice(start));
+
+  return parts;
 }
 
 /**
