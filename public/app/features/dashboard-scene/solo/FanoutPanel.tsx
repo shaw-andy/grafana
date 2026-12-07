@@ -8,9 +8,10 @@ import {
   getFrameDisplayName,
   fieldColorModeRegistry,
 } from '@grafana/data';
+import { t } from '@grafana/i18n';
 import { SceneDataNode, type VizConfig, type VizPanel } from '@grafana/scenes';
 import { VizPanel as VizPanelReact } from '@grafana/scenes-react';
-import { useTheme2, Spinner, type ElementSelectionContextState, ElementSelectionContext } from '@grafana/ui';
+import { useTheme2, Spinner, Text, type ElementSelectionContextState, ElementSelectionContext } from '@grafana/ui';
 
 import { bySeriesMode, getLabelFromMode } from './ViewPanelSidePane';
 
@@ -46,7 +47,7 @@ export function FanoutPanel({
     return <Spinner />;
   }
 
-  const groups = groupDataByMode(panel, panelDataIn, fanoutMode, theme);
+  const { groups, omitted } = groupDataByMode(panel, panelDataIn, fanoutMode, theme);
 
   const style: CSSProperties = {
     display: 'grid',
@@ -60,6 +61,15 @@ export function FanoutPanel({
 
   return (
     <ElementSelectionContext.Provider value={selectionContext}>
+      {omitted > 0 && (
+        <Text variant="bodySmall" color="secondary" italic>
+          {t(
+            'dashboard.view-panel.fanout-truncated',
+            'Showing the first {{shown}} groups. {{omitted}} more are not displayed.',
+            { shown: groups.length, omitted }
+          )}
+        </Text>
+      )}
       <div style={style}>
         {groups.map((group, index) => {
           const dataNode = new SceneDataNode({
@@ -75,16 +85,28 @@ export function FanoutPanel({
   );
 }
 
+/**
+ * Every group mounts a full visualization, so the split has to be bounded no matter how many
+ * series the query returns.
+ */
+export const MAX_FANOUT_GROUPS = 8;
+
 interface SplitGroup {
   name: string;
   frames: DataFrame[];
 }
 
-function groupDataByMode(panel: VizPanel, data: PanelData, mode: string, theme: GrafanaTheme2): SplitGroup[] {
+interface SplitResult {
+  groups: SplitGroup[];
+  omitted: number;
+}
+
+function groupDataByMode(panel: VizPanel, data: PanelData, mode: string, theme: GrafanaTheme2): SplitResult {
   const fieldConfig = panel.state.fieldConfig.defaults;
 
   if (mode === bySeriesMode) {
-    return data.series.map((frame, index) => {
+    const kept = data.series.slice(0, MAX_FANOUT_GROUPS);
+    const groups = kept.map((frame, index) => {
       const valueField = frame.fields.find((f) => f.type === 'number');
       if (valueField) {
         const mode =
@@ -109,14 +131,18 @@ function groupDataByMode(panel: VizPanel, data: PanelData, mode: string, theme: 
         frames: [frame],
       };
     });
+
+    return { groups, omitted: data.series.length - kept.length };
   }
 
   const label = getLabelFromMode(mode);
   return groupDataFramesByLabel(data, label);
 }
 
-export function groupDataFramesByLabel(data: PanelData, label: string): SplitGroup[] {
+export function groupDataFramesByLabel(data: PanelData, label: string, maxGroups = MAX_FANOUT_GROUPS): SplitResult {
   const groups: Record<string, DataFrame[]> = {};
+  const omittedKeys = new Set<string>();
+  let groupCount = 0;
 
   for (const frame of data.series) {
     const labelsField = frame.fields.find((f) => f.labels);
@@ -131,14 +157,22 @@ export function groupDataFramesByLabel(data: PanelData, label: string): SplitGro
       groupKey = '__missing_label__';
     }
 
-    if (!groups[groupKey]) {
+    if (!Object.hasOwn(groups, groupKey)) {
+      if (groupCount >= maxGroups) {
+        omittedKeys.add(groupKey);
+        continue;
+      }
       groups[groupKey] = [];
+      groupCount++;
     }
     groups[groupKey].push(frame);
   }
 
-  return Object.entries(groups).map(([name, frames]) => ({
-    name,
-    frames,
-  }));
+  return {
+    groups: Object.entries(groups).map(([name, frames]) => ({
+      name,
+      frames,
+    })),
+    omitted: omittedKeys.size,
+  };
 }

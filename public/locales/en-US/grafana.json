@@ -6814,6 +6814,7 @@
     },
     "view-panel": {
       "back-to-dashboard": "Back to dashboard",
+      "fanout-truncated": "Showing the first {{shown}} groups. {{omitted}} more are not displayed.",
       "not-found": "Panel not found"
     },
     "viz-panel": {
