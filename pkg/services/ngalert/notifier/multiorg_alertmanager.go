@@ -2,16 +2,21 @@ package notifier
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	alertingModels "github.com/grafana/alerting/models"
 	"github.com/grafana/alerting/notify/nfstatus"
 	alertingTemplates "github.com/grafana/alerting/templates"
+	amcluster "github.com/prometheus/alertmanager/cluster"
 	"github.com/prometheus/client_golang/prometheus"
+	commoncfg "github.com/prometheus/common/config"
+	"github.com/prometheus/exporter-toolkit/web"
 
 	alertingCluster "github.com/grafana/alerting/cluster"
 
@@ -253,6 +258,10 @@ func (moa *MultiOrgAlertmanager) setupClustering(cfg *setting.Cfg) error {
 	}
 	// Memberlist setup.
 	if len(cfg.UnifiedAlerting.HAPeers) > 0 {
+		tlsConfig, err := haGossipTLSConfig(cfg.UnifiedAlerting)
+		if err != nil {
+			return err
+		}
 		peer, err := alertingCluster.Create(
 			clusterLogger,
 			moa.metrics.Registerer,
@@ -265,7 +274,7 @@ func (moa *MultiOrgAlertmanager) setupClustering(cfg *setting.Cfg) error {
 			alertingCluster.DefaultTCPTimeout,
 			alertingCluster.DefaultProbeTimeout,
 			alertingCluster.DefaultProbeInterval,
-			nil,
+			tlsConfig,
 			true,
 			cfg.UnifiedAlerting.HALabel,
 		)
@@ -286,6 +295,42 @@ func (moa *MultiOrgAlertmanager) setupClustering(cfg *setting.Cfg) error {
 		return nil
 	}
 	return nil
+}
+
+// haGossipTLSConfig builds the memberlist transport for HA gossip. The gossip
+// channel carries silences, the notification log and broadcast alerts for every
+// organization, and ha_label is not a credential, so a peer is only admitted
+// when it presents a certificate signed by the configured cluster CA.
+func haGossipTLSConfig(cfg setting.UnifiedAlertingSettings) (*amcluster.TLSTransportConfig, error) {
+	var missing []string
+	if cfg.HATLSCertPath == "" {
+		missing = append(missing, "ha_tls_cert_path")
+	}
+	if cfg.HATLSKeyPath == "" {
+		missing = append(missing, "ha_tls_key_path")
+	}
+	if cfg.HATLSCAPath == "" {
+		missing = append(missing, "ha_tls_ca_path")
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("unable to initialize gossip mesh: ha_peers is set but %s is not configured; high availability gossip requires mutual TLS between peers", strings.Join(missing, ", "))
+	}
+	return &amcluster.TLSTransportConfig{
+		TLSServerConfig: &web.TLSConfig{
+			TLSCertPath: cfg.HATLSCertPath,
+			TLSKeyPath:  cfg.HATLSKeyPath,
+			ClientCAs:   cfg.HATLSCAPath,
+			ClientAuth:  "RequireAndVerifyClientCert",
+			MinVersion:  web.TLSVersion(tls.VersionTLS12),
+		},
+		TLSClientConfig: &commoncfg.TLSConfig{
+			CertFile:   cfg.HATLSCertPath,
+			KeyFile:    cfg.HATLSKeyPath,
+			CAFile:     cfg.HATLSCAPath,
+			ServerName: cfg.HATLSServerName,
+			MinVersion: commoncfg.TLSVersion(tls.VersionTLS12),
+		},
+	}, nil
 }
 
 // initAlertBroadcast initializes the alert broadcast channel for HA mode.

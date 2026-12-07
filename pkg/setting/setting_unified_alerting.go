@@ -92,6 +92,10 @@ type UnifiedAlertingSettings struct {
 	HAReconnectTimeout                        time.Duration
 	HAPushPullInterval                        time.Duration
 	HALabel                                   string
+	HATLSCertPath                             string
+	HATLSKeyPath                              string
+	HATLSCAPath                               string
+	HATLSServerName                           string
 	HARedisClusterModeEnabled                 bool
 	HARedisSentinelModeEnabled                bool
 	HARedisSentinelMasterName                 string
@@ -375,6 +379,10 @@ func (cfg *Cfg) ReadUnifiedAlertingSettings(iniFile *ini.File) error {
 	uaCfg.HAListenAddr = ua.Key("ha_listen_address").MustString(alertmanagerDefaultClusterAddr)
 	uaCfg.HAAdvertiseAddr = ua.Key("ha_advertise_address").MustString("")
 	uaCfg.HALabel = ua.Key("ha_label").MustString("")
+	uaCfg.HATLSCertPath = ua.Key("ha_tls_cert_path").MustString("")
+	uaCfg.HATLSKeyPath = ua.Key("ha_tls_key_path").MustString("")
+	uaCfg.HATLSCAPath = ua.Key("ha_tls_ca_path").MustString("")
+	uaCfg.HATLSServerName = ua.Key("ha_tls_server_name").MustString("")
 	uaCfg.HARedisClusterModeEnabled = ua.Key("ha_redis_cluster_mode_enabled").MustBool(false)
 	uaCfg.HARedisSentinelModeEnabled = ua.Key("ha_redis_sentinel_mode_enabled").MustBool(false)
 	if uaCfg.HARedisClusterModeEnabled && uaCfg.HARedisSentinelModeEnabled {
