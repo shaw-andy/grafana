@@ -19,6 +19,16 @@ import (
 	"github.com/grafana/grafana/pkg/setting"
 )
 
+const (
+	// maxResponseBodyBytes bounds how much of a GMS response is read into memory. Responses only carry
+	// identifiers, keys, snapshot metadata and one page of resource results.
+	maxResponseBodyBytes = 2 << 20
+	// maxErrorBodyLogBytes bounds how much of an error response is written to the logs.
+	maxErrorBodyLogBytes = 1 << 10
+)
+
+var errResponseTooLarge = fmt.Errorf("response body exceeds %d bytes", maxResponseBodyBytes)
+
 // NewGMSClient returns an implementation of Client that queries GrafanaMigrationService
 func NewGMSClient(cfg *setting.Cfg, httpClient *http.Client) (Client, error) {
 	if cfg.CloudMigration.GMSDomain == "" {
@@ -67,13 +77,13 @@ func (c *gmsClientImpl) ValidateKey(ctx context.Context, cm cloudmigration.Cloud
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
-			c.log.Error("error closing the request body", "err", err.Error())
+			c.log.Error("error closing the request body", "err", closeErr.Error())
 			err = errors.Join(err, cloudmigration.ErrTokenRequestError.Errorf("closing response body"))
 		}
 	}()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
+		body := readErrorBody(resp.Body)
 		if gmsErr := c.handleGMSErrors(body); gmsErr != nil {
 			return gmsErr
 		}
@@ -111,13 +121,6 @@ func (c *gmsClientImpl) StartSnapshot(ctx context.Context, session cloudmigratio
 	if err != nil {
 		c.log.Error("error sending http request to start snapshot", "err", err.Error())
 		return nil, fmt.Errorf("http request error: %w", err)
-	} else if resp.StatusCode >= 400 {
-		c.log.Error("received error response for start snapshot", "statusCode", resp.StatusCode)
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("reading response body: %w", err)
-		}
-		return nil, fmt.Errorf("http request error: body=%s", string(body))
 	}
 
 	defer func() {
@@ -126,8 +129,13 @@ func (c *gmsClientImpl) StartSnapshot(ctx context.Context, session cloudmigratio
 		}
 	}()
 
+	if resp.StatusCode >= 400 {
+		c.log.Error("received error response for start snapshot", "statusCode", resp.StatusCode, "body", errorBodyForLog(resp.Body))
+		return nil, fmt.Errorf("http request error: status=%d", resp.StatusCode)
+	}
+
 	var result cloudmigration.StartSnapshotResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeResponseBody(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("unmarshalling start snapshot response: %w", err)
 	}
 
@@ -135,9 +143,6 @@ func (c *gmsClientImpl) StartSnapshot(ctx context.Context, session cloudmigratio
 }
 
 func (c *gmsClientImpl) GetSnapshotStatus(ctx context.Context, session cloudmigration.CloudMigrationSession, snapshot cloudmigration.CloudMigrationSnapshot, offset int) (*cloudmigration.GetSnapshotStatusResponse, error) {
-	c.getStatusMux.Lock()
-	defer c.getStatusMux.Unlock()
-
 	path, err := c.buildURL(session.ClusterSlug, fmt.Sprintf("/api/v1/snapshots/%s/status?offset=%d", snapshot.GMSSnapshotUID, offset))
 	if err != nil {
 		c.log.Error("error parsing snapshot status url", "err", err.Error())
@@ -157,18 +162,16 @@ func (c *gmsClientImpl) GetSnapshotStatus(ctx context.Context, session cloudmigr
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %d:%s", session.StackID, session.AuthToken))
 	c.populateHeaderMetadata(req)
 
+	// The lock only guards the timestamp: holding it across the request would let one slow response
+	// block status reads for every other session.
+	c.getStatusMux.Lock()
 	c.getStatusLastQueried = time.Now()
+	c.getStatusMux.Unlock()
+
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.log.Error("error sending http request to get snapshot status", "err", err.Error())
 		return nil, fmt.Errorf("http request error: %w", err)
-	} else if resp.StatusCode >= 400 {
-		c.log.Error("received error response for get snapshot status", "statusCode", resp.StatusCode)
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("reading response body: %w", err)
-		}
-		return nil, fmt.Errorf("http request error: body=%s", string(body))
 	}
 
 	defer func() {
@@ -177,13 +180,18 @@ func (c *gmsClientImpl) GetSnapshotStatus(ctx context.Context, session cloudmigr
 		}
 	}()
 
-	var result cloudmigration.GetSnapshotStatusResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if resp.StatusCode >= 400 {
+		c.log.Error("received error response for get snapshot status", "statusCode", resp.StatusCode, "body", errorBodyForLog(resp.Body))
+		return nil, fmt.Errorf("http request error: status=%d", resp.StatusCode)
+	}
+
+	result, err := decodeSnapshotStatus(resp.Body, snapshot.StatsRollup.Total)
+	if err != nil {
 		c.log.Error("unmarshalling response body", "err", err.Error())
 		return nil, fmt.Errorf("unmarshalling get snapshot status response: %w", err)
 	}
 
-	return &result, nil
+	return result, nil
 }
 
 func (c *gmsClientImpl) CreatePresignedUploadUrl(ctx context.Context, session cloudmigration.CloudMigrationSession, snapshot cloudmigration.CloudMigrationSnapshot) (string, error) {
@@ -210,13 +218,6 @@ func (c *gmsClientImpl) CreatePresignedUploadUrl(ctx context.Context, session cl
 	if err != nil {
 		c.log.Error("error sending http request to create an upload url", "err", err.Error())
 		return "", fmt.Errorf("http request error: %w", err)
-	} else if resp.StatusCode >= 400 {
-		c.log.Error("received error response to create an upload url", "statusCode", resp.StatusCode)
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return "", fmt.Errorf("reading response body: %w", err)
-		}
-		return "", fmt.Errorf("http request error: body=%s", string(body))
 	}
 
 	defer func() {
@@ -225,8 +226,13 @@ func (c *gmsClientImpl) CreatePresignedUploadUrl(ctx context.Context, session cl
 		}
 	}()
 
+	if resp.StatusCode >= 400 {
+		c.log.Error("received error response to create an upload url", "statusCode", resp.StatusCode, "body", errorBodyForLog(resp.Body))
+		return "", fmt.Errorf("http request error: status=%d", resp.StatusCode)
+	}
+
 	var result CreateSnapshotUploadUrlResponseDTO
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeResponseBody(resp.Body, &result); err != nil {
 		c.log.Error("unmarshalling response body", "err", err.Error())
 		return "", fmt.Errorf("unmarshalling create upload url response: %w", err)
 	}
@@ -267,15 +273,6 @@ func (c *gmsClientImpl) ReportEvent(ctx context.Context, session cloudmigration.
 	if err != nil {
 		c.log.Error("error sending http request for report event", "err", err.Error())
 		return
-	} else if resp.StatusCode >= 400 {
-		c.log.Error("received error response for report event", "type", event.Event, "statusCode", resp.StatusCode)
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			c.log.Error("reading request body", "err", err.Error())
-			return
-		}
-		c.log.Error("http request error", "body", string(body))
-		return
 	}
 
 	defer func() {
@@ -283,6 +280,11 @@ func (c *gmsClientImpl) ReportEvent(ctx context.Context, session cloudmigration.
 			c.log.Error("closing request body", "err", err.Error())
 		}
 	}()
+
+	if resp.StatusCode >= 400 {
+		c.log.Error("received error response for report event", "type", event.Event, "statusCode", resp.StatusCode)
+		c.log.Error("http request error", "body", errorBodyForLog(resp.Body))
+	}
 }
 
 // populateHeaderMetadata sets HTTP request headers from build/settings metadata.
@@ -340,4 +342,67 @@ func (c *gmsClientImpl) handleGMSErrors(responseBody []byte) error {
 	}
 
 	return cloudmigration.ErrTokenValidationFailure.Errorf("token validation failure")
+}
+
+// decodeResponseBody unmarshals a JSON response, refusing bodies larger than maxResponseBodyBytes
+// without reading past that limit.
+func decodeResponseBody(body io.Reader, out any) error {
+	data, err := readResponseBody(body)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, out)
+}
+
+// decodeSnapshotStatus unmarshals a snapshot status response, refusing more results than the snapshot has
+// resources. Every result decodes into a struct far larger than its smallest JSON form, so the byte limit
+// alone does not bound the memory a response can allocate.
+func decodeSnapshotStatus(body io.Reader, maxResults int) (*cloudmigration.GetSnapshotStatusResponse, error) {
+	data, err := readResponseBody(body)
+	if err != nil {
+		return nil, err
+	}
+
+	// Elements of a zero-size type are counted without allocating memory for each of them.
+	var counted struct {
+		Results []struct{} `json:"results"`
+	}
+	if err := json.Unmarshal(data, &counted); err != nil {
+		return nil, err
+	}
+	if len(counted.Results) > maxResults {
+		return nil, fmt.Errorf("response has %d results, more than the %d resources in the snapshot", len(counted.Results), maxResults)
+	}
+
+	var result cloudmigration.GetSnapshotStatusResponse
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func readResponseBody(body io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, maxResponseBodyBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading response body: %w", err)
+	}
+	if len(data) > maxResponseBodyBytes {
+		return nil, errResponseTooLarge
+	}
+	return data, nil
+}
+
+// readErrorBody returns at most maxResponseBodyBytes of an error response.
+func readErrorBody(body io.Reader) []byte {
+	data, _ := io.ReadAll(io.LimitReader(body, maxResponseBodyBytes))
+	return data
+}
+
+// errorBodyForLog returns at most maxErrorBodyLogBytes of an error response, for logging.
+func errorBodyForLog(body io.Reader) string {
+	data := readErrorBody(body)
+	if len(data) > maxErrorBodyLogBytes {
+		data = data[:maxErrorBodyLogBytes]
+	}
+	return string(data)
 }
