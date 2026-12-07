@@ -36,15 +36,20 @@ func (s *store) Get(ctx context.Context, ID int64) (*auth.ExternalSession, error
 	ctx, span := s.tracer.Start(ctx, "externalsession.Get")
 	defer span.End()
 
+	// xorm drops zero-valued bean fields from the WHERE clause, so a zero ID would match any row.
+	if ID <= 0 {
+		return nil, auth.ErrExternalSessionNotFound
+	}
+
 	dbHelper, err := s.sql(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	externalSession := &auth.ExternalSession{ID: ID}
+	externalSession := &auth.ExternalSession{}
 
 	err = dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
-		found, err := sess.Table(dbHelper.Table("user_external_session")).Get(externalSession)
+		found, err := sess.Table(dbHelper.Table("user_external_session")).ID(ID).Get(externalSession)
 		if err != nil {
 			return err
 		}
@@ -71,6 +76,11 @@ func (s *store) Get(ctx context.Context, ID int64) (*auth.ExternalSession, error
 func (s *store) List(ctx context.Context, query *auth.ListExternalSessionQuery) ([]*auth.ExternalSession, error) {
 	ctx, span := s.tracer.Start(ctx, "externalsession.List")
 	defer span.End()
+
+	// Without any filter the query would return every stored session.
+	if query == nil || (query.ID == 0 && query.UserID == 0 && query.SessionID == "" && query.NameID == "") {
+		return []*auth.ExternalSession{}, nil
+	}
 
 	externalSession := &auth.ExternalSession{}
 	if query.ID != 0 {
@@ -223,6 +233,10 @@ func (s *store) Update(ctx context.Context, ID int64, cmd *auth.UpdateExternalSe
 func (s *store) Delete(ctx context.Context, ID int64) error {
 	ctx, span := s.tracer.Start(ctx, "externalsession.Delete")
 	defer span.End()
+
+	if ID <= 0 {
+		return nil
+	}
 
 	dbHelper, err := s.sql(ctx)
 	if err != nil {

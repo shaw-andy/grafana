@@ -205,6 +205,12 @@ func (o *Service) TryTokenRefresh(ctx context.Context, usr identity.Requester, t
 		return nil, nil
 	}
 
+	// Without an external session there are no OAuth tokens bound to this session to refresh.
+	if tokenRefreshMetadata.ExternalSessionID == 0 {
+		ctxLogger.Debug("No external session for this session, skipping token refresh")
+		return nil, nil
+	}
+
 	provider := strings.TrimPrefix(tokenRefreshMetadata.AuthModule, "oauth_")
 	currentOAuthInfo, err := o.SocialService.GetOAuthInfoProvider(ctx, provider)
 	if err != nil {
@@ -269,6 +275,11 @@ func (o *Service) TryTokenRefresh(ctx context.Context, usr identity.Requester, t
 			return
 		}
 
+		if externalSession.UserID != userID {
+			ctxLogger.Error("External session does not belong to user", "externalSessionID", externalSession.ID)
+			return
+		}
+
 		persistedToken = buildOAuthTokenFromExternalSession(externalSession)
 
 		needRefresh := needTokenRefresh(ctx, persistedToken)
@@ -278,7 +289,9 @@ func (o *Service) TryTokenRefresh(ctx context.Context, usr identity.Requester, t
 			return
 		}
 
-		newToken, cmdErr = o.tryGetOrRefreshOAuthToken(ctx, persistedToken, usr, tokenRefreshMetadata)
+		boundMetadata := *tokenRefreshMetadata
+		boundMetadata.ExternalSessionID = externalSession.ID
+		newToken, cmdErr = o.tryGetOrRefreshOAuthToken(ctx, persistedToken, usr, &boundMetadata)
 	}, retryOpt)
 	if lockErr != nil {
 		ctxLogger.Error("Failed to obtain token refresh lock", "error", lockErr)
@@ -552,7 +565,7 @@ func (o *Service) getExternalSession(ctx context.Context, usr identity.Requester
 			return nil, err
 		}
 
-		if len(externalSessions) == 0 || externalSessions[0] == nil {
+		if len(externalSessions) == 0 || externalSessions[0] == nil || externalSessions[0].UserID != userID {
 			return nil, auth.ErrExternalSessionNotFound
 		}
 
@@ -563,6 +576,20 @@ func (o *Service) getExternalSession(ctx context.Context, usr identity.Requester
 		return nil, auth.ErrExternalSessionTokenNotFound
 	}
 
+	// Sessions created without an external login (e.g. password login) have no external session.
+	if sessionToken.ExternalSessionId == 0 {
+		return nil, auth.ErrExternalSessionNotFound
+	}
+
 	// For regular users, we use the session token ID to fetch the external session
-	return o.sessionService.GetExternalSession(ctx, sessionToken.ExternalSessionId)
+	externalSession, err := o.sessionService.GetExternalSession(ctx, sessionToken.ExternalSessionId)
+	if err != nil {
+		return nil, err
+	}
+
+	if externalSession == nil || externalSession.UserID != userID {
+		return nil, auth.ErrExternalSessionNotFound
+	}
+
+	return externalSession, nil
 }
