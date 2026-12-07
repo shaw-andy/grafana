@@ -234,6 +234,7 @@ func (moa *MultiOrgAlertmanager) setupClustering(cfg *setting.Cfg) error {
 			username:         cfg.UnifiedAlerting.HARedisUsername,
 			db:               cfg.UnifiedAlerting.HARedisDB,
 			maxConns:         cfg.UnifiedAlerting.HARedisMaxConns,
+			maxMessageSize:   cfg.UnifiedAlerting.HARedisMaxMessageSizeBytes,
 			tlsEnabled:       cfg.UnifiedAlerting.HARedisTLSEnabled,
 			tls:              cfg.UnifiedAlerting.HARedisTLSConfig,
 			clusterMode:      cfg.UnifiedAlerting.HARedisClusterModeEnabled,
