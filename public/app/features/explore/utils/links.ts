@@ -205,8 +205,8 @@ export const getFieldLinksForExplore = (options: {
       }
       if (variableData.allVariablesDefined) {
         if (!link.internal) {
-          const replace: InterpolateFunction = (value, vars) =>
-            getTemplateSrv().replace(value, { ...vars, ...allVars, ...scopedVars });
+          const replace: InterpolateFunction = (value, vars, format) =>
+            getTemplateSrv().replace(value, { ...vars, ...allVars, ...scopedVars }, format);
 
           const linkModel = getLinkSrv().getDataLinkUIModel(link, replace, field);
           if (!linkModel.title) {
