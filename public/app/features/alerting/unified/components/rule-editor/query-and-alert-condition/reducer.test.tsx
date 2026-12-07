@@ -9,6 +9,8 @@ import {
 import { defaultCondition } from 'app/features/expressions/utils/expressionTypes';
 import { type AlertQuery } from 'app/types/unified-alerting-dto';
 
+import { findRenamedDataQueryReferences } from '../util';
+
 import {
   type QueriesAndExpressionsState,
   addNewDataQuery,
@@ -386,6 +388,95 @@ describe('Query and expressions reducer', () => {
     );
 
     expect(newState).toMatchSnapshot();
+  });
+
+  describe('regex-shaped reference ids', () => {
+    const previousRefId = '(a+)+$';
+    const repeatedLetters = `$${'a'.repeat(28)}!`;
+
+    function mathExpressionQuery(refId: string, expression: string): AlertQuery<ExpressionQuery> {
+      return {
+        refId,
+        datasourceUid: ExpressionDatasourceUID,
+        queryType: 'expression',
+        model: {
+          refId,
+          type: ExpressionQueryType.math,
+          expression,
+        },
+      };
+    }
+
+    function dataQuery(refId: string): AlertQuery {
+      return {
+        refId,
+        queryType: 'query',
+        datasourceUid: 'abc123',
+        model: { refId },
+      };
+    }
+
+    it('renames an expression ref id without hanging on its math expression', () => {
+      const initialState: QueriesAndExpressionsState = {
+        queries: [dataQuery('A'), mathExpressionQuery(previousRefId, repeatedLetters)],
+      };
+
+      const started = performance.now();
+      const newState = queriesAndExpressionsReducer(
+        initialState,
+        updateExpressionRefId({ oldRefId: previousRefId, newRefId: 'C' })
+      );
+      expect(performance.now() - started).toBeLessThan(100);
+
+      const renamed = newState.queries[1];
+      expect(renamed.refId).toBe('C');
+      expect(renamed.model.refId).toBe('C');
+      expect((renamed.model as ExpressionQuery).expression).toBe(repeatedLetters);
+    });
+
+    it('rewrites a literal reference when the expression header ref id changes', () => {
+      const initialState: QueriesAndExpressionsState = {
+        queries: [dataQuery('A'), mathExpressionQuery(previousRefId, '${(a+)+$} + 1')],
+      };
+
+      const newState = queriesAndExpressionsReducer(
+        initialState,
+        updateExpressionRefId({ oldRefId: previousRefId, newRefId: 'C' })
+      );
+
+      expect(newState.queries[1].refId).toBe('C');
+      expect((newState.queries[1].model as ExpressionQuery).expression).toBe('${C} + 1');
+    });
+
+    it('rewires expressions after a data query ref id change without hanging', () => {
+      const previousQueries = [dataQuery(previousRefId), mathExpressionQuery('B', repeatedLetters)];
+      const updatedDataQueries = [dataQuery('C')];
+      const [oldRefId, newRefId] = findRenamedDataQueryReferences(previousQueries, updatedDataQueries);
+      expect(oldRefId).toBe(previousRefId);
+      expect(newRefId).toBe('C');
+
+      const started = performance.now();
+      const newState = queriesAndExpressionsReducer(
+        { queries: previousQueries },
+        rewireExpressions({ oldRefId, newRefId })
+      );
+      expect(performance.now() - started).toBeLessThan(100);
+
+      expect(newState.queries[0].refId).toBe(previousRefId);
+      expect((newState.queries[1].model as ExpressionQuery).expression).toBe(repeatedLetters);
+    });
+
+    it('rewires a literal math reference when a data query ref id changes', () => {
+      const previousQueries = [dataQuery(previousRefId), mathExpressionQuery('B', '1 + ${(a+)+$}')];
+      const [oldRefId, newRefId] = findRenamedDataQueryReferences(previousQueries, [dataQuery('C')]);
+
+      const newState = queriesAndExpressionsReducer(
+        { queries: previousQueries },
+        rewireExpressions({ oldRefId, newRefId })
+      );
+
+      expect((newState.queries[1].model as ExpressionQuery).expression).toBe('1 + ${C}');
+    });
   });
   it('should remove first reducer', () => {
     const initialState: QueriesAndExpressionsState = {
