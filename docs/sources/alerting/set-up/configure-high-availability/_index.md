@@ -53,7 +53,12 @@ Alertmanagers also gossip silences, which means a silence created on one Grafana
 
 **Before you begin**
 
-Since gossiping of notifications and silences uses both TCP and UDP port `9094`, ensure that each Grafana instance is able to accept incoming connections on these ports.
+Gossiping of notifications and silences uses TCP port `9094` with mutual TLS. Before you begin, ensure you have the following:
+
+- Each Grafana instance can accept incoming TCP connections on port `9094` from the other instances.
+- A CA certificate that you use only for the alerting cluster, and a certificate and private key for each Grafana instance signed by that CA. Each certificate is used both as a server and as a client certificate, so it needs both the `serverAuth` and `clientAuth` extended key usages, and a SAN that matches the address peers dial, or the name you set in `ha_tls_server_name`.
+
+Grafana refuses to start the HA listener when `ha_peers` is set without these certificates. Any client that presents a certificate signed by the cluster CA can join the cluster and read or change silences and notification state for every organization, so don't reuse a CA that signs other certificates.
 
 **To enable high availability support:**
 
@@ -64,6 +69,8 @@ Since gossiping of notifications and silences uses both TCP and UDP port `9094`,
    By default, it is set to listen to all interfaces (`0.0.0.0`).
 1. Set `[ha_advertise_address]` to the instance's hostname or IP address in the format "host:port". Use this setting when the instance is behind NAT (Network Address Translation), such as in Docker Swarm or Kubernetes service, where external and internal addresses differ. This address helps other cluster instances communicate with it. The setting is optional.
 1. Set `[ha_peer_timeout]` in the `[unified_alerting]` section of the custom.ini to specify the time to wait for an instance to send a notification via the Alertmanager. The default value is 15s, but it may increase if Grafana servers are located in different geographic regions or if the network latency between them is high.
+1. Set `ha_tls_cert_path` and `ha_tls_key_path` to the instance's certificate and private key, and `ha_tls_ca_path` to the cluster CA certificate.
+1. Optional: Set `ha_tls_server_name` to the name in the peer certificates if they don't include the addresses that peers dial.
 
 For a demo, see this [example using Docker Compose](https://github.com/grafana/alerting-ha-docker-examples/tree/main/memberlist).
 
@@ -112,10 +119,9 @@ For a demo, see this [example using Docker Compose](https://github.com/grafana/a
      - name: gossip-tcp
        containerPort: 9094
        protocol: TCP
-     - name: gossip-udp
-       containerPort: 9094
-       protocol: UDP
    ```
+
+1. Mount the cluster CA certificate and the instance's certificate and private key into the Grafana container, for example from a Kubernetes Secret at `/etc/grafana/ha-tls`.
 
 1. Add the environment variables to the Grafana deployment:
 
@@ -159,6 +165,9 @@ For a demo, see this [example using Docker Compose](https://github.com/grafana/a
    ha_advertise_address = "${POD_IP}:9094"
    ha_peer_timeout = 15s
    ha_reconnect_timeout = 2m
+   ha_tls_cert_path = /etc/grafana/ha-tls/tls.crt
+   ha_tls_key_path = /etc/grafana/ha-tls/tls.key
+   ha_tls_ca_path = /etc/grafana/ha-tls/ca.crt
    ```
 
 ## Single-node evaluation mode

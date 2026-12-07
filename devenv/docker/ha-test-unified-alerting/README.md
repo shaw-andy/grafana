@@ -45,6 +45,14 @@ $ cat /etc/hosts
 127.0.0.1       prometheus.loc
 ```
 
+### Generate HA gossip certificates
+
+Alerting HA gossip requires mutual TLS between Grafana instances. Generate a throwaway CA and peer certificate into `certs/`:
+
+```bash
+$ ./generate-ha-certs.sh
+```
+
 ## Start services
 
 ```bash

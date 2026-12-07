@@ -1961,15 +1961,33 @@ Overrides the default minimum TLS version. Allowed values: `VersionTLS10`, `Vers
 
 #### `ha_listen_address`
 
-Listen IP address and port to receive unified alerting messages for other Grafana instances. The port is used for both TCP and UDP. It is assumed other Grafana instances are also running on the same port. The default value is `0.0.0.0:9094`.
+Listen IP address and port to receive unified alerting messages for other Grafana instances. Gossip runs over mutual TLS on TCP. It is assumed other Grafana instances are also running on the same port. The default value is `0.0.0.0:9094`.
 
 #### `ha_advertise_address`
 
-Explicit IP address and port to advertise other Grafana instances. The port is used for both TCP and UDP.
+Explicit IP address and port to advertise other Grafana instances.
 
 #### `ha_peers`
 
 Comma-separated list of initial instances (in a format of `<HOST>:<PORT>`) that form the HA cluster. Configuring this setting enables the High Availability mode for alerting.
+
+When you set `ha_peers`, you must also set `ha_tls_cert_path`, `ha_tls_key_path`, and `ha_tls_ca_path`. Grafana refuses to start the HA listener without them.
+
+#### `ha_tls_cert_path`
+
+Path to the PEM-encoded certificate this instance presents to other peers, both as a server and as a client. Required when `ha_peers` is set.
+
+#### `ha_tls_key_path`
+
+Path to the PEM-encoded private key for `ha_tls_cert_path`. Required when `ha_peers` is set.
+
+#### `ha_tls_ca_path`
+
+Path to the PEM-encoded CA certificates that sign peer certificates. Grafana rejects any peer that doesn't present a certificate signed by this CA. Required when `ha_peers` is set.
+
+#### `ha_tls_server_name`
+
+Overrides the expected name in peer certificates. Use this when peers are dialed by IP address and the certificates don't include IP SANs.
 
 #### `ha_peer_timeout`
 
@@ -1982,7 +2000,7 @@ The interval string is a possibly signed sequence of decimal numbers, followed b
 
 #### `ha_label`
 
-The label is an optional string to include on each packet and stream. It uniquely identifies the cluster and prevents cross-communication issues when sending gossip messages in an environment with multiple clusters.
+The label is an optional string to include on each packet and stream. It uniquely identifies the cluster and prevents cross-communication issues when sending gossip messages in an environment with multiple clusters. The label isn't a credential. Peers are authenticated by the `ha_tls_*` certificates.
 
 #### `ha_gossip_interval`
 
