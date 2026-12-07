@@ -3,9 +3,14 @@ services:
     image: grafana/grafana-dev:3a22eba17f23b18faa27436ab2f9c3ea977b550b
     volumes:
       - ./grafana/provisioning/:/etc/grafana/provisioning/
+      - ./certs/:/etc/grafana/ha-tls/:ro
     environment:
       - VIRTUAL_HOST=grafana.loc
       - GF_UNIFIED_ALERTING_HA_PEERS=ha-test-unified-alerting-grafana2-1:9094,ha-test-unified-alerting-grafana1-1:9094,ha-test-unified-alerting-grafana3-1:9094,ha-test-unified-alerting-grafana4-1:9094
+      - GF_UNIFIED_ALERTING_HA_TLS_CERT_PATH=/etc/grafana/ha-tls/peer.crt
+      - GF_UNIFIED_ALERTING_HA_TLS_KEY_PATH=/etc/grafana/ha-tls/peer.key
+      - GF_UNIFIED_ALERTING_HA_TLS_CA_PATH=/etc/grafana/ha-tls/ca.crt
+      - GF_UNIFIED_ALERTING_HA_TLS_SERVER_NAME=grafana-ha
       - GF_SERVER_ROOT_URL=http://grafana.loc
       - GF_DATABASE_NAME=grafana
       - GF_DATABASE_USER=grafana
