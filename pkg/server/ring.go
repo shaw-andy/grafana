@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
+	"os"
 	"strconv"
 	"time"
 
@@ -40,9 +42,11 @@ func (ms *ModuleServer) initSearchServerRing() (services.Service, error) {
 	logger := log.New(resource.RingKey)
 	reg := prometheus.WrapRegistererWithPrefix(metricsPrefix, ms.registerer)
 
-	grpcclientcfg := &grpcclient.Config{}
-	flagext.DefaultValues(grpcclientcfg)
-	pool := newClientPool(*grpcclientcfg, logger, reg, ms.cfg, ms.features, tracer)
+	grpcclientcfg, err := searchRingClientConfig(ms.cfg)
+	if err != nil {
+		return nil, err
+	}
+	pool := newClientPool(grpcclientcfg, logger, reg, ms.cfg, ms.features, tracer)
 
 	ringStore, err := kv.NewClient(
 		ms.MemberlistKVConfig,
@@ -92,6 +96,32 @@ func (ms *ModuleServer) initSearchServerRing() (services.Service, error) {
 	svc := services.NewIdleService(startFn, nil)
 
 	return svc, nil
+}
+
+// searchRingClientConfig always enables TLS with server certificate verification. The
+// distributor forwards the caller's authorization metadata to ring members, so a plaintext
+// or unverified connection would expose it. https_skip_verify is deliberately not honored.
+func searchRingClientConfig(cfg *setting.Cfg) (grpcclient.Config, error) {
+	clientCfg := grpcclient.Config{}
+	flagext.DefaultValues(&clientCfg)
+
+	if cfg.CACertPath != "" {
+		caPEM, err := os.ReadFile(cfg.CACertPath)
+		if err != nil {
+			return grpcclient.Config{}, fmt.Errorf("failed to read search ring ca cert %q: %w", cfg.CACertPath, err)
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(caPEM) {
+			return grpcclient.Config{}, fmt.Errorf("no valid certificates found in search ring ca cert %q", cfg.CACertPath)
+		}
+	}
+
+	clientCfg.TLSEnabled = true
+	clientCfg.TLS.CAPath = cfg.CACertPath
+	clientCfg.TLS.ServerName = cfg.SearchRingTLSServerName
+	clientCfg.TLS.InsecureSkipVerify = false
+	clientCfg.TLS.MinVersion = "VersionTLS12"
+
+	return clientCfg, nil
 }
 
 func toRingConfig(cfg *setting.Cfg, KVStore kv.Config) ring.Config {
