@@ -3,10 +3,12 @@ package notifier
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -22,6 +24,7 @@ import (
 	alertingCluster "github.com/grafana/alerting/cluster"
 	alertingClusterPB "github.com/grafana/alerting/cluster/clusterpb"
 	dstls "github.com/grafana/dskit/crypto/tls"
+	"github.com/grafana/grafana/pkg/infra/kvstore"
 	"github.com/grafana/grafana/pkg/infra/log"
 )
 
@@ -42,10 +45,10 @@ type redisConfig struct {
 	tlsEnabled bool
 	tls        dstls.ClientConfig
 
-	// heartbeatSecret must be the same on every peer of the cluster. It
-	// authenticates heartbeat values so that keys not written by a peer are
-	// never counted as members.
-	heartbeatSecret string
+	// heartbeatSecret returns a secret shared by every peer of the cluster and
+	// unknown to other redis clients. It authenticates heartbeat values so that
+	// keys not written by a peer are never counted as members.
+	heartbeatSecret func(ctx context.Context) (string, error)
 }
 
 const (
@@ -68,6 +71,12 @@ const (
 	membersValidFor = time.Minute
 	// Domain separation so the heartbeat MAC key differs from other uses of the secret.
 	heartbeatKeyLabel = "grafana-alerting-redis-peer-heartbeat-v1"
+	// Peers that start at the same time can briefly hold different secrets
+	// until they reload the stored one.
+	heartbeatSecretRefreshInterval = time.Minute
+	heartbeatSecretLoadTimeout     = time.Second * 10
+	redisHeartbeatSecretNamespace  = "alerting.redis_peer"
+	redisHeartbeatSecretKVKey      = "heartbeat_secret"
 )
 
 type redisPeer struct {
@@ -99,7 +108,9 @@ type redisPeer struct {
 	// The time when we fetched the members from redis the last time successfully.
 	membersFetchedAt time.Time
 
-	heartbeatKey []byte
+	heartbeatSecret func(ctx context.Context) (string, error)
+	heartbeatKey    []byte
+	heartbeatKeyMtx sync.RWMutex
 }
 
 func newRedisPeer(cfg redisConfig, logger log.Logger, reg prometheus.Registerer,
@@ -116,6 +127,19 @@ func newRedisPeer(cfg redisConfig, logger log.Logger, reg prometheus.Registerer,
 	}
 
 	addrs := strings.Split(cfg.addr, ",")
+
+	heartbeatSecret := ""
+	if cfg.heartbeatSecret != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), heartbeatSecretLoadTimeout)
+		secret, err := cfg.heartbeatSecret(ctx)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("failed to load the redis heartbeat secret: %w", err)
+		}
+		heartbeatSecret = secret
+	} else {
+		logger.Warn("No shared secret configured for redis heartbeats; any client that can write to redis can forge cluster members")
+	}
 
 	var tlsClientConfig *tls.Config
 	var err error
@@ -161,10 +185,8 @@ func newRedisPeer(cfg redisConfig, logger log.Logger, reg prometheus.Registerer,
 		shutdownc:        make(chan struct{}),
 		prefix:           cfg.prefix,
 		members:          make([]string, 0),
-		heartbeatKey:     deriveHeartbeatKey(cfg.heartbeatSecret),
-	}
-	if cfg.heartbeatSecret == "" {
-		logger.Warn("No shared secret configured for redis heartbeats; any client that can write to redis can forge cluster members")
+		heartbeatSecret:  cfg.heartbeatSecret,
+		heartbeatKey:     deriveHeartbeatKey(heartbeatSecret),
 	}
 
 	// The metrics for the redis peer are exactly the same as for the official
@@ -262,6 +284,39 @@ func (p *redisPeer) withPrefix(str string) string {
 	return p.prefix + str
 }
 
+// redisHeartbeatSecretLoader keeps the heartbeat secret in the database every
+// peer shares, so a client with access to redis only cannot forge heartbeats.
+func redisHeartbeatSecretLoader(kv kvstore.KVStore) func(ctx context.Context) (string, error) {
+	store := kvstore.WithNamespace(kv, 0, redisHeartbeatSecretNamespace)
+	return func(ctx context.Context) (string, error) {
+		secret, ok, err := store.Get(ctx, redisHeartbeatSecretKVKey)
+		if err != nil {
+			return "", err
+		}
+		if ok && secret != "" {
+			return secret, nil
+		}
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			return "", err
+		}
+		// A peer racing to create the secret can make this insert fail on the
+		// unique index, so read back and use whatever value was stored.
+		setErr := store.Set(ctx, redisHeartbeatSecretKVKey, hex.EncodeToString(buf))
+		secret, ok, err = store.Get(ctx, redisHeartbeatSecretKVKey)
+		if err != nil {
+			return "", err
+		}
+		if !ok || secret == "" {
+			if setErr != nil {
+				return "", setErr
+			}
+			return "", errors.New("redis heartbeat secret was not stored")
+		}
+		return secret, nil
+	}
+}
+
 func deriveHeartbeatKey(secret string) []byte {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(heartbeatKeyLabel))
@@ -271,7 +326,9 @@ func deriveHeartbeatKey(secret string) []byte {
 // heartbeatMAC binds the timestamp to the full redis key, so a valid
 // heartbeat cannot be copied to a different key name.
 func (p *redisPeer) heartbeatMAC(key string, ts int64) []byte {
+	p.heartbeatKeyMtx.RLock()
 	mac := hmac.New(sha256.New, p.heartbeatKey)
+	p.heartbeatKeyMtx.RUnlock()
 	mac.Write([]byte(key))
 	mac.Write([]byte{0})
 	mac.Write([]byte(strconv.FormatInt(ts, 10)))
@@ -327,15 +384,37 @@ func (p *redisPeer) heartbeatLoop() {
 
 func (p *redisPeer) membersSyncLoop() {
 	ticker := time.NewTicker(membersSyncInterval)
+	var refresh <-chan time.Time
+	if p.heartbeatSecret != nil {
+		refreshTicker := time.NewTicker(heartbeatSecretRefreshInterval)
+		defer refreshTicker.Stop()
+		refresh = refreshTicker.C
+	}
 	for {
 		select {
 		case <-ticker.C:
 			p.membersSync()
+		case <-refresh:
+			p.refreshHeartbeatKey()
 		case <-p.shutdownc:
 			ticker.Stop()
 			return
 		}
 	}
+}
+
+func (p *redisPeer) refreshHeartbeatKey() {
+	ctx, cancel := context.WithTimeout(context.Background(), heartbeatSecretLoadTimeout)
+	defer cancel()
+	secret, err := p.heartbeatSecret(ctx)
+	if err != nil {
+		p.logger.Error("Failed to reload the redis heartbeat secret, keeping the current one", "err", err)
+		return
+	}
+	key := deriveHeartbeatKey(secret)
+	p.heartbeatKeyMtx.Lock()
+	p.heartbeatKey = key
+	p.heartbeatKeyMtx.Unlock()
 }
 
 func (p *redisPeer) membersSync() {
