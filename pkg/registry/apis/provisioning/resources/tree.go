@@ -2,6 +2,7 @@ package resources
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -12,6 +13,9 @@ import (
 	"github.com/grafana/grafana/apps/provisioning/pkg/safepath"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 )
+
+// ErrFolderParentCycle is returned when following folder parent ids reaches the same folder twice.
+var ErrFolderParentCycle = errors.New("cyclic folder parent reference")
 
 // FolderTree contains the entire set of folders (at a given snapshot in time) of the Grafana instance.
 // The folders are portrayed as a tree, where a folder has a parent, up until the root folder.
@@ -82,6 +86,7 @@ func (t *folderTree) GetByPath(path string) (Folder, bool) {
 //
 // If In(folder) or In(baseFolder) is false, this will return ok=false, because it would be undefined behaviour.
 // If baseFolder is not a parent of folder, ok=false is returned.
+// If the parent chain of folder loops back on itself, ok=false is returned.
 func (t *folderTree) DirPath(folder, baseFolder string) (fid Folder, ok bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -91,19 +96,28 @@ func (t *folderTree) DirPath(folder, baseFolder string) (fid Folder, ok bool) {
 // dirPath is the internal implementation that assumes the mutex is already held
 // Needed to avoid deadlock when called from other methods that hold locks like Walk()
 func (t *folderTree) dirPath(folder, baseFolder string) (fid Folder, ok bool) {
+	fid, ok, err := t.dirPathChecked(folder, baseFolder)
+	if err != nil {
+		return Folder{}, false
+	}
+	return fid, ok
+}
+
+// dirPathChecked is dirPath, but reports a parent cycle as an error instead of only ok=false.
+func (t *folderTree) dirPathChecked(folder, baseFolder string) (fid Folder, ok bool, err error) {
 	// Inline In() logic to avoid deadlock when called from other methods that hold locks
 	folderInTree := t.in(folder)
 	baseFolderInTree := t.in(baseFolder)
 
 	if !folderInTree || !baseFolderInTree {
-		return Folder{}, false
+		return Folder{}, false, nil
 	}
 	if folder == "" && baseFolder != "" {
-		return Folder{}, false
+		return Folder{}, false, nil
 	} else if folder == baseFolder {
 		// Zero-value: we're fine with the zv if we're working with the root folder here.
 		// Any other folder ID will have the correct metadata and no path (which is correct).
-		return t.folders[folder], true
+		return t.folders[folder], true, nil
 	}
 
 	fid = t.folders[folder]
@@ -114,12 +128,18 @@ func (t *folderTree) dirPath(folder, baseFolder string) (fid Folder, ok bool) {
 	fid.Path = safepath.SanitizeSegment(fid.Title, folder)
 	ok = baseFolder == ""
 
+	// Parent ids come from stored folders, which are not guaranteed to be acyclic.
+	visited := map[string]struct{}{folder: {}}
 	parent := t.tree[folder]
 	for parent != "" {
 		if parent == baseFolder {
 			ok = true
 			break
 		}
+		if _, seen := visited[parent]; seen {
+			return Folder{}, false, fmt.Errorf("%w: folder %q reaches %q again", ErrFolderParentCycle, folder, parent)
+		}
+		visited[parent] = struct{}{}
 		// Only prepend ancestors that are actually part of the tree. A parent that
 		// was skipped (e.g. a managed-folder boundary during a partial export) is
 		// absent from t.folders; using its UID as a segment here would wrongly root
@@ -129,7 +149,7 @@ func (t *folderTree) dirPath(folder, baseFolder string) (fid Folder, ok bool) {
 		}
 		parent = t.tree[parent]
 	}
-	return fid, ok
+	return fid, ok, nil
 }
 
 // Add inserts or updates a folder entry and keeps the UID and path indexes in sync.
@@ -161,14 +181,21 @@ func (t *folderTree) Remove(folderID string) {
 		return
 	}
 
-	// Collect the folder and all descendants.
+	// Collect the folder and all descendants. A parent cycle would otherwise
+	// re-queue the same folders forever.
 	toDelete := []string{folderID}
+	queued := map[string]struct{}{folderID: {}}
 	for i := 0; i < len(toDelete); i++ {
 		current := toDelete[i]
 		for id, parent := range t.tree {
-			if parent == current {
-				toDelete = append(toDelete, id)
+			if parent != current {
+				continue
 			}
+			if _, seen := queued[id]; seen {
+				continue
+			}
+			queued[id] = struct{}{}
+			toDelete = append(toDelete, id)
 		}
 	}
 
@@ -195,12 +222,16 @@ func (t *folderTree) Count() int {
 type WalkFunc func(ctx context.Context, folder Folder, parent string) error
 
 // Walk visits all folders in shallowest-first order and passes each folder's parent UID.
+// It returns ErrFolderParentCycle, before visiting any folder, if a parent chain loops.
 func (t *folderTree) Walk(ctx context.Context, fn WalkFunc) error {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	toWalk := make([]Folder, 0, len(t.folders))
 	for _, folder := range t.folders {
-		folder, _ := t.dirPath(folder.ID, "")
+		folder, _, err := t.dirPathChecked(folder.ID, "")
+		if err != nil {
+			return err
+		}
 		toWalk = append(toWalk, folder)
 	}
 

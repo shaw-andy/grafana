@@ -46,7 +46,8 @@ type FolderContentsDeleter interface {
 }
 
 // cascadeDeleteStorage wraps the folder storage and overrides Delete to recursively remove a
-// folder's subtree; all other REST methods are promoted from the embedded storage.
+// folder's subtree, and Update to serialize folder moves (see move_lock.go); all other REST
+// methods are promoted from the embedded storage.
 type cascadeDeleteStorage struct {
 	grafanarest.Storage
 	searcher resourcepb.ResourceIndexClient
