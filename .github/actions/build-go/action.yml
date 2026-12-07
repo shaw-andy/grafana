@@ -50,11 +50,17 @@ runs:
         BUILD_NUMBER: ${{ inputs.build-number }}
       run: |
         if [ -n "$INPUT_VERSION" ]; then
-          echo "value=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+          ver="$INPUT_VERSION"
         else
           ver=$(jq -r '.version' package.json | sed "s/pre/${BUILD_NUMBER}/g")
-          echo "value=${ver}" >> "$GITHUB_OUTPUT"
         fi
+        # The version is passed to make, which would expand $(...) and backticks in it.
+        semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+        if [[ ! "$ver" =~ $semver ]]; then
+          echo "::error::Build version is not a valid semantic version" >&2
+          exit 1
+        fi
+        printf 'value=%s\n' "$ver" >> "$GITHUB_OUTPUT"
 
     - name: Build Go binary
       shell: bash

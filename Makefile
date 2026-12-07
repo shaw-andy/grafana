@@ -19,6 +19,15 @@ GO_RACE_FLAG := $(if $(GO_RACE),-race)
 # Backend build version and ldflags (release / packaging conventions).
 BUILD_NUMBER ?= local
 BUILD_VERSION := $(shell sed -n 's/.*"version": *"\(.*\)".*/\1/p' package.json | sed 's/-pre/-$(BUILD_NUMBER)/')
+# BUILD_VERSION can come from package.json or the command line, is expanded by make when given on the
+# command line, and is pasted into recipe shells. Inspect the raw value before anything references it.
+BUILD_VERSION_CHARS := 0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j k l m n o p q r s t u v w x y z \
+	A B C D E F G H I J K L M N O P Q R S T U V W X Y Z . - + _
+strip-chars = $(if $(2),$(call strip-chars,$(subst $(firstword $(2)),,$(1)),$(wordlist 2,$(words $(2)),$(2))),$(1))
+BUILD_VERSION_INVALID := $(strip $(call strip-chars,$(value BUILD_VERSION),$(BUILD_VERSION_CHARS)))$(filter-out 0 1,$(words $(value BUILD_VERSION)))
+ifneq ($(BUILD_VERSION_INVALID),)
+$(error BUILD_VERSION may only contain letters, digits, '.', '-', '+' and '_')
+endif
 BUILD_COMMIT := $(if $(COMMIT_SHA),$(COMMIT_SHA),$(shell git rev-parse HEAD 2>/dev/null || echo "unknown"))
 BUILD_BRANCH := $(if $(BUILD_BRANCH),$(BUILD_BRANCH),$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main"))
 BUILD_STAMP := $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct 2>/dev/null),$(shell date +%s 2>/dev/null))
