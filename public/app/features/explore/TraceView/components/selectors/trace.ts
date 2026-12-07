@@ -42,11 +42,12 @@ export const TREE_ROOT_ID = '__root__';
  *                       between spans in the trace.
  */
 export function getTraceSpanIdsAsTree(trace: TraceResponse, spanMap: Map<string, TraceSpanData> | null = null) {
-  const nodesById = new Map(trace.spans.map((span: TraceSpanData) => [span.spanID, new TreeNode(span.spanID)]));
+  // Build from the id-keyed map so each node is attached to exactly one parent, even if span ids repeat.
   const spansById = spanMap ?? new Map(trace.spans.map((span: TraceSpanData) => [span.spanID, span]));
+  const nodesById = new Map(Array.from(spansById.keys(), (spanID) => [spanID, new TreeNode(spanID)]));
   const root = new TreeNode(TREE_ROOT_ID);
-  trace.spans.forEach((span: TraceSpanData) => {
-    const node = nodesById.get(span.spanID)!;
+  spansById.forEach((span: TraceSpanData, spanID: string) => {
+    const node = nodesById.get(spanID)!;
     if (Array.isArray(span.references) && span.references.length) {
       const { refType, spanID: parentID } = span.references[0];
       if (refType === 'CHILD_OF' || refType === 'FOLLOWS_FROM') {
@@ -64,10 +65,9 @@ export function getTraceSpanIdsAsTree(trace: TraceResponse, spanMap: Map<string,
     const b: TraceSpanData | undefined = nodeB?.value ? spansById.get(nodeB.value.toString()) : undefined;
     return +(a?.startTime! > b?.startTime!) || +(a?.startTime === b?.startTime) - 1;
   };
-  trace.spans.forEach((span: TraceSpanData) => {
-    const node = nodesById.get(span.spanID);
-    if (node!.children.length > 1) {
-      node?.children.sort(comparator);
+  nodesById.forEach((node) => {
+    if (node.children.length > 1) {
+      node.children.sort(comparator);
     }
   });
   root.children.sort(comparator);

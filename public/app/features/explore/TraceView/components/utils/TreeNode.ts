@@ -37,7 +37,19 @@ export default class TreeNode<TValue> {
   }
 
   get depth(): number {
-    return this.children.reduce((depth, child) => Math.max(child.depth + 1, depth), 1);
+    const depths = new Map<TreeNode<TValue>, number>();
+    const depthOf = (node: TreeNode<TValue>): number => {
+      const known = depths.get(node);
+      if (known !== undefined) {
+        return known;
+      }
+      // Placeholder while the node is in progress, so a child linking back to it ends the recursion.
+      depths.set(node, 0);
+      const depth = node.children.reduce((max, child) => Math.max(depthOf(child) + 1, max), 1);
+      depths.set(node, depth);
+      return depth;
+    };
+    return depthOf(this);
   }
 
   get size() {
@@ -53,25 +65,38 @@ export default class TreeNode<TValue> {
 
   find(search: Function | TreeNode<TValue>): TreeNode<TValue> | null {
     const searchFn = TreeNode.iterFunction(TreeNode.searchFunction(search));
-    if (searchFn(this)) {
-      return this;
-    }
-    for (let i = 0; i < this.children.length; i++) {
-      const result = this.children[i].find(search);
-      if (result) {
-        return result;
+    const visited = new Set<TreeNode<TValue>>();
+    const findNode = (node: TreeNode<TValue>): TreeNode<TValue> | null => {
+      if (visited.has(node)) {
+        return null;
       }
-    }
-    return null;
+      visited.add(node);
+      if (searchFn(node)) {
+        return node;
+      }
+      for (let i = 0; i < node.children.length; i++) {
+        const result = findNode(node.children[i]);
+        if (result) {
+          return result;
+        }
+      }
+      return null;
+    };
+    return findNode(this);
   }
 
   getPath(search: Function | TreeNode<TValue>) {
     const searchFn = TreeNode.iterFunction(TreeNode.searchFunction(search));
+    const visited = new Set<TreeNode<TValue>>();
 
     const findPath = (
       currentNode: TreeNode<TValue>,
       currentPath: Array<TreeNode<TValue>>
     ): Array<TreeNode<TValue>> | null => {
+      if (visited.has(currentNode)) {
+        return null;
+      }
+      visited.add(currentNode);
       // skip if we already found the result
       const attempt = currentPath.concat([currentNode]);
       // base case: return the array when there is a match
@@ -97,6 +122,8 @@ export default class TreeNode<TValue> {
       depth: number;
     };
     const nodeStack: StackEntry[] = [];
+    // Nodes are recorded when queued so a node reachable more than once (or from itself) is visited once.
+    const queued = new Set<TreeNode<TValue>>([this]);
     let actualDepth = startDepth;
     nodeStack.push({ node: this, depth: actualDepth });
     while (nodeStack.length) {
@@ -107,7 +134,11 @@ export default class TreeNode<TValue> {
       actualDepth = depth + 1;
       let i = node.children.length - 1;
       while (i >= 0) {
-        nodeStack.push({ node: node.children[i], depth: actualDepth });
+        const child = node.children[i];
+        if (!queued.has(child)) {
+          queued.add(child);
+          nodeStack.push({ node: child, depth: actualDepth });
+        }
         i--;
       }
     }
@@ -119,13 +150,18 @@ export default class TreeNode<TValue> {
       childIndex: number;
     };
     const stack: StackEntry[] = [];
+    const visited = new Set<TreeNode<TValue>>([this]);
     stack.push({ node: this, childIndex: 0 });
     const paths: TValue[] = [];
     while (stack.length) {
       const { node, childIndex } = stack[stack.length - 1];
       if (node.children.length >= childIndex + 1) {
         stack[stack.length - 1].childIndex++;
-        stack.push({ node: node.children[childIndex], childIndex: 0 });
+        const child = node.children[childIndex];
+        if (!visited.has(child)) {
+          visited.add(child);
+          stack.push({ node: child, childIndex: 0 });
+        }
       } else {
         if (node.children.length === 0) {
           const path = stack.map((item) => item.node.value);
