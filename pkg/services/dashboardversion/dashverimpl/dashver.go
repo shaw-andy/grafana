@@ -86,8 +86,17 @@ func (s *Service) List(
 		query.DashboardUID = u
 	}
 
-	if query.Limit <= 0 {
-		query.Limit = 1000
+	if query.Limit <= 0 || query.Limit > dashver.MaxListLimit {
+		query.Limit = dashver.MaxListLimit
+	}
+	if query.Start < 0 {
+		query.Start = 0
+	}
+	if query.Start >= dashver.MaxListLimit {
+		return nil, dashver.ErrListStartTooLarge
+	}
+	if query.Start+query.Limit > dashver.MaxListLimit {
+		query.Limit = dashver.MaxListLimit - query.Start
 	}
 
 	list, err := s.listDashboardVersionsThroughK8s(
@@ -189,14 +198,10 @@ func (s *Service) listDashboardVersionsThroughK8s(
 	fieldSelector := "metadata.name=" + dashboardUID
 
 	// We need to fetch (start + limit) items to be able to skip the first 'start' items
-	// and return 'limit' items after that offset.
-	//
-	// Note: This implementation fetches items in memory and then slices them, which works well
-	// for typical use cases (small offsets, < 100 versions per dashboard), but may be inefficient
-	// for dashboards with many versions (>1000) and large offset values.
-	// K8s doesn't support native offset pagination - it only supports token-based pagination
-	// (Limit + Continue). An alternative would be to skip pages using Continue tokens, but this
-	// adds complexity for minimal practical benefit given typical dashboard version counts.
+	// and return 'limit' items after that offset. K8s only supports token-based pagination
+	// (Limit + Continue), so the skipped items are held in memory too. Every fetched item
+	// carries a full dashboard body, so List caps start+limit at dashver.MaxListLimit and
+	// callers must use the continue token for anything beyond it.
 	totalToFetch := start + limit
 
 	out, err := s.k8sclient.List(ctx, orgID, v1.ListOptions{
