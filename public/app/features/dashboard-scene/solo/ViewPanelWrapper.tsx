@@ -26,6 +26,7 @@ function ViewPanelWithPane({ panel, dataProvider }: { panel: VizPanel; dataProvi
   const dashboard = getDashboardSceneLike(panel);
   const { sidebar } = dashboard.useState();
   const { data } = dataProvider.useState();
+  const { pluginId } = panel.useState();
   const context = usePanelSceneContextObject(panel);
   const isSmallScreen = !useMediaQueryMinWidth('sm');
   const viewPanelPane = useMemo(() => new ViewPanelSidePane({ panelRef: panel.getRef() }), [panel]);
@@ -52,7 +53,11 @@ function ViewPanelWithPane({ panel, dataProvider }: { panel: VizPanel; dataProvi
     return () => sub.unsubscribe();
   }, [viewPanelPane, sidebar]);
 
-  if (!context || !data || !fanoutMode) {
+  // fanoutMode comes straight from the URL, so only honor it for a loaded plugin that opted in.
+  const plugin = panel.getPlugin();
+  const fanoutEnabled = plugin?.meta.id === pluginId && Boolean(plugin.viewPanelOptions?.fanout?.enabled);
+
+  if (!context || !data || !fanoutMode || !fanoutEnabled) {
     return <panel.Component model={panel} />;
   }
 

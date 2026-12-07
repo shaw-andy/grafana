@@ -27,9 +27,10 @@ describe('groupDataFramesByLabel', () => {
 
     const grouped = groupDataFramesByLabel(data, 'code');
 
-    expect(grouped).toHaveLength(2);
-    expect(grouped[0].frames).toEqual([frame1, frame3]);
-    expect(grouped[1].frames).toEqual([frame2, frame4]);
+    expect(grouped.groups).toHaveLength(2);
+    expect(grouped.groups[0].frames).toEqual([frame1, frame3]);
+    expect(grouped.groups[1].frames).toEqual([frame2, frame4]);
+    expect(grouped.omitted).toBe(0);
   });
 });
 
