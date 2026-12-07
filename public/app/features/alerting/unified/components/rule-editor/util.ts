@@ -1,4 +1,4 @@
-import { xor } from 'lodash';
+import { escapeRegExp, xor } from 'lodash';
 
 import {
   type DataFrame,
@@ -76,10 +76,11 @@ export function queriesWithUpdatedReferences(
 }
 
 export function updateMathExpressionRefs(expression: string, previousRefId: string, newRefId: string): string {
-  const oldExpression = new RegExp('(\\$' + previousRefId + '\\b)|(\\${' + previousRefId + '})', 'gm');
+  const escapedRefId = escapeRegExp(previousRefId);
+  const oldExpression = new RegExp('(\\$' + escapedRefId + '\\b)|(\\$\\{' + escapedRefId + '\\})', 'gm');
   const newExpression = '${' + newRefId + '}';
 
-  return expression.replace(oldExpression, newExpression);
+  return expression.replace(oldExpression, () => newExpression);
 }
 
 export function refIdExists(queries: AlertQuery[], refId: string | null): boolean {
