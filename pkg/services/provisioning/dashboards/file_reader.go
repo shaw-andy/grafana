@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,7 +187,7 @@ func (fr *FileReader) walkDisk(ctx context.Context) error {
 	if fr.FoldersFromFilesStructure {
 		err = fr.storeDashboardsInFoldersFromFileStructure(ctx, filesFoundOnDisk, provisionedDashboardRefs, resolvedPath, usageTracker)
 	} else {
-		err = fr.storeDashboardsInFolder(ctx, filesFoundOnDisk, provisionedDashboardRefs, usageTracker)
+		err = fr.storeDashboardsInFolder(ctx, filesFoundOnDisk, provisionedDashboardRefs, resolvedPath, usageTracker)
 	}
 	if err != nil {
 		return err
@@ -217,7 +216,7 @@ func (fr *FileReader) isDatabaseAccessRestricted() bool {
 
 // storeDashboardsInFolder saves dashboards from the filesystem on disk to the folder from config
 func (fr *FileReader) storeDashboardsInFolder(ctx context.Context, filesFoundOnDisk map[string]os.FileInfo,
-	dashboardRefs map[string]*dashboards.DashboardProvisioning, usageTracker *usageTracker) error {
+	dashboardRefs map[string]*dashboards.DashboardProvisioning, resolvedPath string, usageTracker *usageTracker) error {
 	ctx, _ = identity.WithServiceIdentity(ctx, fr.Cfg.OrgID)
 
 	folderID, folderUID, err := fr.getOrCreateFolder(ctx, fr.Cfg, fr.Cfg.Folder)
@@ -226,8 +225,14 @@ func (fr *FileReader) storeDashboardsInFolder(ctx context.Context, filesFoundOnD
 	}
 
 	// save dashboards based on json files
-	for path, fileInfo := range filesFoundOnDisk {
-		provisioningMetadata, err := fr.saveDashboard(ctx, path, folderID, folderUID, fileInfo, dashboardRefs)
+	for path := range filesFoundOnDisk {
+		file, err := fr.readDashboardFile(resolvedPath, path)
+		if err != nil {
+			fr.log.Error("failed to load dashboard from ", "file", path, "error", err)
+			continue
+		}
+
+		provisioningMetadata, err := fr.saveDashboard(ctx, path, file, folderID, folderUID, dashboardRefs)
 		if err != nil {
 			fr.log.Error("failed to save dashboard", "file", path, "error", err)
 			continue
@@ -247,7 +252,14 @@ func (fr *FileReader) storeDashboardsInFoldersFromFileStructure(ctx context.Cont
 	ctx, _ = identity.WithServiceIdentity(ctx, fr.Cfg.OrgID)
 	folderPathCache := make(map[string]folderPathCacheEntry)
 
-	for path, fileInfo := range filesFoundOnDisk {
+	for path := range filesFoundOnDisk {
+		// Read before creating any folder, so a file that cannot be read leaves nothing behind.
+		file, err := fr.readDashboardFile(resolvedPath, path)
+		if err != nil {
+			fr.log.Error("failed to load dashboard from ", "file", path, "error", err)
+			continue
+		}
+
 		dashboardsFolder := filepath.Dir(path)
 		relPath, err := filepath.Rel(resolvedPath, dashboardsFolder)
 		if err != nil {
@@ -272,7 +284,7 @@ func (fr *FileReader) storeDashboardsInFoldersFromFileStructure(ctx context.Cont
 			}
 		}
 
-		provisioningMetadata, err := fr.saveDashboard(ctx, path, folderID, folderUID, fileInfo, dashboardRefs)
+		provisioningMetadata, err := fr.saveDashboard(ctx, path, file, folderID, folderUID, dashboardRefs)
 		if err != nil {
 			fr.log.Error("failed to save dashboard", "file", path, "error", err)
 			continue
@@ -318,17 +330,12 @@ func (fr *FileReader) handleMissingDashboardFiles(ctx context.Context, provision
 }
 
 // saveDashboard saves or updates the dashboard provisioning file at path.
-func (fr *FileReader) saveDashboard(ctx context.Context, path string, folderID int64, folderUID string, fileInfo os.FileInfo,
+func (fr *FileReader) saveDashboard(ctx context.Context, path string, file *dashboardFile, folderID int64, folderUID string,
 	provisionedDashboardRefs map[string]*dashboards.DashboardProvisioning) (provisioningMetadata, error) {
 	provisioningMetadata := provisioningMetadata{}
-	resolvedFileInfo, err := resolveSymlink(fileInfo, path)
-	if err != nil {
-		return provisioningMetadata, err
-	}
-
 	provisionedData, alreadyProvisioned := provisionedDashboardRefs[path]
 
-	jsonFile, err := fr.readDashboardFromFile(path, resolvedFileInfo.ModTime(), folderID, folderUID)
+	jsonFile, err := fr.parseDashboardFile(file, folderID, folderUID)
 	if err != nil {
 		fr.log.Error("failed to load dashboard from ", "file", path, "error", err)
 		return provisioningMetadata, nil
@@ -369,7 +376,7 @@ func (fr *FileReader) saveDashboard(ctx context.Context, path string, folderID i
 		dp := &dashboards.DashboardProvisioning{
 			ExternalID: path,
 			Name:       fr.Cfg.Name,
-			Updated:    resolvedFileInfo.ModTime().Unix(),
+			Updated:    file.modTime.Unix(),
 			CheckSum:   jsonFile.checkSum,
 			// adds `grafana.app/managerAllowsEdits` to the provisioned dashboards in unified storage. not used if in legacy.
 			AllowUIUpdates: fr.Cfg.AllowUIUpdates,
@@ -544,20 +551,6 @@ func (fr *FileReader) getOrCreateFolderFullpath(ctx context.Context, folderFullp
 	return folderID, folderUID, nil
 }
 
-func resolveSymlink(fileinfo os.FileInfo, path string) (os.FileInfo, error) {
-	checkFilepath, err := filepath.EvalSymlinks(path)
-	if path != checkFilepath {
-		fi, err := os.Lstat(checkFilepath)
-		if err != nil {
-			return nil, err
-		}
-
-		return fi, nil
-	}
-
-	return fileinfo, err
-}
-
 func createWalkFn(filesOnDisk map[string]os.FileInfo) filepath.WalkFunc {
 	return func(path string, fileInfo os.FileInfo, err error) error {
 		if err != nil {
@@ -595,35 +588,40 @@ type dashboardJSONFile struct {
 	lastModified time.Time
 }
 
-func (fr *FileReader) readDashboardFromFile(path string, lastModified time.Time, folderID int64, folderUID string) (*dashboardJSONFile, error) {
-	// nolint:gosec
-	// We can ignore the gosec G304 warning on this one because `path` comes from the provisioning configuration file.
-	reader, err := os.Open(path)
+type dashboardFile struct {
+	data    []byte
+	modTime time.Time
+}
+
+// readDashboardFile reads path only if it resolves to a regular file inside resolvedPath, so a
+// symbolic link cannot import a file from elsewhere on the host.
+func (fr *FileReader) readDashboardFile(resolvedPath, path string) (*dashboardFile, error) {
+	data, info, err := local.ReadFileInRoot(resolvedPath, path, fr.maxFileSize())
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err := reader.Close(); err != nil {
-			fr.log.Warn("Failed to close file", "path", path, "err", err)
-		}
-	}()
+	return &dashboardFile{data: data, modTime: info.ModTime()}, nil
+}
 
-	all, err := io.ReadAll(reader)
+func (fr *FileReader) maxFileSize() int64 {
+	if fr.settingCfg != nil && fr.settingCfg.ProvisioningMaxFileSize > 0 {
+		return fr.settingCfg.ProvisioningMaxFileSize
+	}
+	return setting.ProvisioningMaxFileSizeDefault
+}
+
+func (fr *FileReader) parseDashboardFile(file *dashboardFile, folderID int64, folderUID string) (*dashboardJSONFile, error) {
+	checkSum, err := util.Md5SumString(string(file.data))
 	if err != nil {
 		return nil, err
 	}
 
-	checkSum, err := util.Md5SumString(string(all))
+	data, err := simplejson.NewJson(file.data)
 	if err != nil {
 		return nil, err
 	}
 
-	data, err := simplejson.NewJson(all)
-	if err != nil {
-		return nil, err
-	}
-
-	dash, err := createDashboardJSON(data, lastModified, fr.Cfg, folderID, folderUID)
+	dash, err := createDashboardJSON(data, file.modTime, fr.Cfg, folderID, folderUID)
 	if err != nil {
 		return nil, err
 	}
@@ -631,7 +629,7 @@ func (fr *FileReader) readDashboardFromFile(path string, lastModified time.Time,
 	return &dashboardJSONFile{
 		dashboard:    dash,
 		checkSum:     checkSum,
-		lastModified: lastModified,
+		lastModified: file.modTime,
 	}, nil
 }
 
