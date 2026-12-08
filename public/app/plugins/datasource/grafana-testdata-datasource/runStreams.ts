@@ -31,6 +31,18 @@ export const defaultStreamQuery: StreamingQuery = {
   bands: 1,
 };
 
+// Saved queries come from dashboard JSON, so bands may be any value. Each band adds two
+// fields and two values per row in the viewer's browser.
+export const MAX_SIGNAL_BANDS = 10;
+
+export function getSignalBandCount(bands: unknown): number {
+  const count = Math.floor(Number(bands));
+  if (Number.isNaN(count) || count < 0) {
+    return 0;
+  }
+  return Math.min(count, MAX_SIGNAL_BANDS);
+}
+
 export function runStream(
   target: TestDataDataQuery,
   req: DataQueryRequest<TestDataDataQuery>
@@ -68,7 +80,8 @@ function runSignalStream(
       ],
     };
 
-    const { spread, speed, bands = 0, noise } = query;
+    const { spread, speed, noise } = query;
+    const bands = getSignalBandCount(query.bands);
     for (let i = 0; i < bands; i++) {
       const suffix = bands > 1 ? ` ${i + 1}` : '';
       schema.fields.push({ name: 'Min' + suffix, type: FieldType.number });

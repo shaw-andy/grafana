@@ -4,6 +4,7 @@ import { type SelectableValue } from '@grafana/data';
 import { InlineField, InlineFieldRow, Input, Select } from '@grafana/ui';
 
 import { type EditorProps } from '../QueryEditor';
+import { getSignalBandCount, MAX_SIGNAL_BANDS } from '../runStreams';
 
 const streamingClientFields = [
   { label: 'Speed (ms)', id: 'speed', placeholder: 'value', min: 10, step: 10 },
@@ -28,7 +29,7 @@ export const StreamingClientEditor = ({ onChange, query }: EditorProps) => {
   // Convert values to numbers before saving
   const onInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
-    onChange({ target: { name, value: Number(value) } });
+    onChange({ target: { name, value: name === 'bands' ? getSignalBandCount(value) : Number(value) } });
   };
 
   const streamType = query?.stream?.type || 'signal';
@@ -59,6 +60,7 @@ export const StreamingClientEditor = ({ onChange, query }: EditorProps) => {
               id={`stream.${id}-${query.refId}`}
               name={id}
               min={min}
+              max={id === 'bands' ? MAX_SIGNAL_BANDS : undefined}
               step={step}
               value={query.stream?.[id]}
               placeholder={placeholder}
