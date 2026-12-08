@@ -159,8 +159,10 @@ func (s *Service) getPluginSettingsInfo(ctx context.Context, orgID int64) ([]*pl
 
 func (s *Service) getPluginSettingById(ctx context.Context, query *pluginsettings.GetPluginSettingByIdQuery) error {
 	return s.db.WithDbSession(ctx, func(sess *db.Session) error {
-		pluginSetting := pluginsettings.PluginSetting{OrgId: query.OrgId, PluginId: query.PluginId}
-		has, err := sess.Get(&pluginSetting)
+		var pluginSetting pluginsettings.PluginSetting
+		// Explicit conditions: struct-based Get skips zero-valued fields, which would turn an
+		// unset org_id into a match against any organization's setting.
+		has, err := sess.Where("org_id=? AND plugin_id=?", query.OrgId, query.PluginId).Get(&pluginSetting)
 		if err != nil {
 			return err
 		} else if !has {

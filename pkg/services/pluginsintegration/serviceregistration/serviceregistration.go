@@ -16,6 +16,7 @@ import (
 
 type Service struct {
 	featureEnabled bool
+	defaultOrgID   int64
 	log            log.Logger
 	reg            extsvcauth.ExternalServiceRegistry
 	settingsSvc    pluginsettings.Service
@@ -26,6 +27,7 @@ func ProvideService(cfg *setting.Cfg, features featuremgmt.FeatureToggles, reg e
 	enabled := features.IsEnabledGlobally(featuremgmt.FlagExternalServiceAccounts) && cfg.ManagedServiceAccountsEnabled
 	s := &Service{
 		featureEnabled: enabled,
+		defaultOrgID:   cfg.DefaultOrgID(),
 		log:            log.New("plugins.external.registration"),
 		reg:            reg,
 		settingsSvc:    settingsSvc,
@@ -53,9 +55,13 @@ func (s *Service) RegisterExternalService(ctx context.Context, pluginID string, 
 
 	// Datasource plugins can only be enabled
 	enabled := true
-	// App plugins can be disabled
+	// App plugins can be disabled. The service account lives in the default org,
+	// so only that org's setting may decide whether it is enabled.
 	if pType == string(plugins.TypeApp) {
-		settings, err := s.settingsSvc.GetPluginSettingByPluginID(ctx, &pluginsettings.GetByPluginIDArgs{PluginID: pluginID})
+		settings, err := s.settingsSvc.GetPluginSettingByPluginID(ctx, &pluginsettings.GetByPluginIDArgs{
+			PluginID: pluginID,
+			OrgID:    s.defaultOrgID,
+		})
 		if err != nil && !errors.Is(err, pluginsettings.ErrPluginSettingNotFound) {
 			return nil, err
 		}
