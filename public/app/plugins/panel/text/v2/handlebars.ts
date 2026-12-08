@@ -66,11 +66,72 @@ export function buildAllRowsContext(series: DataFrame[], maxRows = Infinity): Al
   };
 }
 
-export function compileTemplate(content: string, replaceVariables: InterpolateFunction): CompiledTemplate {
+/** With `escapeValue`, every `{{...}}` and `{{{...}}}` output is passed through it instead. */
+export function compileTemplate(
+  content: string,
+  replaceVariables: InterpolateFunction,
+  escapeValue?: (value: string) => string
+): CompiledTemplate {
   const env = createEnvironment(replaceVariables);
 
   // Parse up front so a syntax error throws here, not once per rendered row.
-  return env.compile(env.parse(content));
+  const ast = env.parse(content);
+
+  if (escapeValue) {
+    env.registerHelper(ESCAPE_HELPER, (value: unknown) => escapeValue(toText(value)));
+    new EscapeOutputVisitor(new Set(Object.keys(env.helpers))).accept(ast);
+  }
+
+  return env.compile(ast);
+}
+
+const ESCAPE_HELPER = '__escapeValue';
+
+// Rewrites `{{expr}}` to `{{{__escapeValue expr}}}`. A bare name stays ambiguous between a
+// helper and a field, so it becomes a sub-expression only when it names a registered helper.
+class EscapeOutputVisitor extends Handlebars.Visitor {
+  mutating = true;
+
+  constructor(private helperNames: Set<string>) {
+    super();
+  }
+
+  MustacheStatement(mustache: hbs.AST.MustacheStatement): hbs.AST.MustacheStatement {
+    const { params, hash, strip, loc } = mustache;
+    const path = toPathExpression(mustache.path);
+    // The parser leaves `hash` undefined when the mustache has none.
+    const callsHelper = params.length > 0 || Boolean(hash) || this.isHelperName(path);
+    const call: hbs.AST.SubExpression = { type: 'SubExpression', path, params, hash, loc };
+    const value: hbs.AST.Expression = callsHelper ? call : path;
+
+    return {
+      type: 'MustacheStatement',
+      path: { type: 'PathExpression', data: false, depth: 0, parts: [ESCAPE_HELPER], original: ESCAPE_HELPER, loc },
+      params: [value],
+      hash: { type: 'Hash', pairs: [], loc },
+      escaped: false,
+      strip,
+      loc,
+    };
+  }
+
+  private isHelperName(path: hbs.AST.PathExpression): boolean {
+    return !path.data && path.depth === 0 && path.parts.length === 1 && this.helperNames.has(path.original);
+  }
+}
+
+function isPathExpression(node: hbs.AST.PathExpression | hbs.AST.Literal): node is hbs.AST.PathExpression {
+  return node.type === 'PathExpression';
+}
+
+// What Handlebars does with `{{"name"}}` or `{{1}}`: a lookup of that key.
+function toPathExpression(path: hbs.AST.PathExpression | hbs.AST.Literal): hbs.AST.PathExpression {
+  if (isPathExpression(path)) {
+    return path;
+  }
+
+  const original = String('original' in path ? path.original : '');
+  return { type: 'PathExpression', data: false, depth: 0, parts: [original], original, loc: path.loc };
 }
 
 const toNumber = (value: unknown): number => (typeof value === 'number' ? value : Number(value));

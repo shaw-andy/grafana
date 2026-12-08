@@ -282,12 +282,20 @@ describe('TextNGEditor', () => {
     it.each([
       [TextMode.Code, CodeLanguage.Yaml, 'raw'],
       [TextMode.Code, CodeLanguage.Json, 'json'],
-      [TextMode.Markdown, CodeLanguage.Json, 'html'],
     ] as const)('interpolates %s mode with the %s language using the %s format', (mode, language, format) => {
       const replaceVariables = jest.fn((value: string) => value);
       setup('a: ${var}', mode, jest.fn(), false, language, replaceVariables);
 
       expect(replaceVariables).toHaveBeenCalledWith('a: ${var}', {}, format);
+    });
+
+    it('interpolates markdown mode with the json language as escaped markdown text', () => {
+      const replaceVariables = jest.fn<string, Parameters<InterpolateFunction>>((value) => value);
+      setup('a: ${var}', TextMode.Markdown, jest.fn(), false, CodeLanguage.Json, replaceVariables);
+
+      expect(replaceVariables).toHaveBeenCalledWith('a: ${var}', {}, expect.any(Function));
+      const format = replaceVariables.mock.calls[0][2] as (value: string) => string;
+      expect(format('![a](/b) <i>')).toBe('&#33;&#91;a&#93;(/b) &lt;i&gt;');
     });
   });
 

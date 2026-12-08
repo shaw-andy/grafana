@@ -15,16 +15,36 @@ XSSWL.iframe = ['src', 'width', 'height'];
 // Event handlers (onclick etc.) are stripped by the xss library automatically.
 XSSWL.button = ['class', 'style', 'type', 'disabled'];
 
-const sanitizeTextPanelWhitelist = new xss.FilterXSS({
-  // Add sandbox attribute to iframe tags if an attribute is allowed.
-  onTagAttr(tag, name, value, isWhiteAttr) {
-    if (tag === 'iframe') {
-      return isWhiteAttr
-        ? ` ${name}="${xss.escapeAttrValue(sanitizeUrl(value))}" sandbox credentialless referrerpolicy=no-referrer`
-        : '';
-    }
-    return;
-  },
+const CSS_WHITELIST = {
+  ...xss.getDefaultCSSWhiteList(),
+  'flex-direction': true,
+  'flex-wrap': true,
+  'flex-basis': true,
+  'flex-grow': true,
+  'flex-shrink': true,
+  'flex-flow': true,
+  gap: true,
+  order: true,
+  'justify-content': true,
+  'justify-items': true,
+  'justify-self': true,
+  'align-items': true,
+  'align-content': true,
+  'align-self': true,
+};
+
+// Add sandbox attribute to iframe tags if an attribute is allowed.
+const textPanelOnTagAttr: xss.OnTagAttrHandler = (tag, name, value, isWhiteAttr) => {
+  if (tag === 'iframe') {
+    return isWhiteAttr
+      ? ` ${name}="${xss.escapeAttrValue(sanitizeUrl(value))}" sandbox credentialless referrerpolicy=no-referrer`
+      : '';
+  }
+  return;
+};
+
+const textPanelOptions: xss.IFilterXSSOptions = {
+  onTagAttr: textPanelOnTagAttr,
   onTag(tag, html, options) {
     if (html === '<input disabled="" type="checkbox">' || html === '<input checked="" disabled="" type="checkbox">') {
       return html;
@@ -32,24 +52,46 @@ const sanitizeTextPanelWhitelist = new xss.FilterXSS({
     return;
   },
   whiteList: XSSWL,
+  css: { whiteList: CSS_WHITELIST },
+};
+
+const sanitizeTextPanelWhitelist = new xss.FilterXSS(textPanelOptions);
+
+// The whitelisted attributes the browser fetches on its own: img/audio/video/iframe `src`, video `poster`.
+const AUTO_LOADED_ATTRIBUTES = new Set(['src', 'poster']);
+
+// Functions that load an image, and backslashes, which can spell their names as CSS escapes.
+const CSS_RESOURCE = /url\s*\(|image(?:-set)?\s*\(|src\s*\(|\\/i;
+
+/**
+ * True for any address the browser resolves to this page's origin, where a request carries the
+ * viewer's session. Unparseable addresses count as same-origin.
+ */
+export function isSameOriginUrl(url: string): boolean {
+  if (typeof window === 'undefined') {
+    return true;
+  }
+
+  try {
+    return new URL(url.trim(), window.location.href).origin === window.location.origin;
+  } catch {
+    return true;
+  }
+}
+
+// Whoever writes the query data is not the dashboard author, so it may not make the viewer's
+// browser request Grafana's own pages.
+const sanitizeQueryDataWhitelist = new xss.FilterXSS({
+  ...textPanelOptions,
+  onTagAttr(tag, name, value, isWhiteAttr) {
+    if (isWhiteAttr && AUTO_LOADED_ATTRIBUTES.has(name) && isSameOriginUrl(xss.friendlyAttrValue(value))) {
+      return '';
+    }
+    return textPanelOnTagAttr(tag, name, value, isWhiteAttr);
+  },
   css: {
-    whiteList: {
-      ...xss.getDefaultCSSWhiteList(),
-      'flex-direction': true,
-      'flex-wrap': true,
-      'flex-basis': true,
-      'flex-grow': true,
-      'flex-shrink': true,
-      'flex-flow': true,
-      gap: true,
-      order: true,
-      'justify-content': true,
-      'justify-items': true,
-      'justify-self': true,
-      'align-items': true,
-      'align-content': true,
-      'align-self': true,
-    },
+    whiteList: CSS_WHITELIST,
+    safeAttrValue: (_name: string, value: string) => (CSS_RESOURCE.test(value) ? '' : value),
   },
 });
 
@@ -102,6 +144,19 @@ function sanitizeTrustedTypes(unsanitizedString: string): TrustedHTML {
 export function sanitizeTextPanelContent(unsanitizedString: string): string {
   try {
     return sanitizeTextPanelWhitelist.process(unsanitizedString);
+  } catch (error) {
+    console.error('String could not be sanitized', unsanitizedString);
+    return 'Text string could not be sanitized';
+  }
+}
+
+/**
+ * Like sanitizeTextPanelContent, for HTML built from query data: images, media, frames and CSS
+ * images that would load from this page's origin are removed.
+ */
+export function sanitizeQueryDataContent(unsanitizedString: string): string {
+  try {
+    return sanitizeQueryDataWhitelist.process(unsanitizedString);
   } catch (error) {
     console.error('String could not be sanitized', unsanitizedString);
     return 'Text string could not be sanitized';

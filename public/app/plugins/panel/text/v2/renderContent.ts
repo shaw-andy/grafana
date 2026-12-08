@@ -11,6 +11,7 @@ import {
 } from '@grafana/data';
 import { t } from '@grafana/i18n';
 
+import { escapeMarkdownValue, interpolateMarkdownValues, rendersMarkdown } from '../markdownValues';
 import { RenderMode, TextMode } from '../panelcfg.gen';
 
 import { buildAllRowsContext, buildRows, type CompiledTemplate, compileTemplate } from './handlebars';
@@ -66,24 +67,38 @@ export function hasRenderableData(series?: DataFrame[]): series is DataFrame[] {
   return series?.some((frame) => frame.fields.length > 0 && frame.length > 0) ?? false;
 }
 
+type Interpolate = (text: string, scopedVars: ScopedVars) => string;
+
+// Markdown would parse a substituted value as more markdown, so values are escaped to stay text.
+function createInterpolate({ mode, format }: TextTemplate, replaceVariables: InterpolateFunction): Interpolate {
+  if (rendersMarkdown(mode)) {
+    return (text, scopedVars) => interpolateMarkdownValues(text, replaceVariables, scopedVars);
+  }
+
+  return (text, scopedVars) => replaceVariables(text, scopedVars, format);
+}
+
 export function interpolateTemplate(template: TextTemplate, replaceVariables: InterpolateFunction): string {
-  const { content, mode, series = [], renderMode, format } = template;
+  const { content, mode, series = [], renderMode } = template;
+  const interpolate = createInterpolate(template, replaceVariables);
 
   // Code mode shows the source verbatim, and Handlebars' HTML escaping would mangle it.
   const compiled =
-    isTextNewFeaturesEnabled() && mode !== TextMode.Code ? compileTemplate(content, replaceVariables) : undefined;
+    isTextNewFeaturesEnabled() && mode !== TextMode.Code
+      ? compileTemplate(content, replaceVariables, rendersMarkdown(mode) ? escapeMarkdownValue : undefined)
+      : undefined;
 
   if (renderMode === RenderMode.PerRow && hasRenderableData(series)) {
-    return interpolateEveryRow(template, series, replaceVariables, compiled);
+    return interpolateEveryRow(template, series, interpolate, compiled);
   }
 
   const scopedVars = buildOnceContext(series);
 
   if (!compiled) {
-    return replaceVariables(content, scopedVars, format);
+    return interpolate(content, scopedVars);
   }
 
-  const rendered = replaceVariables(compiled(buildAllRowsContext(series, MAX_RENDERED_ROWS)), scopedVars, format);
+  const rendered = interpolate(compiled(buildAllRowsContext(series, MAX_RENDERED_ROWS)), scopedVars);
 
   // A Once template emits one string, so the row ceiling cannot bound its size.
   return cutToMaxChars(rendered);
@@ -144,10 +159,10 @@ function joinBlocks(blocks: string[], mode: TextMode): string {
 function interpolateEveryRow(
   template: TextTemplate,
   series: DataFrame[],
-  replaceVariables: InterpolateFunction,
+  interpolate: Interpolate,
   compiled?: CompiledTemplate
 ): string {
-  const { content, mode, format, rowWindow } = template;
+  const { content, mode, rowWindow } = template;
   const windowStart = rowWindow?.start ?? 0;
   const maxBlocks = Math.min(rowWindow?.count ?? MAX_RENDERED_ROWS, MAX_RENDERED_ROWS);
   const blocks: string[] = [];
@@ -173,7 +188,7 @@ function interpolateEveryRow(
         __dataContext: { value: { data: series, frame, field, rowIndex, frameIndex } },
       };
 
-      const block = replaceVariables(compiled ? compiled(rows[offset]) : content, scopedVars, format);
+      const block = interpolate(compiled ? compiled(rows[offset]) : content, scopedVars);
 
       blocks.push(block);
       renderedChars += block.length;

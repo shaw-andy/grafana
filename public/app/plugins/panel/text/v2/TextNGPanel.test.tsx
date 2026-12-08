@@ -221,7 +221,6 @@ describe('TextNGPanel', () => {
   it.each([
     [TextMode.Code, CodeLanguage.Yaml, 'raw'],
     [TextMode.Code, CodeLanguage.Json, 'json'],
-    [TextMode.Markdown, CodeLanguage.Json, 'html'],
   ] as const)('interpolates %s mode with the %s language using the %s format', (mode, language, format) => {
     replaceVariablesMock.mockReturnValueOnce('a: 1');
     setup(
@@ -231,6 +230,23 @@ describe('TextNGPanel', () => {
     );
 
     expect(replaceVariablesMock).toHaveBeenCalledWith('a: ${var}', {}, format);
+  });
+
+  it('interpolates markdown mode with the json language as escaped markdown text', () => {
+    replaceVariablesMock.mockReturnValueOnce('a: 1');
+    setup(
+      Object.assign({}, defaultProps, {
+        options: {
+          content: 'a: ${var}',
+          mode: TextMode.Markdown,
+          code: { language: CodeLanguage.Json, showLineNumbers: false },
+        },
+      })
+    );
+
+    expect(replaceVariablesMock).toHaveBeenCalledWith('a: ${var}', {}, expect.any(Function));
+    const format = replaceVariablesMock.mock.calls[0][2];
+    expect(format('![a](/b) <i>')).toBe('&#33;&#91;a&#93;(/b) &lt;i&gt;');
   });
 
   it('passes showLineNumbers to the code view', async () => {
