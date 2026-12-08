@@ -25,6 +25,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/sqlstore"
 	"github.com/grafana/grafana/pkg/services/sqlstore/migrator"
 	"github.com/grafana/grafana/pkg/services/store/entity"
+	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/util"
 )
 
@@ -705,7 +706,9 @@ func (st DBstore) UpdateAlertRules(ctx context.Context, user *ngmodels.UserUID, 
 			if _, err := sess.Insert(&ruleVersions); err != nil {
 				return fmt.Errorf("failed to create new rule versions: %w", err)
 			}
-			st.deleteOldAlertRuleVersions(ctx, sess, ruleVersions)
+			if err := st.deleteOldAlertRuleVersions(ctx, sess, ruleVersions); err != nil {
+				return err
+			}
 		}
 		if len(keys) > 0 {
 			sess.PublishAfterCommit(&RuleChangeEvent{
@@ -717,22 +720,22 @@ func (st DBstore) UpdateAlertRules(ctx context.Context, user *ngmodels.UserUID, 
 	})
 }
 
-func (st DBstore) deleteOldAlertRuleVersions(ctx context.Context, sess *db.Session, versions []alertRuleVersion) {
-	if st.Cfg.RuleVersionRecordLimit < 1 {
-		return
+func (st DBstore) deleteOldAlertRuleVersions(ctx context.Context, sess *db.Session, versions []alertRuleVersion) error {
+	limit := st.Cfg.RuleVersionRecordLimit
+	if limit < 1 {
+		limit = setting.DefaultRuleVersionRecordLimit
 	}
 	logger := st.Logger.FromContext(ctx)
 	for _, rv := range versions {
-		deleteTo := rv.Version - int64(st.Cfg.RuleVersionRecordLimit)
+		deleteTo := rv.Version - int64(limit)
 		// if the last version is less that retention, do nothing
-		if deleteTo <= 1 {
+		if deleteTo < 1 {
 			continue
 		}
-		logger := logger.New("org_id", rv.RuleOrgID, "rule_uid", rv.RuleUID, "version", rv.Version, "limit", st.Cfg.RulesPerRuleGroupLimit)
+		logger := logger.New("org_id", rv.RuleOrgID, "rule_uid", rv.RuleUID, "version", rv.Version, "limit", limit)
 		res, err := sess.Exec(`DELETE FROM alert_rule_version WHERE rule_guid = ? AND version <= ?`, rv.RuleGUID, deleteTo)
 		if err != nil {
-			logger.Error("Failed to delete old alert rule versions", "error", err)
-			return
+			return fmt.Errorf("failed to delete old versions of alert rule %s: %w", rv.RuleUID, err)
 		}
 		rows, err := res.RowsAffected()
 		if err != nil {
@@ -742,6 +745,7 @@ func (st DBstore) deleteOldAlertRuleVersions(ctx context.Context, sess *db.Sessi
 			logger.Info("Deleted old alert_rule_version(s)", "deleted", rows)
 		}
 	}
+	return nil
 }
 
 // preventIntermediateUniqueConstraintViolations prevents unique constraint violations caused by an intermediate update.

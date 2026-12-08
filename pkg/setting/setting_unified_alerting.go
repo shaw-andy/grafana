@@ -72,6 +72,9 @@ const (
 	lokiDefaultMaxQuerySize                = 65536 // 64kb
 	defaultHistorianPrometheusWriteTimeout = 10 * time.Second
 	defaultHistorianPrometheusMetricName   = "GRAFANA_ALERTS"
+	// DefaultRuleVersionRecordLimit is the number of versions kept per alert rule when rule_version_record_limit is 0 or unset.
+	// History is always capped so that repeated rule updates cannot grow the database without bound.
+	DefaultRuleVersionRecordLimit = 20
 )
 
 var (
@@ -151,7 +154,7 @@ type UnifiedAlertingSettings struct {
 
 	// RuleVersionRecordLimit defines the limit of how many alert rule versions
 	// should be stored in the database for each alert_rule in an organization including the current one.
-	// 0 value means no limit
+	// 0 value means DefaultRuleVersionRecordLimit
 	RuleVersionRecordLimit int
 
 	// DeletedRuleRetention defines the maximum duration to retain deleted alerting rules before permanent removal.
@@ -641,9 +644,12 @@ func (cfg *Cfg) ReadUnifiedAlertingSettings(iniFile *ini.File) error {
 		return err
 	}
 
-	uaCfg.RuleVersionRecordLimit = ua.Key("rule_version_record_limit").MustInt(0)
+	uaCfg.RuleVersionRecordLimit = ua.Key("rule_version_record_limit").MustInt(DefaultRuleVersionRecordLimit)
 	if uaCfg.RuleVersionRecordLimit < 0 {
 		return fmt.Errorf("setting 'rule_version_record_limit' is invalid, only 0 or a positive integer are allowed")
+	}
+	if uaCfg.RuleVersionRecordLimit == 0 {
+		uaCfg.RuleVersionRecordLimit = DefaultRuleVersionRecordLimit
 	}
 
 	uaCfg.RuleStatusSyncInterval = ua.Key("rule_status_sync_interval").MustDuration(schedulerDefaultRuleStatusSyncInterval)
