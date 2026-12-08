@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/services/secrets"
@@ -19,14 +20,119 @@ type SecretsKVStoreSQL struct {
 	decryptionCache decryptionCache
 }
 
+const (
+	// MaxSecretValueBytes is the largest plaintext secret the store accepts.
+	MaxSecretValueBytes = 256 << 10
+
+	// Plaintext secrets are only kept in memory for a bounded number of rows
+	// and a short time, so that saving or reading many large secrets cannot
+	// pin them in the process.
+	maxDecryptionCacheEntries = 32
+	decryptionCacheTTL        = 2 * time.Second
+)
+
+var ErrSecretTooLarge = errutil.BadRequest("secrets.kvstore.secretTooLarge",
+	errutil.WithPublicMessage("Secret value exceeds the maximum allowed size."))
+
 type decryptionCache struct {
-	cache map[int64]cachedDecrypted
+	cache      map[int64]cachedDecrypted
+	sweepTimer *time.Timer
 	sync.Mutex
 }
 
 type cachedDecrypted struct {
 	updated time.Time
+	expires time.Time
 	value   string
+}
+
+// get returns the cached plaintext for id if it is still valid for the row's
+// updated timestamp. The caller must hold the lock.
+func (c *decryptionCache) get(id int64, updated time.Time) (string, bool) {
+	entry, ok := c.cache[id]
+	if !ok {
+		return "", false
+	}
+	if !time.Now().Before(entry.expires) || !updated.Equal(entry.updated) {
+		delete(c.cache, id)
+		return "", false
+	}
+	return entry.value, true
+}
+
+// put caches plaintext for id, evicting the entry closest to expiry when the
+// cache is full. The caller must hold the lock.
+func (c *decryptionCache) put(id int64, updated time.Time, value string) {
+	delete(c.cache, id)
+	if len(value) > MaxSecretValueBytes {
+		return
+	}
+
+	now := time.Now()
+	if len(c.cache) >= maxDecryptionCacheEntries {
+		c.removeExpired(now)
+	}
+	for len(c.cache) >= maxDecryptionCacheEntries {
+		c.evictOldest()
+	}
+
+	c.cache[id] = cachedDecrypted{
+		updated: updated,
+		expires: now.Add(decryptionCacheTTL),
+		value:   value,
+	}
+	c.scheduleSweep(now)
+}
+
+// remove drops the cached plaintext for id. The caller must hold the lock.
+func (c *decryptionCache) remove(id int64) {
+	delete(c.cache, id)
+}
+
+func (c *decryptionCache) removeExpired(now time.Time) {
+	for id, entry := range c.cache {
+		if !now.Before(entry.expires) {
+			delete(c.cache, id)
+		}
+	}
+}
+
+func (c *decryptionCache) evictOldest() {
+	var oldestID int64
+	var oldest time.Time
+	first := true
+	for id, entry := range c.cache {
+		if first || entry.expires.Before(oldest) {
+			oldestID, oldest, first = id, entry.expires, false
+		}
+	}
+	delete(c.cache, oldestID)
+}
+
+// scheduleSweep arms a timer that drops expired entries even when nothing
+// reads the cache again. No timer is kept once the cache is empty. The caller
+// must hold the lock.
+func (c *decryptionCache) scheduleSweep(now time.Time) {
+	if c.sweepTimer != nil || len(c.cache) == 0 {
+		return
+	}
+	var next time.Time
+	first := true
+	for _, entry := range c.cache {
+		if first || entry.expires.Before(next) {
+			next, first = entry.expires, false
+		}
+	}
+	c.sweepTimer = time.AfterFunc(next.Sub(now), c.sweep)
+}
+
+func (c *decryptionCache) sweep() {
+	c.Lock()
+	defer c.Unlock()
+	c.sweepTimer = nil
+	now := time.Now()
+	c.removeExpired(now)
+	c.scheduleSweep(now)
 }
 
 var b64 = base64.RawStdEncoding
@@ -83,6 +189,10 @@ func (kv *SecretsKVStoreSQL) Get(ctx context.Context, orgId int64, namespace str
 
 // Set an item in the store
 func (kv *SecretsKVStoreSQL) Set(ctx context.Context, orgId int64, namespace string, typ string, value string) error {
+	if len(value) > MaxSecretValueBytes {
+		kv.log.Error("secret value too large", "orgId", orgId, "type", typ, "namespace", namespace, "size", len(value), "limit", MaxSecretValueBytes)
+		return ErrSecretTooLarge.Errorf("secret value is %d bytes, the limit is %d bytes", len(value), MaxSecretValueBytes)
+	}
 	encryptedValue, err := kv.secretsService.Encrypt(ctx, []byte(value), secrets.WithoutScope())
 	if err != nil {
 		kv.log.Error("error encrypting secret value", "orgId", orgId, "type", typ, "namespace", namespace, "err", err)
@@ -118,10 +228,7 @@ func (kv *SecretsKVStoreSQL) Set(ctx context.Context, orgId int64, namespace str
 			} else {
 				kv.decryptionCache.Lock()
 				defer kv.decryptionCache.Unlock()
-				kv.decryptionCache.cache[item.Id] = cachedDecrypted{
-					updated: item.Updated,
-					value:   value,
-				}
+				kv.decryptionCache.put(item.Id, item.Updated, value)
 				kv.log.Debug("secret value updated", "orgId", orgId, "type", typ, "namespace", namespace)
 			}
 			return err
@@ -162,7 +269,7 @@ func (kv *SecretsKVStoreSQL) Del(ctx context.Context, orgId int64, namespace str
 			} else {
 				kv.decryptionCache.Lock()
 				defer kv.decryptionCache.Unlock()
-				delete(kv.decryptionCache.cache, item.Id)
+				kv.decryptionCache.remove(item.Id)
 				kv.log.Debug("secret value deleted", "orgId", orgId, "type", typ, "namespace", namespace)
 			}
 			return err
@@ -231,9 +338,10 @@ func (kv *SecretsKVStoreSQL) GetAll(ctx context.Context) ([]Item, error) {
 		return nil, err
 	}
 
-	// decrypting values
+	// Decrypt without caching: GetAll reads every row once, and keeping those
+	// plaintexts would only evict secrets that are actually being read.
 	for i := range items {
-		value, err := kv.getDecryptedValue(ctx, items[i])
+		value, err := kv.decryptValue(ctx, items[i])
 		items[i].Value = string(value)
 		if err != nil {
 			kv.log.Error("error decrypting secret value", "orgId", items[i].OrgId, "type", items[i].Type, "namespace", items[i].Namespace, "err", err)
@@ -246,27 +354,24 @@ func (kv *SecretsKVStoreSQL) GetAll(ctx context.Context) ([]Item, error) {
 func (kv *SecretsKVStoreSQL) getDecryptedValue(ctx context.Context, item Item) ([]byte, error) {
 	kv.decryptionCache.Lock()
 	defer kv.decryptionCache.Unlock()
-	var decryptedValue []byte
-	var err error
 
-	if cache, ok := kv.decryptionCache.cache[item.Id]; ok && item.Updated.Equal(cache.updated) {
-		return []byte(cache.value), err
+	if value, ok := kv.decryptionCache.get(item.Id, item.Updated); ok {
+		return []byte(value), nil
 	}
 
+	decryptedValue, err := kv.decryptValue(ctx, item)
+	if err != nil {
+		return decryptedValue, err
+	}
+
+	kv.decryptionCache.put(item.Id, item.Updated, string(decryptedValue))
+	return decryptedValue, nil
+}
+
+func (kv *SecretsKVStoreSQL) decryptValue(ctx context.Context, item Item) ([]byte, error) {
 	decodedValue, err := b64.DecodeString(item.Value)
 	if err != nil {
-		return decryptedValue, err
+		return nil, err
 	}
-
-	decryptedValue, err = kv.secretsService.Decrypt(ctx, decodedValue)
-	if err != nil {
-		return decryptedValue, err
-	}
-
-	kv.decryptionCache.cache[item.Id] = cachedDecrypted{
-		updated: item.Updated,
-		value:   string(decryptedValue),
-	}
-
-	return decryptedValue, err
+	return kv.secretsService.Decrypt(ctx, decodedValue)
 }
