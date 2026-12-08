@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/grafana/alerting/definition"
 	alertingNotify "github.com/grafana/alerting/notify"
+	"github.com/grafana/alerting/receivers/schema"
 	"github.com/open-feature/go-sdk/openfeature"
 	"k8s.io/apimachinery/pkg/util/sets"
 
@@ -86,21 +88,9 @@ func (moa *MultiOrgAlertmanager) PrepareConfig(
 	cfg *models.AlertConfiguration,
 	onInvalid InvalidReceiversAction,
 ) (alertingNotify.NotificationsConfiguration, error) {
-	prepared, err := Load([]byte(cfg.AlertmanagerConfiguration))
+	prepared, err := moa.loadAndMergeExtraConfigs(ctx, cfg.AlertmanagerConfiguration)
 	if err != nil {
-		return alertingNotify.NotificationsConfiguration{}, fmt.Errorf("failed to parse Alertmanager config: %w", err)
-	}
-
-	//nolint:staticcheck // not yet migrated to OpenFeature
-	if len(prepared.ExtraConfigs) > 0 && moa.featureManager.IsEnabledGlobally(featuremgmt.FlagAlertingImportAlertmanagerAPI) {
-		if err := moa.Crypto.DecryptExtraConfigs(ctx, prepared); err != nil {
-			return alertingNotify.NotificationsConfiguration{}, fmt.Errorf("failed to decrypt external configurations: %w", err)
-		}
-		mergedConfig, _, err := merge.MergeExtraConfig(ctx, prepared)
-		if err != nil {
-			return alertingNotify.NotificationsConfiguration{}, fmt.Errorf("failed to merge external configuration: %w", err)
-		}
-		prepared = &mergedConfig
+		return alertingNotify.NotificationsConfiguration{}, err
 	}
 
 	// Add managed routes and extra route as managed route to the configuration.
@@ -113,6 +103,59 @@ func (moa *MultiOrgAlertmanager) PrepareConfig(
 	}
 
 	return PostableAPIConfigToNotificationsConfiguration(*prepared, moa.limits)
+}
+
+// loadAndMergeExtraConfigs parses a stored configuration blob and, when imports are enabled, merges its extra
+// configurations into it, producing the receivers that PrepareConfig hands to the Alertmanager.
+func (moa *MultiOrgAlertmanager) loadAndMergeExtraConfigs(ctx context.Context, raw string) (*v1.AMConfigV1, error) {
+	prepared, err := Load([]byte(raw))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse Alertmanager config: %w", err)
+	}
+
+	//nolint:staticcheck // not yet migrated to OpenFeature
+	if len(prepared.ExtraConfigs) > 0 && moa.featureManager.IsEnabledGlobally(featuremgmt.FlagAlertingImportAlertmanagerAPI) {
+		if err := moa.Crypto.DecryptExtraConfigs(ctx, prepared); err != nil {
+			return nil, fmt.Errorf("failed to decrypt external configurations: %w", err)
+		}
+		mergedConfig, _, err := merge.MergeExtraConfig(ctx, prepared)
+		if err != nil {
+			return nil, fmt.Errorf("failed to merge external configuration: %w", err)
+		}
+		prepared = &mergedConfig
+	}
+	return prepared, nil
+}
+
+// validateEmailRecipients applies the organization-member email check that the contact point APIs enforce to every
+// email integration that the given configuration blob would make live, including ones from extra configurations.
+func (moa *MultiOrgAlertmanager) validateEmailRecipients(ctx context.Context, orgID int64, raw string) error {
+	if _, ok := moa.emailValidator.(*NoopOrgEmailValidator); ok {
+		return nil
+	}
+	prepared, err := moa.loadAndMergeExtraConfigs(ctx, raw)
+	if err != nil {
+		return err
+	}
+	logger := moa.logger.FromContext(ctx)
+	for _, recv := range prepared.GetReceivers() {
+		for idx, gr := range recv.GrafanaManagedReceivers {
+			if gr == nil {
+				continue
+			}
+			integration, err := alertingNotify.PostableGrafanaReceiverToIntegrationConfig(new(definition.PostableGrafanaReceiver(*gr)))
+			if err != nil {
+				return models.ErrReceiverInvalid(fmt.Errorf("receiver %q: invalid integration[%d]: %w", recv.Name, idx, err))
+			}
+			if integration.Type != schema.EmailType {
+				continue
+			}
+			if err := moa.emailValidator.ValidateIntegrationConfig(ctx, orgID, *integration, logger); err != nil {
+				return models.ErrReceiverInvalid(fmt.Errorf("receiver %q: invalid email integration[%d]: %w", recv.Name, idx, err))
+			}
+		}
+	}
+	return nil
 }
 
 func (moa *MultiOrgAlertmanager) SaveAndApplyDefaultConfig(ctx context.Context, orgId int64) error {
@@ -446,6 +489,9 @@ func (moa *MultiOrgAlertmanager) modifyAndApplyExtraConfiguration(
 
 	if err := moa.saveAndApplyConfig(ctx, org, am, cfg); err != nil {
 		moa.logger.Error("Unable to save and apply alertmanager configuration with extra config", "error", err, "org", org)
+		if errors.Is(err, models.ErrReceiverInvalidBase) {
+			return merge.MergeResult{}, err
+		}
 		return merge.MergeResult{}, AlertmanagerConfigRejectedError{err}
 	}
 
@@ -690,6 +736,11 @@ func (moa *MultiOrgAlertmanager) saveAndApplyConfig(ctx context.Context, orgID i
 	cfgToSave, err := legacy_storage.SerializeAlertmanagerConfig(*cfg)
 	if err != nil {
 		return fmt.Errorf("failed to serialize to the Alertmanager configuration: %w", err)
+	}
+
+	// Validate the exact bytes that will be stored and applied, before anything is written.
+	if err := moa.validateEmailRecipients(ctx, orgID, string(cfgToSave)); err != nil {
+		return err
 	}
 
 	return moa.saveAndApplyCmd(ctx, orgID, am, newSaveAMConfigCmd(string(cfgToSave), orgID, false), ErrorOnInvalidReceivers) // Rollback on error.

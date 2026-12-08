@@ -131,6 +131,8 @@ type MultiOrgAlertmanager struct {
 
 	receiverResourcePermissions ac.ReceiverPermissionsService
 	routesResourcePermissions   ac.RoutePermissionsService
+
+	emailValidator EmailIntegrationValidator
 }
 
 type OrgAlertmanagerFactory func(ctx context.Context, orgID int64) (Alertmanager, error)
@@ -140,6 +142,16 @@ type Option func(*MultiOrgAlertmanager)
 func WithAlertmanagerOverride(f func(OrgAlertmanagerFactory) OrgAlertmanagerFactory) Option {
 	return func(moa *MultiOrgAlertmanager) {
 		moa.factory = f(moa.factory)
+	}
+}
+
+// WithEmailValidator sets the validator used to check email recipients of configurations that are saved and applied
+// as a whole, such as restored historical configurations and imported Alertmanager configurations.
+func WithEmailValidator(v EmailIntegrationValidator) Option {
+	return func(moa *MultiOrgAlertmanager) {
+		if v != nil {
+			moa.emailValidator = v
+		}
 	}
 }
 
@@ -182,6 +194,7 @@ func NewMultiOrgAlertmanager(
 		// Fetch responsibilities live on ExternalAMSyncer; MOA drives it per-org inside
 		// SyncAlertmanagersForOrgs and owns the save+apply via SaveAndApplyExtraConfiguration.
 		externalAMSyncer: externalAMSyncer,
+		emailValidator:   &NoopOrgEmailValidator{},
 	}
 
 	if skipClustering {
