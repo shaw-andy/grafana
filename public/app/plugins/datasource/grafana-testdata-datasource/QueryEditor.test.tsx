@@ -131,6 +131,60 @@ describe('Test Datasource Query Editor', () => {
     expect(screen.getByRole('button', { name: 'Add exemplar label' })).toBeInTheDocument();
   });
 
+  it('stores a band count of 4 when the bands field is within the cap', async () => {
+    setup({
+      query: {
+        ...defaultQuery,
+        scenarioId: TestDataQueryType.StreamingClient,
+        stream: { ...defaultStreamQuery },
+      },
+    });
+
+    fireEvent.change(await screen.findByLabelText('Bands'), { target: { value: '4' } });
+
+    expect(mockOnChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        stream: expect.objectContaining({ bands: 4 }),
+      })
+    );
+  });
+
+  it('stores 10 signal bands when the bands field is set above the cap', async () => {
+    setup({
+      query: {
+        ...defaultQuery,
+        scenarioId: TestDataQueryType.StreamingClient,
+        stream: { ...defaultStreamQuery },
+      },
+    });
+
+    fireEvent.change(await screen.findByLabelText('Bands'), { target: { value: '500' } });
+
+    expect(mockOnChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        stream: expect.objectContaining({ bands: 10 }),
+      })
+    );
+  });
+
+  it('stores 10 signal bands when the bands field is a fraction above the cap', async () => {
+    setup({
+      query: {
+        ...defaultQuery,
+        scenarioId: TestDataQueryType.StreamingClient,
+        stream: { ...defaultStreamQuery },
+      },
+    });
+
+    fireEvent.change(await screen.findByLabelText('Bands'), { target: { value: '10.9' } });
+
+    expect(mockOnChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        stream: expect.objectContaining({ bands: 10 }),
+      })
+    );
+  });
+
   it('persists the datasource from the query when switching scenario', async () => {
     const mockDatasource = {
       type: 'test',
