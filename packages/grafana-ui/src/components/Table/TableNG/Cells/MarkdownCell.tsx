@@ -20,7 +20,7 @@ export function MarkdownCell({ field, rowIdx, disableSanitizeHtml }: MarkdownCel
       <div
         className="markdown-container"
         dangerouslySetInnerHTML={{
-          __html: renderMarkdown(renderValue.text, { noSanitize: disableSanitizeHtml }).trim(),
+          __html: renderMarkdown(renderValue.text, { noSanitize: disableSanitizeHtml, fromQueryData: true }).trim(),
         }}
       />
     </MaybeWrapWithLink>

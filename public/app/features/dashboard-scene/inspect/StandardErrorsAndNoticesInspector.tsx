@@ -141,7 +141,10 @@ function EntryCard({ entry }: { entry: InspectableEntry }) {
             </>
           ) : (
             // renderMarkdown sanitizes its output, so this is safe to set as HTML.
-            <div className={styles.markdown} dangerouslySetInnerHTML={{ __html: renderMarkdown(entry.content) }} />
+            <div
+              className={styles.markdown}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(entry.content, { fromQueryData: true }) }}
+            />
           )}
           {entry.link && (
             <TextLink href={textUtil.sanitizeUrl(entry.link)} external className={styles.link}>
