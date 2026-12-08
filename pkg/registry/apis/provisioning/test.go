@@ -123,28 +123,39 @@ func (s *testConnector) Connect(ctx context.Context, name string, _ runtime.Obje
 				// HACK: Set the name and namespace if not set so that the temporary repository can be created
 				// This can be removed once we deprecate legacy secrets is deprecated or we use InLineSecureValues as we
 				// use the same field and repository name to detect which one to use.
+				var oldCfg *provisioning.Repository
 				if name == "new" {
 					// HACK: frontend is passing a "new" we need to remove the hack there as well
 					// Otherwise creation will fail as `new` is a reserved word. Not relevant here as we only "test"
 					name = "hack-on-hack-for-new"
 				} else {
-					// Copy previous secure values if they exist
 					// FIXME: I think this will need decryption on the old object secrets. That shouldn't be necessary as we only need the spec.
-					old, _ := s.repoGetter.GetRepository(ctx, name)
-					if old != nil {
-						oldCfg := old.Config()
-						if repository.RequiresNewTokenForURLChange(&cfg, oldCfg) {
-							responder.Error(k8serrors.NewBadRequest(
-								"a new token is required when changing the repository URL",
-							))
-							return
-						}
-						repository.CopySecureValues(&cfg, oldCfg)
+					if old, _ := s.repoGetter.GetRepository(ctx, name); old != nil {
+						oldCfg = old.Config()
+					}
+				}
 
-						// Copying previous finalizers
-						if len(cfg.GetFinalizers()) == 0 {
-							cfg.SetFinalizers(oldCfg.GetFinalizers())
-						}
+				if repository.RequiresNewTokenForURLChange(&cfg, oldCfg) {
+					responder.Error(k8serrors.NewBadRequest(
+						"a new token is required when changing the repository URL",
+					))
+					return
+				}
+
+				if field := secureReferenceNotHeld(&cfg, oldCfg); field != "" {
+					responder.Error(k8serrors.NewBadRequest(fmt.Sprintf(
+						"secure.%s may only reference the secure value already stored for this repository", field,
+					)))
+					return
+				}
+
+				if oldCfg != nil {
+					// Copy previous secure values if they exist
+					repository.CopySecureValues(&cfg, oldCfg)
+
+					// Copying previous finalizers
+					if len(cfg.GetFinalizers()) == 0 {
+						cfg.SetFinalizers(oldCfg.GetFinalizers())
 					}
 				}
 
@@ -313,6 +324,33 @@ func (s *testConnector) Connect(ctx context.Context, name string, _ runtime.Obje
 
 		responder.Object(rsp.Code, rsp)
 	}), nil
+}
+
+// secureReferenceNotHeld returns the first secure field in cfg that references a secure
+// value by a name the stored repository does not already hold for that field.
+// The temporary repository built here never reaches storage, so the reference check
+// storage applies on writes does not run, while decrypt accepts any secure value owned
+// by a provisioning resource in the namespace.
+func secureReferenceNotHeld(cfg, stored *provisioning.Repository) string {
+	var held provisioning.SecureValues
+	if stored != nil {
+		held = stored.Secure
+	}
+	fields := []struct {
+		field     string
+		requested string
+		held      string
+	}{
+		{"token", cfg.Secure.Token.Name, held.Token.Name},
+		{"webhookSecret", cfg.Secure.WebhookSecret.Name, held.WebhookSecret.Name},
+		{"commitSigningKey", cfg.Secure.CommitSigningKey.Name, held.CommitSigningKey.Name},
+	}
+	for _, f := range fields {
+		if f.requested != "" && f.requested != f.held {
+			return f.field
+		}
+	}
+	return ""
 }
 
 var (
