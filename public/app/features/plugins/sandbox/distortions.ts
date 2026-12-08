@@ -6,7 +6,7 @@ import { type Monaco } from '@grafana/ui';
 
 import { loadScriptIntoSandbox } from './codeLoader';
 import { forbiddenElements } from './constants';
-import { recursivePatchObjectAsLiveTarget } from './documentSandbox';
+import { isDomNodeInsideSandbox, isPartOfGrafanaDocument, recursivePatchObjectAsLiveTarget } from './documentSandbox';
 import { type SandboxEnvironment, type SandboxPluginMeta } from './types';
 import { logWarning, unboxRegexesFromMembraneProxy } from './utils';
 
@@ -81,6 +81,7 @@ export function getGeneralSandboxDistortionMap() {
     distortCreateElement(generalDistortionMap);
     distortWorkers(generalDistortionMap);
     distortDocument(generalDistortionMap);
+    distortDocumentContentAccess(generalDistortionMap);
     distortMonacoEditor(generalDistortionMap);
     distortPostMessage(generalDistortionMap);
     distortLodash(generalDistortionMap);
@@ -436,7 +437,8 @@ function distortDocument(distortions: DistortionMap) {
     });
   }
 
-  const documentForbiddenMethods = ['write'];
+  // these replace or wipe the whole page without needing a reference to any element in it
+  const documentForbiddenMethods = ['write', 'writeln', 'open', 'replaceChildren'];
   for (const method of documentForbiddenMethods) {
     const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, method);
     if (descriptor?.set) {
@@ -445,6 +447,150 @@ function distortDocument(distortions: DistortionMap) {
     if (descriptor?.value) {
       distortions.set(descriptor.value, failToSet);
     }
+  }
+
+  const documentForbiddenSetters = ['body', 'designMode'];
+  for (const property of documentForbiddenSetters) {
+    const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, property);
+    if (descriptor?.set) {
+      distortions.set(descriptor.set, failToSet);
+    }
+  }
+}
+
+/**
+ * Plugins only get DOM nodes from their own sandbox (see getSafeSandboxDomElement) but they still
+ * hold `document`. These APIs read or mutate content starting from any node, including `document`,
+ * so they are restricted to nodes inside the plugin sandbox.
+ */
+function distortDocumentContentAccess(distortions: DistortionMap) {
+  function failOutsideSandbox(meta: SandboxPluginMeta, api: string): never {
+    logWarning(`Plugin ${meta.id} tried to use ${api} outside its sandbox`, {
+      pluginId: meta.id,
+      attrOrMethod: api,
+      entity: 'document',
+    });
+    throw new Error(api + ' is only allowed inside the plugin sandbox in sandboxed plugins');
+  }
+
+  function assertInsideSandbox(node: unknown, meta: SandboxPluginMeta, api: string) {
+    if (node instanceof Node && !isDomNodeInsideSandbox(node, meta.id)) {
+      failOutsideSandbox(meta, api);
+    }
+  }
+
+  // XPath expressions can reach the document root from any context node
+  function assertNotInGrafanaDocument(node: unknown, meta: SandboxPluginMeta, api: string) {
+    if (node instanceof Node && isPartOfGrafanaDocument(node)) {
+      failOutsideSandbox(meta, api);
+    }
+  }
+
+  const serializeDescriptor = Object.getOwnPropertyDescriptor(XMLSerializer.prototype, 'serializeToString');
+  if (serializeDescriptor?.value) {
+    distortions.set(serializeDescriptor.value, (originalMethod: unknown, meta: SandboxPluginMeta) => {
+      return function serializeToStringDistortion(this: XMLSerializer, node: Node) {
+        assertInsideSandbox(node, meta, 'XMLSerializer.serializeToString');
+        if (isFunction(originalMethod)) {
+          return originalMethod.call(this, node);
+        }
+      };
+    });
+  }
+
+  const evaluateDescriptors = [
+    Object.getOwnPropertyDescriptor(Document.prototype, 'evaluate'),
+    typeof XPathEvaluator !== 'undefined'
+      ? Object.getOwnPropertyDescriptor(XPathEvaluator.prototype, 'evaluate')
+      : undefined,
+  ];
+  for (const descriptor of evaluateDescriptors) {
+    if (descriptor?.value) {
+      distortions.set(descriptor.value, (originalMethod: unknown, meta: SandboxPluginMeta) => {
+        return function evaluateDistortion(this: unknown, ...args: unknown[]) {
+          assertNotInGrafanaDocument(args[1], meta, 'evaluate');
+          if (isFunction(originalMethod)) {
+            return originalMethod.apply(this, args);
+          }
+        };
+      });
+    }
+  }
+
+  if (typeof XPathExpression !== 'undefined') {
+    const expressionDescriptor = Object.getOwnPropertyDescriptor(XPathExpression.prototype, 'evaluate');
+    if (expressionDescriptor?.value) {
+      distortions.set(expressionDescriptor.value, (originalMethod: unknown, meta: SandboxPluginMeta) => {
+        return function expressionEvaluateDistortion(this: XPathExpression, ...args: unknown[]) {
+          assertNotInGrafanaDocument(args[0], meta, 'XPathExpression.evaluate');
+          if (isFunction(originalMethod)) {
+            return originalMethod.apply(this, args);
+          }
+        };
+      });
+    }
+  }
+
+  // a range starts at the document root until its boundaries are set
+  const rangeContentMethods = [
+    'toString',
+    'cloneContents',
+    'extractContents',
+    'deleteContents',
+    'surroundContents',
+    'insertNode',
+  ];
+  for (const method of rangeContentMethods) {
+    const descriptor = Object.getOwnPropertyDescriptor(Range.prototype, method);
+    if (descriptor?.value) {
+      distortions.set(descriptor.value, (originalMethod: unknown, meta: SandboxPluginMeta) => {
+        return function rangeDistortion(this: Range, ...args: unknown[]) {
+          assertInsideSandbox(this.commonAncestorContainer, meta, 'Range.' + method);
+          if (isFunction(originalMethod)) {
+            return originalMethod.apply(this, args);
+          }
+        };
+      });
+    }
+  }
+
+  const selectionContentMethods = ['toString', 'deleteFromDocument'];
+  for (const method of selectionContentMethods) {
+    const descriptor = Object.getOwnPropertyDescriptor(Selection.prototype, method);
+    if (descriptor?.value) {
+      distortions.set(descriptor.value, (originalMethod: unknown, meta: SandboxPluginMeta) => {
+        return function selectionDistortion(this: Selection, ...args: unknown[]) {
+          for (let i = 0; i < this.rangeCount; i++) {
+            assertInsideSandbox(this.getRangeAt(i).commonAncestorContainer, meta, 'Selection.' + method);
+          }
+          if (isFunction(originalMethod)) {
+            return originalMethod.apply(this, args);
+          }
+        };
+      });
+    }
+  }
+
+  const observeDescriptor = Object.getOwnPropertyDescriptor(MutationObserver.prototype, 'observe');
+  if (observeDescriptor?.value) {
+    distortions.set(observeDescriptor.value, (originalMethod: unknown, meta: SandboxPluginMeta) => {
+      return function observeDistortion(this: MutationObserver, ...args: unknown[]) {
+        assertInsideSandbox(args[0], meta, 'MutationObserver.observe');
+        if (isFunction(originalMethod)) {
+          return originalMethod.apply(this, args);
+        }
+      };
+    });
+  }
+
+  // window.find searches the text of the whole page
+  const findDescriptor = Object.getOwnPropertyDescriptor(window, 'find');
+  if (findDescriptor?.value) {
+    distortions.set(findDescriptor.value, (_originalMethod: unknown, meta: SandboxPluginMeta) => {
+      return function findDistortion() {
+        failOutsideSandbox(meta, 'window.find');
+      };
+    });
   }
 }
 
