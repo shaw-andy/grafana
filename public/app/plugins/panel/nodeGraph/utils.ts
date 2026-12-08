@@ -175,7 +175,7 @@ export function processNodes(
     }
 
     // Create the nodes here
-    const nodesMap: { [id: string]: NodeDatum } = {};
+    const nodesMap = createIdMap<NodeDatum>();
     for (let i = 0; i < nodeFields.id.values.length; i++) {
       const id = nodeFields.id.values[i];
       nodesMap[id] = makeNodeDatum(id, nodeFields, i);
@@ -186,7 +186,10 @@ export function processNodes(
 
     for (const e of edgeDatums) {
       // We are adding incoming edges count, so we can later on find out which nodes are the roots
-      nodesMap[e.target].incoming++;
+      const targetNode = nodesMap[e.target];
+      if (targetNode) {
+        targetNode.incoming++;
+      }
     }
 
     return {
@@ -206,7 +209,7 @@ export function processNodes(
     // We checked that either node || edges has to be defined and if nodes aren't edges has to be defined
     edges = edges!;
 
-    const nodesMap: { [id: string]: NodeDatumFromEdge } = {};
+    const nodesMap = createIdMap<NodeDatumFromEdge>();
 
     const edgeFields = getEdgeFields(edges);
 
@@ -214,23 +217,22 @@ export function processNodes(
     for (let i = 0; i < edges.length; i++) {
       const { source, target } = makeNodeDatumsFromEdge(edgeFields, i);
 
-      nodesMap[target.id] = nodesMap[target.id] || target;
+      const targetNode = nodesMap[target.id] || target;
+      nodesMap[target.id] = targetNode;
       nodesMap[source.id] = nodesMap[source.id] || source;
 
       // Check the stats fields. They can be also strings which we cannot really aggregate so only aggregate in case
       // they are numbers. Here we just sum all incoming edges to get the final value for node.
       if (computableField(edgeFields.mainStat)) {
-        nodesMap[target.id].mainStatNumeric =
-          (nodesMap[target.id].mainStatNumeric ?? 0) + edgeFields.mainStat!.values[i];
+        targetNode.mainStatNumeric = (targetNode.mainStatNumeric ?? 0) + edgeFields.mainStat!.values[i];
       }
 
       if (computableField(edgeFields.secondaryStat)) {
-        nodesMap[target.id].secondaryStatNumeric =
-          (nodesMap[target.id].secondaryStatNumeric ?? 0) + edgeFields.secondaryStat!.values[i];
+        targetNode.secondaryStatNumeric = (targetNode.secondaryStatNumeric ?? 0) + edgeFields.secondaryStat!.values[i];
       }
 
       // We are adding incoming edges count, so we can later on find out which nodes are the roots
-      nodesMap[target.id].incoming++;
+      targetNode.incoming++;
     }
 
     let edgeDatums = processEdges(edges, edgeFields, nodesMap);
@@ -252,36 +254,53 @@ export function processNodes(
  * @param edges
  * @param edgeFields
  */
-function processEdges(edges: DataFrame, edgeFields: EdgeFields, nodesMap: { [id: string]: NodeDatum }): EdgeDatum[] {
+function processEdges(edges: DataFrame, edgeFields: EdgeFields, nodesMap: Record<string, NodeDatum>): EdgeDatum[] {
   if (!edgeFields.id) {
     throw new Error('id field is required for edges data frame.');
   }
 
-  return edgeFields.id.values.map((id, index) => {
+  return edgeFields.id.values.flatMap((id, index): EdgeDatum[] => {
     const target = edgeFields.target?.values[index];
     const source = edgeFields.source?.values[index];
 
     const sourceNode = nodesMap[source];
     const targetNode = nodesMap[target];
 
-    return {
-      id,
-      dataFrameRowIndex: index,
-      source,
-      target,
-      sourceNodeRadius: !sourceNode.nodeRadius ? nodeR : sourceNode.nodeRadius.values[sourceNode.dataFrameRowIndex],
-      targetNodeRadius: !targetNode.nodeRadius ? nodeR : targetNode.nodeRadius.values[targetNode.dataFrameRowIndex],
-      mainStat: edgeFields.mainStat ? statToString(edgeFields.mainStat.config, edgeFields.mainStat.values[index]) : '',
-      secondaryStat: edgeFields.secondaryStat
-        ? statToString(edgeFields.secondaryStat.config, edgeFields.secondaryStat.values[index])
-        : '',
-      // @deprecated -- for edges use color instead
-      highlighted: edgeFields.highlighted?.values[index] || false,
-      thickness: edgeFields.thickness?.values[index] || 1,
-      color: edgeFields.color?.values[index],
-      strokeDasharray: edgeFields.strokeDasharray?.values[index],
-    };
+    // Layout code resolves edge endpoints by id, so edges pointing at unknown nodes are dropped here.
+    if (!sourceNode || !targetNode) {
+      return [];
+    }
+
+    return [
+      {
+        id,
+        dataFrameRowIndex: index,
+        source,
+        target,
+        sourceNodeRadius: !sourceNode.nodeRadius ? nodeR : sourceNode.nodeRadius.values[sourceNode.dataFrameRowIndex],
+        targetNodeRadius: !targetNode.nodeRadius ? nodeR : targetNode.nodeRadius.values[targetNode.dataFrameRowIndex],
+        mainStat: edgeFields.mainStat
+          ? statToString(edgeFields.mainStat.config, edgeFields.mainStat.values[index])
+          : '',
+        secondaryStat: edgeFields.secondaryStat
+          ? statToString(edgeFields.secondaryStat.config, edgeFields.secondaryStat.values[index])
+          : '',
+        // @deprecated -- for edges use color instead
+        highlighted: edgeFields.highlighted?.values[index] || false,
+        thickness: edgeFields.thickness?.values[index] || 1,
+        color: edgeFields.color?.values[index],
+        strokeDasharray: edgeFields.strokeDasharray?.values[index],
+      },
+    ];
   });
+}
+
+/**
+ * Object keyed by node id. Ids come from query data, so the map has no prototype and ids like `__proto__` or
+ * `constructor` are stored and looked up as ordinary own keys.
+ */
+export function createIdMap<T>(): Record<string, T> {
+  return Object.create(null);
 }
 
 function computableField(field?: Field) {
@@ -294,7 +313,7 @@ function computableField(field?: Field) {
  * @param nodesMap
  * @param edgeFields
  */
-function normalizeStatsForNodes(nodesMap: { [id: string]: NodeDatumFromEdge }, edgeFields: EdgeFields): NodeDatum[] {
+function normalizeStatsForNodes(nodesMap: Record<string, NodeDatumFromEdge>, edgeFields: EdgeFields): NodeDatum[] {
   const secondaryStatValues: Array<number | undefined> = [];
   const mainStatValues: Array<number | undefined> = [];
   const secondaryStatField = computableField(edgeFields.secondaryStat)

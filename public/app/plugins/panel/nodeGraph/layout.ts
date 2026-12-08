@@ -1,4 +1,3 @@
-import { fromPairs } from 'lodash';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useUnmount } from 'react-use';
 import useMountedState from 'react-use/lib/useMountedState';
@@ -9,7 +8,7 @@ import { createWorker, createMsaglWorker } from './createLayoutWorker';
 import { LayoutAlgorithm } from './panelcfg.gen';
 import { type EdgeDatum, type EdgeDatumLayout, type NodeDatum } from './types';
 import { useNodeLimit } from './useNodeLimit';
-import { graphBounds } from './utils';
+import { createIdMap, graphBounds } from './utils';
 
 export interface Config {
   layoutAlgorithm: LayoutAlgorithm;
@@ -101,7 +100,7 @@ export function useLayout(
     if (hasFixedPositions) {
       setNodesGraph(rawNodes);
       // The layout function turns source and target fields from string to NodeDatum, so we do that here as well.
-      const nodesMap = fromPairs(rawNodes.map((node) => [node.id, node]));
+      const nodesMap = nodesById(rawNodes);
       setEdgesGraph(
         rawEdges.map(
           (e): EdgeDatumLayout => ({
@@ -220,7 +219,7 @@ function layout(
   const worker = engine === 'force' ? createWorker() : createMsaglWorker();
 
   worker.onmessage = (event: MessageEvent<{ nodes: NodeDatum[]; edges: EdgeDatumLayout[] }>) => {
-    const nodesMap = fromPairs(nodes.map((node) => [node.id, node]));
+    const nodesMap = nodesById(nodes);
 
     // Add the x,y coordinates from the layout algorithm to the original nodes.
     event.data.nodes = event.data.nodes.map((node) => {
@@ -245,6 +244,14 @@ function layout(
   return () => {
     worker.terminate();
   };
+}
+
+function nodesById(nodes: NodeDatum[]) {
+  const nodesMap = createIdMap<NodeDatum>();
+  for (const node of nodes) {
+    nodesMap[node.id] = node;
+  }
+  return nodesMap;
 }
 
 /**
