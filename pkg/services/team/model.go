@@ -81,6 +81,7 @@ type GetTeamsByUserQuery struct {
 	OrgID        int64
 	UserID       int64 `json:"userId"`
 	SignedInUser identity.Requester
+	HiddenUsers  map[string]struct{}
 }
 
 type SearchTeamsQuery struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"text/template"
 	"time"
 
@@ -40,17 +41,12 @@ type xormStore struct {
 var _ store = (*xormStore)(nil)
 
 func getFilteredUsers(signedInUser identity.Requester, hiddenUsers map[string]struct{}) []string {
-	filteredUsers := make([]string, 0, len(hiddenUsers))
-	if signedInUser == nil || signedInUser.IsNil() || signedInUser.GetIsGrafanaAdmin() {
-		return filteredUsers
-	}
-
-	for u := range hiddenUsers {
-		if u == signedInUser.GetLogin() {
-			continue
-		}
+	hidden := team.HiddenLoginsForRequester(signedInUser, hiddenUsers)
+	filteredUsers := make([]string, 0, len(hidden))
+	for u := range hidden {
 		filteredUsers = append(filteredUsers, u)
 	}
+	sort.Strings(filteredUsers)
 
 	return filteredUsers
 }
@@ -429,6 +425,8 @@ type getTeamsByUserQuery struct {
 	sqltemplate.SQLTemplate
 	TeamTable       string
 	TeamMemberTable string
+	UserTable       string
+	FilteredUsers   []string
 	OrgID           int64
 	UserID          int64
 	AccessAll       bool
@@ -456,6 +454,8 @@ func (ss *xormStore) GetByUser(ctx context.Context, query *team.GetTeamsByUserQu
 			SQLTemplate:     sqltemplate.New(dbHelper.DialectForDriver()),
 			TeamTable:       dbHelper.Table("team"),
 			TeamMemberTable: dbHelper.Table("team_member"),
+			UserTable:       dbHelper.Table("user"),
+			FilteredUsers:   getFilteredUsers(query.SignedInUser, query.HiddenUsers),
 			OrgID:           query.OrgID,
 			UserID:          query.UserID,
 			AccessAll:       accessAll,

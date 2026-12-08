@@ -10,7 +10,7 @@ SELECT
     SELECT COUNT(*)
     FROM `test_schema`.`team_member` AS member_count_team_member
     WHERE member_count_team_member.team_id = team.id
-  ) AS member_count
+    ) AS member_count
 FROM `test_schema`.`team` AS team
 INNER JOIN `test_schema`.`team_member` AS team_member ON team.id = team_member.team_id
 WHERE team.org_id = 7

@@ -60,11 +60,13 @@ func TestTemplates(t *testing.T) {
 			UID:             uid,
 		}
 	}
-	teamsByUserQuery := func(accessAll bool, accessTeamIDs []any) sqltemplate.SQLTemplate {
+	teamsByUserQuery := func(accessAll bool, accessTeamIDs []any, filteredUsers []string) sqltemplate.SQLTemplate {
 		return &getTeamsByUserQuery{
 			SQLTemplate:     queryTemplate(),
 			TeamTable:       dbHelper.Table("team"),
 			TeamMemberTable: dbHelper.Table("team_member"),
+			UserTable:       dbHelper.Table("user"),
+			FilteredUsers:   filteredUsers,
 			OrgID:           7,
 			UserID:          42,
 			AccessAll:       accessAll,
@@ -104,9 +106,10 @@ func TestTemplates(t *testing.T) {
 				{Name: "by_uid", Data: teamByIDQuery(0, "team-a", nil)},
 			},
 			getTeamsByUserTemplate: {
-				{Name: "all_teams", Data: teamsByUserQuery(true, nil)},
-				{Name: "selected_teams", Data: teamsByUserQuery(false, []any{11, 12})},
-				{Name: "denied", Data: teamsByUserQuery(false, nil)},
+				{Name: "all_teams", Data: teamsByUserQuery(true, nil, nil)},
+				{Name: "selected_teams", Data: teamsByUserQuery(false, []any{11, 12}, nil)},
+				{Name: "denied", Data: teamsByUserQuery(false, nil, nil)},
+				{Name: "with_hidden_users", Data: teamsByUserQuery(true, nil, []string{"hidden-user"})},
 			},
 			getTeamMembersTemplate: {
 				{Name: "all_filters", Data: teamMembersQuery(false, []any{42, 43})},
