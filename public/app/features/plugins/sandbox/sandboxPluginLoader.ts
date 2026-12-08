@@ -9,7 +9,9 @@ import { getPluginCode, getPluginLoadData, patchSandboxEnvironmentPrototype } fr
 import { getGeneralSandboxDistortionMap, distortLiveApis } from './distortions';
 import {
   getSafeSandboxDomElement,
+  getSafeSandboxDomNode,
   isDomElement,
+  isDomNode,
   isLiveTarget,
   markDomElementStyleAsALiveTarget,
   patchObjectAsLiveTarget,
@@ -68,6 +70,8 @@ async function doImportPluginModuleInSandbox(meta: SandboxPluginMeta): Promise<S
         // the element.style attribute should be a live target to work in chrome
         markDomElementStyleAsALiveTarget(element);
         return element;
+      } else if (isDomNode(originalValue)) {
+        return getSafeSandboxDomNode(originalValue, meta.id);
       } else {
         patchObjectAsLiveTarget(originalValue);
       }
