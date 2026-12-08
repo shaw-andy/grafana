@@ -272,9 +272,7 @@ export const alignIcon = css({
   margin: '-0.2rem 0.25rem 0 0',
 });
 
-export type TraceFlameGraphs = {
-  [spanID: string]: DataFrame;
-};
+export type TraceFlameGraphs = Map<string, DataFrame>;
 
 export type SpanDetailProps = {
   color: string;

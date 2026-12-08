@@ -60,7 +60,7 @@ const setup = (propOverrides?: SpanDetailRowProps) => {
     tagsToggle: jest.fn(),
     traceStartTime: 1000,
     theme: createTheme(),
-    traceFlameGraphs: {},
+    traceFlameGraphs: new Map(),
     timeRange: {
       from: dateTime(0),
       to: dateTime(1000000000000),
