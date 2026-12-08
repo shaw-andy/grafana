@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	alertingNotify "github.com/grafana/alerting/notify"
+	"github.com/grafana/alerting/receivers/schema"
 	"github.com/open-feature/go-sdk/openfeature"
 	"k8s.io/apimachinery/pkg/util/sets"
 
@@ -421,6 +422,11 @@ func (moa *MultiOrgAlertmanager) modifyAndApplyExtraConfiguration(
 	if err != nil {
 		return merge.MergeResult{}, fmt.Errorf("cannot merge imported configuration into Grafana: %w", err)
 	}
+	// Staged extra configs are merged into the running Alertmanager as well, so imported receivers are validated
+	// whether or not they are promoted.
+	if err := moa.validateImportedEmailIntegrations(ctx, org, mergedConfig, mergeResult); err != nil {
+		return merge.MergeResult{}, err
+	}
 	if promote {
 		if err := authz.AuthorizePromote(ctx, user, mergeResult); err != nil {
 			return merge.MergeResult{}, err
@@ -451,6 +457,37 @@ func (moa *MultiOrgAlertmanager) modifyAndApplyExtraConfiguration(
 
 	moa.logger.Info("Applied alertmanager configuration with extra config", "org", org, "promoted", promote)
 	return mergeResult, nil
+}
+
+// validateImportedEmailIntegrations runs the organization-member email check on the email integrations of every
+// receiver that the merge added to the configuration.
+func (moa *MultiOrgAlertmanager) validateImportedEmailIntegrations(ctx context.Context, org int64, merged v1.AMConfigV1, result merge.MergeResult) error {
+	if len(result.AddedReceivers) == 0 {
+		return nil
+	}
+	added := make(map[string]struct{}, len(result.AddedReceivers))
+	for _, name := range result.AddedReceivers {
+		added[name] = struct{}{}
+	}
+	logger := moa.logger.FromContext(ctx)
+	for _, recv := range merged.Receivers {
+		if _, ok := added[recv.Name]; !ok {
+			continue
+		}
+		recvCfg, err := ModelToReceiverConfig(&recv)
+		if err != nil {
+			return models.ErrReceiverInvalid(fmt.Errorf("imported receiver %q: %w", recv.Name, err))
+		}
+		for idx, integration := range recvCfg.Integrations {
+			if integration == nil || integration.Type != schema.EmailType {
+				continue
+			}
+			if err := moa.emailValidator.ValidateIntegrationConfig(ctx, org, *integration, logger); err != nil {
+				return models.ErrReceiverInvalid(fmt.Errorf("imported receiver %q: invalid email integration[%d]: %w", recv.Name, idx, err))
+			}
+		}
+	}
+	return nil
 }
 
 // SaveAndApplyExtraConfiguration adds or replaces an ExtraConfiguration while preserving the main AlertmanagerConfig.

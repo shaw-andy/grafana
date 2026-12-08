@@ -131,11 +131,20 @@ type MultiOrgAlertmanager struct {
 
 	receiverResourcePermissions ac.ReceiverPermissionsService
 	routesResourcePermissions   ac.RoutePermissionsService
+
+	emailValidator EmailIntegrationValidator
 }
 
 type OrgAlertmanagerFactory func(ctx context.Context, orgID int64) (Alertmanager, error)
 
 type Option func(*MultiOrgAlertmanager)
+
+// WithEmailValidator sets the validator applied to email integrations of imported receivers.
+func WithEmailValidator(v EmailIntegrationValidator) Option {
+	return func(moa *MultiOrgAlertmanager) {
+		moa.emailValidator = v
+	}
+}
 
 func WithAlertmanagerOverride(f func(OrgAlertmanagerFactory) OrgAlertmanagerFactory) Option {
 	return func(moa *MultiOrgAlertmanager) {
@@ -213,6 +222,13 @@ func NewMultiOrgAlertmanager(
 
 	for _, opt := range opts {
 		opt(moa)
+	}
+
+	if moa.emailValidator == nil {
+		if cfg.UnifiedAlerting.LimitEmailToOrgMembers {
+			return nil, errors.New("an email validator is required when email recipients are limited to organization members")
+		}
+		moa.emailValidator = &NoopOrgEmailValidator{}
 	}
 
 	return moa, nil
