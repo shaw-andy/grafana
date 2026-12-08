@@ -57,6 +57,21 @@ import SpanExceptionDetails from './exceptions/SpanExceptionDetails';
 import { getSpanException } from './exceptions/span-exception';
 import { useAttributePluginPromoGetter } from './pluginPromo/attributePluginPromos';
 
+// Tag keys come from trace data and may match Object.prototype members (e.g. "constructor"),
+// so group in a Map and convert with fromEntries, which always defines own properties.
+const groupTagValuesByKey = (tags: TraceKeyValuePair[] | undefined): Record<string, string[]> => {
+  const grouped = new Map<string, string[]>();
+  for (const tag of tags ?? []) {
+    const values = grouped.get(tag.key);
+    if (values) {
+      values.push(tag.value);
+    } else {
+      grouped.set(tag.key, [tag.value]);
+    }
+  }
+  return Object.fromEntries(grouped);
+};
+
 const useResourceAttributesExtensionLinks = ({
   process,
   spanTags,
@@ -78,27 +93,9 @@ const useResourceAttributesExtensionLinks = ({
 }) => {
   // Stable context for useMemo inside usePluginLinks
   const context: PluginExtensionResourceAttributesContext = useMemo(() => {
-    const attributes = (process.tags ?? []).reduce<Record<string, string[]>>((acc, tag) => {
-      if (acc[tag.key]) {
-        acc[tag.key].push(tag.value);
-      } else {
-        acc[tag.key] = [tag.value];
-      }
-      return acc;
-    }, {});
-
-    const spanAttributes = (spanTags ?? []).reduce<Record<string, string[]>>((acc, tag) => {
-      if (acc[tag.key]) {
-        acc[tag.key].push(tag.value);
-      } else {
-        acc[tag.key] = [tag.value];
-      }
-      return acc;
-    }, {});
-
     return {
-      attributes,
-      spanAttributes,
+      attributes: groupTagValuesByKey(process.tags),
+      spanAttributes: groupTagValuesByKey(spanTags),
       timeRange: { from: timeRange.from.valueOf(), to: timeRange.to.valueOf() },
       datasource: {
         type: datasourceType,
@@ -272,9 +269,7 @@ export const alignIcon = css({
   margin: '-0.2rem 0.25rem 0 0',
 });
 
-export type TraceFlameGraphs = {
-  [spanID: string]: DataFrame;
-};
+export type TraceFlameGraphs = Map<string, DataFrame>;
 
 export type SpanDetailProps = {
   color: string;

@@ -21,24 +21,25 @@ export function transformDataFrames(frame?: DataFrame): Trace | null {
 
 export function transformTraceDataFrame(frame: DataFrame): TraceResponse | null {
   const view = new DataFrameView<TraceSpanRow>(frame);
-  const processes: Record<string, TraceProcess> = {};
+  // Span IDs come from trace data and may match Object.prototype members, so collect in a Map.
+  const processes = new Map<string, TraceProcess>();
   for (let i = 0; i < view.length; i++) {
     const span = view.get(i);
     if (!span.spanID) {
       return null;
     }
-    if (!processes[span.spanID]) {
-      processes[span.spanID] = {
+    if (!processes.has(span.spanID)) {
+      processes.set(span.spanID, {
         serviceName: span.serviceName,
         serviceNamespace: span.serviceNamespace,
         tags: Array.isArray(span.serviceTags) ? span.serviceTags : [],
-      };
+      });
     }
   }
 
   return {
     traceID: view.get(0).traceID,
-    processes,
+    processes: Object.fromEntries(processes),
     spans: view.toArray().map((s, index) => {
       const references = [];
       if (s.parentSpanID) {

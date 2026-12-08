@@ -135,7 +135,7 @@ export function TraceView(props: Props) {
   }, []);
   const [showSpanFilters, setShowSpanFilters] = useToggle(false);
   const [headerHeight, setHeaderHeight] = useState(100);
-  const [traceFlameGraphs, setTraceFlameGraphs] = useState<TraceFlameGraphs>({});
+  const [traceFlameGraphs, setTraceFlameGraphs] = useState<TraceFlameGraphs>(() => new Map());
   const [redrawListView, setRedrawListView] = useState({});
 
   const styles = useStyles2(getStyles);

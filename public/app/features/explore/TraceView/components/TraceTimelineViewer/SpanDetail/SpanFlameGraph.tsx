@@ -146,14 +146,14 @@ export default function SpanFlameGraph(props: SpanFlameGraphProps) {
       const flameGraph = await getFlameGraphData(request, profilesDataSourceSettings.uid);
 
       if (flameGraph && flameGraph.length > 0) {
-        setTraceFlameGraphs({ ...traceFlameGraphs, [profileTagValue]: flameGraph });
+        setTraceFlameGraphs(new Map(traceFlameGraphs).set(profileTagValue, flameGraph));
       }
     },
     [getTimeRangeForProfile, profileTagValue, setTraceFlameGraphs, timeZone, traceDuration, traceFlameGraphs, traceName]
   );
 
   useEffect(() => {
-    if (!Object.keys(traceFlameGraphs).includes(profileTagValue)) {
+    if (!traceFlameGraphs.has(profileTagValue)) {
       if (traceToProfilesOptions && profilesDataSourceSettings) {
         queryFlameGraph(profilesDataSourceSettings, traceToProfilesOptions, span);
       }
@@ -174,7 +174,8 @@ export default function SpanFlameGraph(props: SpanFlameGraphProps) {
     setRedrawListView({});
   }, [containerHeight, setRedrawListView]);
 
-  if (!traceFlameGraphs[profileTagValue]) {
+  const cachedFlameGraph = traceFlameGraphs.get(profileTagValue);
+  if (!cachedFlameGraph) {
     return <></>;
   }
 
@@ -183,12 +184,7 @@ export default function SpanFlameGraph(props: SpanFlameGraphProps) {
       <div className={styles.flameGraphTitle}>
         <Trans i18nKey="explore.span-flame-graph.flame-graph">Flame graph</Trans>
       </div>
-      <FlameGraph
-        data={traceFlameGraphs[profileTagValue]}
-        getTheme={() => theme}
-        showFlameGraphOnly={true}
-        disableCollapsing={true}
-      />
+      <FlameGraph data={cachedFlameGraph} getTheme={() => theme} showFlameGraphOnly={true} disableCollapsing={true} />
     </div>
   );
 }

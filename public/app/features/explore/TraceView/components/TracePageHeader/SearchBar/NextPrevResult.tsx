@@ -167,7 +167,7 @@ export default memo(function NextPrevResult(props: NextPrevResultProps) {
 
           const matchedServices: string[] = [];
           spanFilterMatches.forEach((spanID) => {
-            if (trace.processes[spanID]) {
+            if (Object.hasOwn(trace.processes, spanID)) {
               matchedServices.push(getServiceDisplayName(trace.processes[spanID]));
             }
           });

@@ -19,13 +19,7 @@ import { type TraceKeyValuePair } from '@grafana/data';
 
 import { AGGREGATION_PREFIX } from '../constants/aggregation';
 import { getTraceSpanIdsAsTree } from '../selectors/trace';
-import {
-  type TraceResponse,
-  type Trace,
-  type TraceSpan,
-  type TraceProcess,
-  type SpanAggregation,
-} from '../types/trace';
+import { type TraceResponse, type Trace, type TraceSpan, type SpanAggregation } from '../types/trace';
 // @ts-ignore
 import type TreeNode from '../utils/TreeNode';
 import { getConfigValue } from '../utils/config/get-config';
@@ -162,14 +156,12 @@ export default function transformTraceData(data: TraceResponse | undefined): Tra
   // eslint-disable-next-line no-param-reassign
   data.spans = data.spans.filter((span) => Boolean(span.startTime));
 
-  // Sort process tags
-  data.processes = Object.entries(data.processes).reduce<Record<string, TraceProcess>>((processes, [id, process]) => {
-    processes[id] = {
-      ...process,
-      tags: orderTags(process.tags),
-    };
-    return processes;
-  }, {});
+  // Sort process tags. Process IDs come from trace data and may match Object.prototype members,
+  // so look them up in a Map.
+  const processesById = new Map(
+    Object.entries(data.processes).map(([id, process]) => [id, { ...process, tags: orderTags(process.tags) }])
+  );
+  data.processes = Object.fromEntries(processesById);
 
   const max = data.spans.length;
   for (let i = 0; i < max; i++) {
@@ -199,14 +191,14 @@ export default function transformTraceData(data: TraceResponse | undefined): Tra
     } else {
       spanIdCounts.set(spanID, 1);
     }
-    span.process = data.processes[processID];
+    span.process = processesById.get(processID)!;
     spanMap.set(spanID, span);
   }
   // tree is necessary to sort the spans, so children follow parents, and
   // siblings are sorted by start time
   const tree = getTraceSpanIdsAsTree(data, spanMap);
   const spans: TraceSpan[] = [];
-  const svcCounts: Record<string, number> = {};
+  const svcCounts = new Map<string, number>();
 
   tree.walk((spanID: string, node: TreeNode<string>, depth = 0) => {
     if (spanID === '__root__') {
@@ -220,7 +212,7 @@ export default function transformTraceData(data: TraceResponse | undefined): Tra
       return;
     }
     const svcKey = getServiceDisplayName(span.process);
-    svcCounts[svcKey] = (svcCounts[svcKey] || 0) + 1;
+    svcCounts.set(svcKey, (svcCounts.get(svcKey) ?? 0) + 1);
     span.relativeStartTime = span.startTime - traceStartTime;
     span.depth = depth - 1;
     span.hasChildren = node.children.length > 0;
@@ -266,7 +258,7 @@ export default function transformTraceData(data: TraceResponse | undefined): Tra
     spans.push(span);
   });
   const traceName = getTraceName(spans);
-  const services = Object.keys(svcCounts).map((name) => ({ name, numberOfSpans: svcCounts[name] }));
+  const services = Array.from(svcCounts, ([name, numberOfSpans]) => ({ name, numberOfSpans }));
   return {
     services,
     spans,
