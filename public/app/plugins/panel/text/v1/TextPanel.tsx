@@ -13,6 +13,7 @@ import {
 import { CodeEditor, ScrollContainer, useStyles2 } from '@grafana/ui';
 import config from 'app/core/config';
 
+import { interpolateMarkdownValues, rendersMarkdown } from '../markdownValues';
 import { defaultCodeOptions, type Options, TextMode } from '../panelcfg.gen';
 
 export interface Props extends PanelProps<Options> {}
@@ -92,9 +93,15 @@ function estimateCodeHeight(content: string): number {
 function processContent(options: Options, interpolate: InterpolateFunction, disableSanitizeHtml: boolean): string {
   let { mode, content } = options;
 
+  if (!content) {
+    return ' ';
+  }
+
   // Variables must be interpolated before content is converted to markdown so using variables
-  // in URLs work properly
-  content = interpolate(content, {}, options.code?.language === 'json' ? 'json' : 'html');
+  // in URLs work properly. Markdown would parse their values as more markdown, so they are escaped.
+  content = rendersMarkdown(mode)
+    ? interpolateMarkdownValues(content, interpolate, {})
+    : interpolate(content, {}, options.code?.language === 'json' ? 'json' : 'html');
 
   if (!content) {
     return ' ';
