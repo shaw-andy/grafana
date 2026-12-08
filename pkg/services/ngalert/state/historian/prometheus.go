@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,11 +29,11 @@ const (
 	alertNameLabel = "alertname"
 	// alertStateLabel is the label used to indicate
 	// the Prometheus-style alert state: firing or pending.
-	alertStateLabel = "alertstate"
+	alertStateLabel = models.StateHistoryAlertStateLabel
 	// grafanaAlertStateLabel is the label used to indicate the Grafana-style
 	// alert state: alerting, pending, recovering, etc.
-	grafanaAlertStateLabel = "grafana_alertstate"
-	alertRuleUIDLabel      = "grafana_rule_uid"
+	grafanaAlertStateLabel = models.StateHistoryGrafanaAlertStateLabel
+	alertRuleUIDLabel      = models.StateHistoryRuleUIDLabel
 )
 
 // isMetricEmittingState defines which evaluation states should emit ALERTS metrics.
@@ -177,7 +179,7 @@ func (b *RemotePrometheusBackend) framesFor(ctx context.Context, rule history_mo
 
 	logger := b.logger.FromContext(ctx)
 
-	baseLabels := removePrivateLabels(t.Labels)
+	baseLabels := sanitizeLabelNames(removePrivateLabels(t.Labels))
 	baseLabels[alertRuleUIDLabel] = t.AlertRuleUID
 	baseLabels[alertNameLabel] = rule.Title
 
@@ -190,10 +192,7 @@ func (b *RemotePrometheusBackend) framesFor(ctx context.Context, rule history_mo
 
 	for i, sample := range samples {
 		labels := make(data.Labels, len(baseLabels)+2)
-		for k, v := range baseLabels {
-			sanitizedKey := strutil.SanitizeFullLabelName(k)
-			labels[sanitizedKey] = v
-		}
+		maps.Copy(labels, baseLabels)
 		labels[alertStateLabel] = sample.promState
 		labels[grafanaAlertStateLabel] = sample.grafanaState
 
@@ -213,6 +212,30 @@ func (b *RemotePrometheusBackend) framesFor(ctx context.Context, rule history_mo
 	}
 
 	return frames
+}
+
+// sanitizeLabelNames converts label names into valid Prometheus label names. Several names can sanitize
+// to the same one, so a label already named exactly that wins, and other collisions are resolved in
+// sorted key order so the result does not depend on map iteration. A label that only becomes a system
+// label after sanitization is dropped so it cannot impersonate the rule identity or state.
+func sanitizeLabelNames(in data.Labels) data.Labels {
+	out := make(data.Labels, len(in)+4)
+	for _, k := range slices.Sorted(maps.Keys(in)) {
+		sanitized := strutil.SanitizeFullLabelName(k)
+		if sanitized != k {
+			if _, reserved := models.StateHistorySystemLabels[sanitized]; reserved {
+				continue
+			}
+			if _, exact := in[sanitized]; exact {
+				continue
+			}
+			if _, taken := out[sanitized]; taken {
+				continue
+			}
+		}
+		out[sanitized] = in[k]
+	}
+	return out
 }
 
 type sample struct {
