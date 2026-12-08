@@ -376,6 +376,8 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 
 			return nil, fmt.Errorf("error running dryRun: %w", err)
 		}
+	} else if err := parsed.LoadExisting(ctx); err != nil {
+		return nil, fmt.Errorf("load existing resource: %w", err)
 	}
 
 	if len(parsed.Errors) > 0 {
@@ -384,12 +386,15 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 	}
 
 	// Verify that we can create (or update) the referenced resource
-	verb := utils.VerbUpdate
-	if parsed.Action == provisioning.ResourceActionCreate {
-		verb = utils.VerbCreate
+	verb, err := parsed.WriteVerb()
+	if err != nil {
+		return nil, err
 	}
 	if err = r.authorizer.AuthorizeResource(ctx, parsed, verb); err != nil {
 		return nil, fmt.Errorf("authorize %s resource: %w", verb, err)
+	}
+	if err = parsed.BindAction(); err != nil {
+		return nil, err
 	}
 
 	data, err := parsed.ToSaveBytes()
@@ -671,19 +676,24 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 			logger.Warn("failed to dry run resource on move", "error", err)
 			return nil, fmt.Errorf("error running dryRun on moved resource: %w", err)
 		}
+	} else if err := newParsed.LoadExisting(ctx); err != nil {
+		return nil, fmt.Errorf("load existing moved resource: %w", err)
 	}
 
 	if len(newParsed.Errors) > 0 {
 		return nil, fmt.Errorf("errors while parsing moved file [%v]", newParsed.Errors)
 	}
 
-	// Authorize create on the new path
-	verb := utils.VerbCreate
-	if newParsed.Action == provisioning.ResourceActionUpdate {
-		verb = utils.VerbUpdate
+	// Authorize create (or update) on the new path
+	verb, err := newParsed.WriteVerb()
+	if err != nil {
+		return nil, err
 	}
 	if err = r.authorizer.AuthorizeResource(ctx, newParsed, verb); err != nil {
 		return nil, fmt.Errorf("authorize %s new file: %w", verb, err)
+	}
+	if err = newParsed.BindAction(); err != nil {
+		return nil, err
 	}
 
 	data, err := newParsed.ToSaveBytes()

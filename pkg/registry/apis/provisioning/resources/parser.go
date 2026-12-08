@@ -160,6 +160,11 @@ type ParsedResource struct {
 	// The results from dry run
 	DryRunResponse *unstructured.Unstructured
 
+	// boundAction is the create or update action a caller was authorized for.
+	// When set, Run performs exactly that action against the object recorded in
+	// Existing, and never falls back between create and update.
+	boundAction provisioning.ResourceAction
+
 	// When the value has been saved in the grafana database
 	Upsert *unstructured.Unstructured
 
@@ -326,6 +331,73 @@ func (f *ParsedResource) ExistingFolder() string {
 	return meta.GetFolder()
 }
 
+// LoadExisting records the current Grafana object, if any, in Existing and sets
+// Action to create or update accordingly, without running a dry run.
+func (f *ParsedResource) LoadExisting(ctx context.Context) error {
+	if f.Client == nil {
+		return fmt.Errorf("no client configured")
+	}
+
+	ctx, _, err := identity.WithProvisioningIdentity(ctx, f.Obj.GetNamespace())
+	if err != nil {
+		return err
+	}
+
+	existing, err := f.Client.Get(ctx, f.Obj.GetName(), metav1.GetOptions{})
+	switch {
+	case err == nil:
+		f.Existing = existing
+	case apierrors.IsNotFound(err):
+		f.Existing = nil
+	default:
+		return fmt.Errorf("get existing resource: %w", err)
+	}
+
+	requestingManager := utils.ManagerProperties{
+		Kind:     utils.ManagerKindRepo,
+		Identity: f.Repo.Name,
+	}
+	if err := CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), requestingManager); err != nil {
+		return err
+	}
+
+	if f.Existing == nil {
+		f.Action = provisioning.ResourceActionCreate
+	} else {
+		f.Action = provisioning.ResourceActionUpdate
+	}
+	return nil
+}
+
+// WriteVerb returns the authorization verb for the create or update action
+// determined by DryRun or LoadExisting. Any other action is an error, so a write
+// is never authorized without knowing whether the object exists.
+func (f *ParsedResource) WriteVerb() (string, error) {
+	switch f.Action {
+	case provisioning.ResourceActionCreate:
+		return utils.VerbCreate, nil
+	case provisioning.ResourceActionUpdate:
+		if f.Existing == nil {
+			return "", fmt.Errorf("update of %q has no existing object", f.Obj.GetName())
+		}
+		return utils.VerbUpdate, nil
+	default:
+		return "", fmt.Errorf("unable to determine whether to create or update %q", f.Obj.GetName())
+	}
+}
+
+// BindAction fixes the current create or update action, which the caller has
+// authorized. Run then performs only that action on the object recorded in
+// Existing: a create never turns into an update of an object that appeared
+// meanwhile, and an update never turns into a create of an object that is gone.
+func (f *ParsedResource) BindAction() error {
+	if _, err := f.WriteVerb(); err != nil {
+		return err
+	}
+	f.boundAction = f.Action
+	return nil
+}
+
 func (f *ParsedResource) DryRun(ctx context.Context) error {
 	if f.DryRunResponse != nil {
 		return nil // this already ran (and helpful for testing)
@@ -488,14 +560,19 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		return err
 	}
 
-	// If we don't have existing resource from DryRun, fetch it now
-	if f.DryRunResponse == nil {
+	// If we don't have existing resource from DryRun, fetch it now. A bound
+	// action keeps the object it was authorized against.
+	if f.DryRunResponse == nil && f.boundAction == "" {
 		f.Existing, _ = f.Client.Get(actionsCtx, f.Obj.GetName(), metav1.GetOptions{})
 	}
 
 	// Check ownership with the existing resource (if any)
 	if err := CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), requestingManager); err != nil {
 		return err
+	}
+
+	if f.boundAction != "" {
+		return f.runBoundAction(actionsCtx, fieldValidation)
 	}
 
 	// If we have already tried loading existing, start with create
@@ -575,6 +652,52 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		fallbackCreateSpan.End()
 	}
 	return err
+}
+
+func (f *ParsedResource) runBoundAction(ctx context.Context, fieldValidation string) error {
+	var err error
+	switch f.boundAction {
+	case provisioning.ResourceActionCreate:
+		f.Action = provisioning.ResourceActionCreate
+		createCtx, createSpan := tracing.Start(ctx, "provisioning.resources.run_resource.create")
+		createSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
+		f.Obj.SetResourceVersion("")
+		// An AlreadyExists error is returned as is: the caller was not authorized
+		// to update whatever object now holds this name.
+		f.Upsert, err = f.Client.Create(createCtx, f.Obj, metav1.CreateOptions{
+			FieldValidation: fieldValidation,
+		})
+		if err != nil {
+			createSpan.RecordError(err)
+		}
+		createSpan.End()
+		return err
+
+	case provisioning.ResourceActionUpdate:
+		if f.Existing == nil {
+			return fmt.Errorf("update of %q has no existing object", f.Obj.GetName())
+		}
+		f.Action = provisioning.ResourceActionUpdate
+		updateCtx, updateSpan := tracing.Start(ctx, "provisioning.resources.run_resource.update")
+		updateSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
+		f.Meta.SetDeprecatedInternalID(0) // nolint:staticcheck
+		// The resourceVersion of the authorized object makes the update
+		// conditional: the apiserver allows create-on-update, so without it an
+		// update of a deleted object would create a new one. A NotFound or
+		// Conflict error is returned as is and never retried as a create.
+		f.Obj.SetResourceVersion(f.Existing.GetResourceVersion())
+		f.Upsert, err = f.Client.Update(updateCtx, f.Obj, metav1.UpdateOptions{
+			FieldValidation: fieldValidation,
+		})
+		if err != nil {
+			updateSpan.RecordError(err)
+		}
+		updateSpan.End()
+		return err
+
+	default:
+		return fmt.Errorf("unsupported bound action %q", f.boundAction)
+	}
 }
 
 func (f *ParsedResource) ToSaveBytes() ([]byte, error) {
