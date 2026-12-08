@@ -182,12 +182,18 @@ func (r *localRepository) Read(ctx context.Context, filePath string, ref string)
 	}
 
 	actualPath := safepath.Join(r.path, filePath)
-	info, err := os.Stat(actualPath)
-	if errors.Is(err, os.ErrNotExist) {
+	file, info, err := OpenInRoot(r.path, actualPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
 		return nil, repository.ErrFileNotFound
-	} else if err != nil {
-		return nil, fmt.Errorf("stat file: %w", err)
+	case errors.Is(err, ErrOutsideRoot):
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("the path '%s' escapes the repository root", filePath))
+	case errors.Is(err, ErrNotRegularFile):
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("the path '%s' is not a regular file", filePath))
+	case err != nil:
+		return nil, fmt.Errorf("open file: %w", err)
 	}
+	defer func() { _ = file.Close() }()
 
 	if info.IsDir() {
 		return &repository.FileInfo{
@@ -198,27 +204,29 @@ func (r *localRepository) Read(ctx context.Context, filePath string, ref string)
 		}, nil
 	}
 
-	if max := r.maxBytes.Load(); max > 0 && info.Size() > max {
+	max := r.maxBytes.Load()
+	if max > 0 && info.Size() > max {
 		return nil, apierrors.NewRequestEntityTooLargeError(
 			fmt.Sprintf("file %q is %d bytes; max allowed is %d bytes", filePath, info.Size(), max),
 		)
 	}
 
-	//nolint:gosec
-	data, err := os.ReadFile(actualPath)
-	if err != nil {
+	data, err := readLimited(file, max)
+	if errors.Is(err, ErrFileTooLarge) {
+		return nil, apierrors.NewRequestEntityTooLargeError(
+			fmt.Sprintf("file %q exceeds the max allowed size of %d bytes", filePath, max),
+		)
+	} else if err != nil {
 		return nil, fmt.Errorf("read file: %w", err)
 	}
 
-	hash, _, err := r.calculateFileHash(actualPath)
-	if err != nil {
-		return nil, fmt.Errorf("calculate hash of file: %w", err)
-	}
+	//nolint:gosec
+	hash := sha1.Sum(data)
 
 	return &repository.FileInfo{
 		Path: filePath,
 		Data: data,
-		Hash: hash,
+		Hash: hex.EncodeToString(hash[:]),
 		Modified: &metav1.Time{
 			Time: info.ModTime(),
 		},
@@ -261,6 +269,9 @@ func (r *localRepository) ReadTree(ctx context.Context, ref string) (tree []repo
 		if !info.IsDir() {
 			entry.Blob = true
 			entry.Hash, _, err = r.calculateFileHash(path)
+			if errors.Is(err, ErrOutsideRoot) || errors.Is(err, ErrNotRegularFile) {
+				return nil
+			}
 			if err != nil {
 				return fmt.Errorf("read and calculate hash of path %s: %w", path, err)
 			}
@@ -276,16 +287,13 @@ func (r *localRepository) ReadTree(ctx context.Context, ref string) (tree []repo
 }
 
 func (r *localRepository) calculateFileHash(path string) (string, int64, error) {
-	// Treats https://securego.io/docs/rules/g304.html
-	if !safepath.InDir(path, r.path) {
-		return "", 0, repository.ErrFileNotFound
-	}
-
-	// We've already made sure the path is safe, so we'll ignore the gosec lint.
-	//nolint:gosec
-	file, err := os.OpenFile(path, os.O_RDONLY, 0)
+	file, info, err := OpenInRoot(r.path, path)
 	if err != nil {
-		return "", 0, fmt.Errorf("open file: %w", err)
+		return "", 0, err
+	}
+	defer func() { _ = file.Close() }()
+	if !info.Mode().IsRegular() {
+		return "", 0, ErrNotRegularFile
 	}
 
 	// TODO: Define what hashing algorithm we want to use for the entire repository. Maybe a config option?
