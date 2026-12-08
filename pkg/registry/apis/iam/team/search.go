@@ -29,6 +29,7 @@ import (
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/registry/apis/iam/common"
 	"github.com/grafana/grafana/pkg/services/apiserver/builder"
+	legacyteam "github.com/grafana/grafana/pkg/services/team"
 	teamsearch "github.com/grafana/grafana/pkg/services/team/search"
 	"github.com/grafana/grafana/pkg/storage/unified/resource"
 	"github.com/grafana/grafana/pkg/storage/unified/resourcepb"
@@ -36,7 +37,10 @@ import (
 	"github.com/grafana/grafana/pkg/util/errhttp"
 )
 
-const maxIDFilterValues = 100
+const (
+	maxIDFilterValues = 100
+	memberKindUser    = "User"
+)
 
 // accessControlCheck maps a legacy RBAC action name to a K8s-style check.
 // The RBAC authz server translates Group/Resource/Verb through the mapper
@@ -58,12 +62,17 @@ var teamAccessControlChecks = []teamAccessControlCheck{
 	{action: "teams.roles:read", group: iamv0alpha1.GROUP, resource: "rolebindings", verb: utils.VerbList},
 }
 
+// HiddenUsersFunc returns the logins configured in hidden_users.
+type HiddenUsersFunc func(ctx context.Context) (map[string]struct{}, error)
+
 type SearchHandler struct {
 	log          log.Logger
 	client       resourcepb.ResourceIndexClient
 	tracer       trace.Tracer
 	accessClient authlib.AccessClient
 	teamGetter   k8srest.Getter
+	userGetter   k8srest.Getter
+	hiddenUsers  HiddenUsersFunc
 }
 
 func NewSearchHandler(tracer trace.Tracer, searchClient resourcepb.ResourceIndexClient, accessClient authlib.AccessClient) *SearchHandler {
@@ -78,6 +87,17 @@ func NewSearchHandler(tracer trace.Tracer, searchClient resourcepb.ResourceIndex
 // SetTeamGetter sets the getter used to resolve teams for member-count enrichment.
 func (s *SearchHandler) SetTeamGetter(getter k8srest.Getter) {
 	s.teamGetter = getter
+}
+
+// SetHiddenUsers sets the source of hidden_users logins excluded from member counts.
+func (s *SearchHandler) SetHiddenUsers(fn HiddenUsersFunc) {
+	s.hiddenUsers = fn
+}
+
+// SetUserGetter sets the unfiltered user getter used to resolve member logins
+// when hidden users have to be excluded from member counts.
+func (s *SearchHandler) SetUserGetter(getter k8srest.Getter) {
+	s.userGetter = getter
 }
 
 func (s *SearchHandler) GetAPIRoutes(defs map[string]k8scommon.OpenAPIDefinition) *builder.APIRoutes {
@@ -465,7 +485,9 @@ func (s *SearchHandler) stampAccessControl(ctx context.Context, requester identi
 }
 
 // enrichWithMemberCounts fetches each team concurrently and sets MemberCount
-// from len(team.Spec.Members) — the team is the source of truth for membership.
+// from team.Spec.Members — the team is the source of truth for membership.
+// Members whose login is in hidden_users are left out unless the requester is a
+// Grafana server admin or is that hidden user, matching the legacy team search.
 // errgroup is used as a bounded concurrency pool (SetLimit); the first error
 // from any goroutine is propagated to the caller.
 func (s *SearchHandler) enrichWithMemberCounts(ctx context.Context, namespace string, hits []iamv0alpha1.GetSearchTeamsTeamHit) error {
@@ -473,6 +495,16 @@ func (s *SearchHandler) enrichWithMemberCounts(ctx context.Context, namespace st
 		return nil
 	}
 
+	hidden, err := s.hiddenLoginsForRequester(ctx)
+	if err != nil {
+		return err
+	}
+	// Without a user getter the hidden members cannot be identified, so no count is reported.
+	if len(hidden) > 0 && s.userGetter == nil {
+		return nil
+	}
+
+	teams := make([]*iamv0alpha1.Team, len(hits))
 	var g errgroup.Group
 	g.SetLimit(10)
 
@@ -490,13 +522,132 @@ func (s *SearchHandler) enrichWithMemberCounts(ctx context.Context, namespace st
 			if !ok {
 				return fmt.Errorf("unexpected type from team get for team %s: %T", hits[i].Name, obj)
 			}
-			count := int64(len(team.Spec.Members))
-			hits[i].MemberCount = &count
+			teams[i] = team
 			return nil
 		})
 	}
 
-	return g.Wait()
+	if err := g.Wait(); err != nil {
+		return err
+	}
+
+	var logins map[string]string
+	if len(hidden) > 0 {
+		logins, err = s.memberLogins(ctx, namespace, teams)
+		if err != nil {
+			return err
+		}
+	}
+
+	for i, t := range teams {
+		if t == nil {
+			continue
+		}
+		count := visibleMemberCount(t, hidden, logins)
+		hits[i].MemberCount = &count
+	}
+	return nil
+}
+
+// hiddenLoginsForRequester returns the hidden_users logins to exclude from member
+// counts for the requester in ctx. Without a requester every hidden login is excluded.
+func (s *SearchHandler) hiddenLoginsForRequester(ctx context.Context) (map[string]struct{}, error) {
+	if s.hiddenUsers == nil {
+		return nil, nil
+	}
+	hiddenUsers, err := s.hiddenUsers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get hidden users: %w", err)
+	}
+	if len(hiddenUsers) == 0 {
+		return nil, nil
+	}
+	requester, err := identity.GetRequester(ctx)
+	if err != nil {
+		return hiddenUsers, nil
+	}
+	return legacyteam.HiddenLoginsForRequester(requester, hiddenUsers), nil
+}
+
+// memberLogins resolves the login of every user member of teams, keyed by user UID.
+// It reads users with a service identity because the requester may not be allowed to
+// read users, and reads through the unfiltered user storage so hidden users resolve.
+func (s *SearchHandler) memberLogins(ctx context.Context, namespace string, teams []*iamv0alpha1.Team) (map[string]string, error) {
+	seen := make(map[string]struct{})
+	uids := make([]string, 0)
+	for _, t := range teams {
+		if t == nil {
+			continue
+		}
+		for _, member := range t.Spec.Members {
+			if member.Kind != memberKindUser {
+				continue
+			}
+			if _, ok := seen[member.Name]; ok {
+				continue
+			}
+			seen[member.Name] = struct{}{}
+			uids = append(uids, member.Name)
+		}
+	}
+
+	userCtx := request.WithNamespace(identity.WithServiceIdentityForSingleNamespaceContext(ctx, namespace), namespace)
+	resolved := make([]string, len(uids))
+	var g errgroup.Group
+	g.SetLimit(10)
+	for i, uid := range uids {
+		g.Go(func() error {
+			obj, err := s.userGetter.Get(userCtx, uid, &metav1.GetOptions{})
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					return nil
+				}
+				return fmt.Errorf("failed to get user %s: %w", uid, err)
+			}
+			usr, ok := obj.(*iamv0alpha1.User)
+			if !ok {
+				return fmt.Errorf("unexpected type from user get for user %s: %T", uid, obj)
+			}
+			resolved[i] = usr.Spec.Login
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+
+	logins := make(map[string]string, len(uids))
+	for i, uid := range uids {
+		if resolved[i] != "" {
+			logins[uid] = resolved[i]
+		}
+	}
+	return logins, nil
+}
+
+// visibleMemberCount counts the members of t whose login is not in hidden. When hidden
+// is non-empty, user members without a resolved login are not counted, matching the
+// legacy query, which joins the user table whenever hidden users are filtered.
+func visibleMemberCount(t *iamv0alpha1.Team, hidden map[string]struct{}, logins map[string]string) int64 {
+	if len(hidden) == 0 {
+		return int64(len(t.Spec.Members))
+	}
+	var count int64
+	for _, member := range t.Spec.Members {
+		if member.Kind != memberKindUser {
+			count++
+			continue
+		}
+		login, ok := logins[member.Name]
+		if !ok {
+			continue
+		}
+		if _, isHidden := hidden[login]; isHidden {
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 func (s *SearchHandler) write(w http.ResponseWriter, obj any) error {

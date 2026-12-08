@@ -652,6 +652,9 @@ func (b *IdentityAccessManagementAPIBuilder) UpdateTeamsAPIGroup(opts builder.AP
 
 	if b.teamSearchHandler != nil {
 		b.teamSearchHandler.SetTeamGetter(b.teamGetter)
+		if b.cfgProvider != nil || b.settingService != nil {
+			b.teamSearchHandler.SetHiddenUsers(user.NewStoreWrapper(b.cfgProvider, b.settingService).HiddenUsers)
+		}
 	}
 
 	// addmember / removemember mutate a single Spec.Members entry through
@@ -765,6 +768,9 @@ func (b *IdentityAccessManagementAPIBuilder) UpdateUsersAPIGroup(opts builder.AP
 	}
 
 	b.userGetter = userStore
+	if b.teamSearchHandler != nil {
+		b.teamSearchHandler.SetUserGetter(userStore)
+	}
 	storage[userResource.StoragePath()] = storewrapper.New(
 		userStore,
 		iamv0.UserResourceInfo.GroupResource(),
