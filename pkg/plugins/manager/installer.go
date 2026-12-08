@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"sync"
 
 	"github.com/grafana/grafana/pkg/plugins"
@@ -56,7 +58,7 @@ func New(cfg *config.PluginManagementCfg, pluginRegistry registry.Service, plugi
 	}
 }
 
-func (m *PluginInstaller) Add(ctx context.Context, pluginID, version string, opts plugins.AddOpts) error {
+func (m *PluginInstaller) Add(ctx context.Context, pluginID, version string, opts plugins.AddOpts) (err error) {
 	if ok, _ := m.installing.Load(pluginID); ok != nil {
 		return nil
 	}
@@ -69,6 +71,15 @@ func (m *PluginInstaller) Add(ctx context.Context, pluginID, version string, opt
 	if err != nil {
 		return err
 	}
+
+	// A plugin that does not end up loaded is not installed, so nothing extracted for it stays on disk.
+	// Signature validation only runs at load time, after the archive has been written out.
+	var loaded []*plugins.Plugin
+	defer func() {
+		if err != nil {
+			m.removeFailedInstall(ctx, archive, loaded)
+		}
+	}()
 
 	for _, dep := range archive.Dependencies {
 		m.log.Info(fmt.Sprintf("Fetching %s dependency %s...", pluginID, dep.ID))
@@ -83,13 +94,34 @@ func (m *PluginInstaller) Add(ctx context.Context, pluginID, version string, opt
 		}
 	}
 
-	_, err = m.pluginLoader.Load(ctx, sources.NewLocalSource(plugins.ClassExternal, []string{archive.Path}))
+	loaded, err = m.pluginLoader.Load(ctx, sources.NewLocalSource(plugins.ClassExternal, []string{archive.Path}))
 	if err != nil {
 		m.log.Error("Could not load plugins", "path", archive.Path, "error", err)
 		return err
 	}
 
+	// The loader drops a plugin that fails validation, such as a missing or invalid signature, and
+	// reports it to the error tracker rather than returning an error.
+	if !slices.ContainsFunc(loaded, func(p *plugins.Plugin) bool { return p.ID == archive.ID }) {
+		m.log.Error("Installed plugin was not loaded", "pluginId", archive.ID, "path", archive.Path)
+		return fmt.Errorf("plugin %s could not be loaded, check the plugin errors for the reason", archive.ID)
+	}
+
 	return nil
+}
+
+func (m *PluginInstaller) removeFailedInstall(ctx context.Context, archive *storage.ExtractedPluginArchive, loaded []*plugins.Plugin) {
+	// A nested plugin can pass validation when its parent does not. It must not stay registered once its
+	// files are removed.
+	for _, p := range loaded {
+		if _, err := m.pluginLoader.Unload(ctx, p); err != nil {
+			m.log.Error("Failed to unload plugin from failed install", "pluginId", p.ID, "error", err)
+		}
+	}
+
+	if err := os.RemoveAll(archive.Path); err != nil {
+		m.log.Error("Failed to remove failed plugin install", "pluginId", archive.ID, "path", archive.Path, "error", err)
+	}
 }
 
 func (m *PluginInstaller) install(ctx context.Context, pluginID, version string, opts plugins.AddOpts) (*storage.ExtractedPluginArchive, error) {

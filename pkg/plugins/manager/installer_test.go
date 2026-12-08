@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -249,7 +250,7 @@ func TestPluginManager_Add_Remove(t *testing.T) {
 				if localSrc, ok := src.(*sources.LocalSource); ok {
 					loadedPaths = append(loadedPaths, localSrc.Paths()...)
 				}
-				return []*plugins.Plugin{}, nil
+				return pluginsAtZipPaths(src), nil
 			},
 		}
 
@@ -306,7 +307,7 @@ func TestPluginManager_Add_Remove(t *testing.T) {
 				if localSrc, ok := src.(*sources.LocalSource); ok {
 					loadedPaths = append(loadedPaths, localSrc.Paths()...)
 				}
-				return []*plugins.Plugin{}, nil
+				return pluginsAtZipPaths(src), nil
 			},
 		}
 
@@ -360,7 +361,7 @@ func TestPluginManager_Add_Remove(t *testing.T) {
 				if localSrc, ok := src.(*sources.LocalSource); ok {
 					loadedPaths = append(loadedPaths, localSrc.Paths()...)
 				}
-				return []*plugins.Plugin{}, nil
+				return pluginsAtZipPaths(src), nil
 			},
 		}
 
@@ -407,7 +408,7 @@ func TestPluginManager_Add_Remove(t *testing.T) {
 				if localSrc, ok := src.(*sources.LocalSource); ok {
 					loadedPaths = append(loadedPaths, localSrc.Paths()...)
 				}
-				return []*plugins.Plugin{}, nil
+				return pluginsAtZipPaths(src), nil
 			},
 		}
 
@@ -486,6 +487,21 @@ func createPlugin(t *testing.T, pluginID string, class plugins.Class, managed, b
 	}
 
 	return p
+}
+
+// pluginsAtZipPaths stands in for a successful load of the fake archives above, whose extracted path is
+// the plugin ID followed by ".zip".
+func pluginsAtZipPaths(src plugins.PluginSource) []*plugins.Plugin {
+	localSrc, ok := src.(*sources.LocalSource)
+	if !ok {
+		return nil
+	}
+
+	loaded := make([]*plugins.Plugin, 0, len(localSrc.Paths()))
+	for _, path := range localSrc.Paths() {
+		loaded = append(loaded, &plugins.Plugin{JSONData: plugins.JSONData{ID: strings.TrimSuffix(path, ".zip")}})
+	}
+	return loaded
 }
 
 func testCompatOpts() plugins.AddOpts {

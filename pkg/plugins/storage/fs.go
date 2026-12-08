@@ -26,6 +26,21 @@ var reGitBuild = regexp.MustCompile("^[a-zA-Z0-9_.-]*/")
 // shallow enough for the OS to resolve afterwards. No real plugin chains links more than one deep.
 const maxSymlinkDepth = 16
 
+// Ceilings on what a single plugin archive may put on disk. A zip's compression ratio is unbounded, so
+// a small download can otherwise expand until the disk or inode table is full, and the extracted tree
+// is written before the plugin's signature is checked. They sit far above any published plugin.
+const (
+	// maxArchiveEntries caps the number of archive members.
+	maxArchiveEntries = 10000
+	// maxArchiveDirs caps the directories extraction creates, whether listed in the archive or implied
+	// by a member's path, since a single deeply nested member name can otherwise imply thousands.
+	maxArchiveDirs = 10000
+	// maxArchiveDecompressedBytes caps the decompressed bytes of all members together.
+	maxArchiveDecompressedBytes = 256 << 20
+	// maxSymlinkTargetLen caps a symlink target, which is read into memory rather than written out.
+	maxSymlinkTargetLen = 4096
+)
+
 type FS struct {
 	pluginsDir string
 	log        log.PrettyLogger
@@ -51,6 +66,9 @@ func (fs *FS) Extract(ctx context.Context, pluginID string, dirNameFunc DirNameG
 
 	pluginJSON, err := readPluginJSON(pluginDir)
 	if err != nil {
+		if rmErr := os.RemoveAll(pluginDir); rmErr != nil {
+			fs.log.Warn("Failed to remove extracted plugin", "path", pluginDir, "error", rmErr)
+		}
 		return nil, fmt.Errorf("%v: %w", "failed to convert to plugin DTO", err)
 	}
 
@@ -72,6 +90,20 @@ func (fs *FS) Extract(ctx context.Context, pluginID string, dirNameFunc DirNameG
 }
 
 func (fs *FS) extractFiles(_ context.Context, pluginArchive *zip.ReadCloser, pluginID string, dirNameFunc DirNameGeneratorFunc) (pluginDir string, err error) {
+	defer func() {
+		if err := pluginArchive.Close(); err != nil {
+			fs.log.Warn("Failed to close zip file", "error", err)
+		}
+	}()
+
+	// The declared sizes reject an oversized archive before anything is written or the existing
+	// installation is removed. They are not trusted beyond that: the budget is enforced again on the
+	// bytes actually decompressed.
+	budget, err := newExtractBudget(pluginArchive.File)
+	if err != nil {
+		return "", err
+	}
+
 	pluginDirName := dirNameFunc(pluginID)
 	installDir := filepath.Join(fs.pluginsDir, pluginDirName)
 	if _, lstatErr := os.Lstat(installDir); !os.IsNotExist(lstatErr) {
@@ -80,12 +112,6 @@ func (fs *FS) extractFiles(_ context.Context, pluginArchive *zip.ReadCloser, plu
 			return "", err
 		}
 	}
-
-	defer func() {
-		if err := pluginArchive.Close(); err != nil {
-			fs.log.Warn("Failed to close zip file", "error", err)
-		}
-	}()
 
 	// We can ignore gosec G301 here since it makes sense to give all users read access
 	// nolint:gosec
@@ -154,6 +180,10 @@ func (fs *FS) extractFiles(_ context.Context, pluginArchive *zip.ReadCloser, plu
 		}
 
 		if zf.FileInfo().IsDir() {
+			if err := budget.reserveDirs(root, dstPath); err != nil {
+				return "", err
+			}
+
 			// We can ignore gosec G301 here since it makes sense to give all users read access
 			// nolint:gosec
 			if err := root.MkdirAll(dstPath, 0755); err != nil {
@@ -164,6 +194,10 @@ func (fs *FS) extractFiles(_ context.Context, pluginArchive *zip.ReadCloser, plu
 				return "", err
 			}
 			continue
+		}
+
+		if err := budget.reserveDirs(root, filepath.Dir(dstPath)); err != nil {
+			return "", err
 		}
 
 		// Create needed directories to extract file
@@ -183,7 +217,7 @@ func (fs *FS) extractFiles(_ context.Context, pluginArchive *zip.ReadCloser, plu
 			continue
 		}
 
-		if err := extractFile(root, zf, dstPath); err != nil {
+		if err := extractFile(root, zf, dstPath, budget); err != nil {
 			return "", fmt.Errorf("%v: %w", "failed to extract file", err)
 		}
 	}
@@ -238,8 +272,12 @@ func extractSymlink(root *os.Root, file *zip.File, name string) error {
 	}()
 
 	buf := new(bytes.Buffer)
-	if _, err = io.Copy(buf, src); err != nil {
+	n, err := io.Copy(buf, io.LimitReader(src, maxSymlinkTargetLen+1))
+	if err != nil {
 		return fmt.Errorf("%v: %w", "failed to copy symlink contents", err)
+	}
+	if n > maxSymlinkTargetLen {
+		return fmt.Errorf("symlink %q has a target longer than %d bytes", name, maxSymlinkTargetLen)
 	}
 
 	target := strings.TrimSpace(buf.String())
@@ -333,7 +371,70 @@ func splitPath(p string) []string {
 	return strings.Split(filepath.ToSlash(p), "/")
 }
 
-func extractFile(root *os.Root, file *zip.File, name string) (err error) {
+// extractBudget tracks what an archive may still put on disk while it is extracted.
+type extractBudget struct {
+	bytes int64
+	dirs  int
+}
+
+// newExtractBudget rejects an archive whose member count or declared decompressed size is already
+// past the ceilings, and otherwise returns the budget extraction draws from.
+func newExtractBudget(files []*zip.File) (*extractBudget, error) {
+	if len(files) > maxArchiveEntries {
+		return nil, fmt.Errorf("plugin archive has %d entries, more than the maximum of %d", len(files), maxArchiveEntries)
+	}
+
+	var declared uint64
+	for _, zf := range files {
+		if zf.FileInfo().IsDir() {
+			continue
+		}
+		if zf.UncompressedSize64 > maxArchiveDecompressedBytes-declared {
+			return nil, fmt.Errorf("plugin archive decompresses to more than the maximum of %d bytes", maxArchiveDecompressedBytes)
+		}
+		declared += zf.UncompressedSize64
+	}
+
+	return &extractBudget{bytes: maxArchiveDecompressedBytes, dirs: maxArchiveDirs}, nil
+}
+
+// reserveDirs charges the budget for every directory root.MkdirAll(dir) would create. It inspects the
+// tree rather than the name, because MkdirAll also creates the missing directories of a symlink target
+// it passes through. A path is only allowed through a symlink that already resolves to a directory, so
+// that every directory MkdirAll creates is one of the components counted here.
+func (b *extractBudget) reserveDirs(root *os.Root, dir string) error {
+	components := splitPath(dir)
+	for i := range components {
+		prefix := filepath.Join(components[:i+1]...)
+		if prefix == "." {
+			continue
+		}
+
+		info, err := root.Lstat(prefix)
+		if errors.Is(err, os.ErrNotExist) {
+			missing := len(components) - i
+			if missing > b.dirs {
+				return fmt.Errorf("plugin archive creates more than the maximum of %d directories", maxArchiveDirs)
+			}
+			b.dirs -= missing
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := root.Stat(prefix)
+			if err != nil || !target.IsDir() {
+				return fmt.Errorf("archive member path %q passes through symlink %q, which does not resolve to a directory", dir, prefix)
+			}
+		}
+	}
+
+	return nil
+}
+
+func extractFile(root *os.Root, file *zip.File, name string, budget *extractBudget) (err error) {
 	filePath := filepath.Join(root.Name(), name)
 
 	fileMode := file.Mode()
@@ -374,8 +475,24 @@ func extractFile(root *os.Root, file *zip.File, name string) (err error) {
 		}
 	}()
 
-	_, err = io.Copy(dst, src)
-	return err
+	written, err := io.Copy(dst, io.LimitReader(src, budget.bytes))
+	budget.bytes -= written
+	if err != nil {
+		return err
+	}
+
+	// The member may decompress to more than the budget left. Probe for one more byte without writing
+	// it, so a rejected archive never puts more than the ceiling on disk. Reading to the end also
+	// surfaces a checksum mismatch, which the zip reader reports only at EOF.
+	n, probeErr := io.ReadFull(src, make([]byte, 1))
+	if n > 0 {
+		return fmt.Errorf("plugin archive decompresses to more than the maximum of %d bytes", maxArchiveDecompressedBytes)
+	}
+	if !errors.Is(probeErr, io.EOF) {
+		return probeErr
+	}
+
+	return nil
 }
 
 func removeGitBuildFromName(filename, pluginID string) string {
