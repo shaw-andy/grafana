@@ -9,7 +9,13 @@ SELECT
   (
     SELECT COUNT(*)
     FROM {{ .Ident .TeamMemberTable }} AS member_count_team_member
+    {{ if .FilteredUsers -}}
+    INNER JOIN {{ .Ident .UserTable }} AS member_user ON member_count_team_member.user_id = member_user.id
+    {{ end -}}
     WHERE member_count_team_member.team_id = team.id
+    {{ if .FilteredUsers -}}
+      AND member_user.login NOT IN ({{ .ArgList .FilteredUsers }})
+    {{ end -}}
   ) AS member_count
 FROM {{ .Ident .TeamTable }} AS team
 INNER JOIN {{ .Ident .TeamMemberTable }} AS team_member ON team.id = team_member.team_id

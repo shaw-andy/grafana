@@ -26,6 +26,7 @@ type Service struct {
 	openFeatureClient *openfeature.Client
 	logger            log.Logger
 	tracer            tracing.Tracer
+	cfg               *setting.Cfg
 }
 
 var _ team.Service = (*Service)(nil)
@@ -49,6 +50,7 @@ func ProvideService(sql legacysql.LegacyDatabaseProvider, cfg *setting.Cfg, trac
 		openFeatureClient: openfeature.NewDefaultClient(),
 		logger:            log.New("team"),
 		tracer:            tracer,
+		cfg:               cfg,
 	}, nil
 }
 
@@ -104,6 +106,12 @@ func (s *Service) GetTeamsByUser(ctx context.Context, query *team.GetTeamsByUser
 	defer span.End()
 
 	ctxLogger := s.logger.FromContext(ctx)
+
+	if query.HiddenUsers == nil && s.cfg != nil {
+		withHidden := *query
+		withHidden.HiddenUsers = s.cfg.HiddenUsers
+		query = &withHidden
+	}
 
 	if s.isK8sRedirectEnabled(ctx) {
 		result, err := s.k8sService.GetTeamsByUser(ctx, query)

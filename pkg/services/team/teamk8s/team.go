@@ -286,6 +286,61 @@ func (s *TeamK8sService) listTeamsByUIDs(ctx context.Context, namespace string, 
 	return teams, nil
 }
 
+// visibleMemberCounts returns, for each team, the number of members signedInUser may see
+// given hidden_users. Member logins are resolved with a service identity: the users
+// resource omits hidden users for ordinary callers, and the caller may lack users:read.
+func (s *TeamK8sService) visibleMemberCounts(ctx context.Context, namespace string, signedInUser identity.Requester, hiddenUsers map[string]struct{}, teams []*iamv0alpha1.Team) ([]int64, error) {
+	counts := make([]int64, len(teams))
+	hidden := team.HiddenLoginsForRequester(signedInUser, hiddenUsers)
+	if len(hidden) == 0 {
+		for i, t := range teams {
+			counts[i] = int64(len(t.Spec.Members))
+		}
+		return counts, nil
+	}
+
+	seen := make(map[string]struct{})
+	userUIDs := make([]string, 0)
+	for _, t := range teams {
+		for _, member := range t.Spec.Members {
+			if member.Kind != subjectKindUser {
+				continue
+			}
+			if _, ok := seen[member.Name]; ok {
+				continue
+			}
+			seen[member.Name] = struct{}{}
+			userUIDs = append(userUIDs, member.Name)
+		}
+	}
+
+	svcCtx := identity.WithServiceIdentityForSingleNamespaceContext(ctx, namespace)
+	usersMap, err := s.listUsersByUIDs(svcCtx, namespace, userUIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	for i, t := range teams {
+		for _, member := range t.Spec.Members {
+			if member.Kind != subjectKindUser {
+				counts[i]++
+				continue
+			}
+			// Members without a resolvable user are not counted, matching the legacy
+			// query, which joins the user table whenever hidden users are filtered.
+			usr, ok := usersMap[member.Name]
+			if !ok {
+				continue
+			}
+			if _, isHidden := hidden[usr.Login]; isHidden {
+				continue
+			}
+			counts[i]++
+		}
+	}
+	return counts, nil
+}
+
 func findMemberInTeam(t *iamv0alpha1.Team, userUID string) (iamv0alpha1.TeamTeamMember, bool) {
 	for _, member := range t.Spec.Members {
 		if member.Kind == subjectKindUser && member.Name == userUID {
@@ -753,6 +808,18 @@ func (s *TeamK8sService) GetTeamByID(ctx context.Context, query *team.GetTeamByI
 		return nil, err
 	}
 
+	signedInUser := query.SignedInUser
+	if signedInUser == nil {
+		signedInUser = requester
+	}
+	counts, err := s.visibleMemberCounts(ctx, namespace, signedInUser, query.HiddenUsers, []*iamv0alpha1.Team{&fetched})
+	if err != nil {
+		ctxLogger.Error("failed to count team members", "namespace", namespace, "teamUID", fetched.Name, "err", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+
 	return &team.TeamDTO{
 		ID:            deprecatedInternalID(&fetched),
 		UID:           fetched.Name,
@@ -761,7 +828,7 @@ func (s *TeamK8sService) GetTeamByID(ctx context.Context, query *team.GetTeamByI
 		Email:         fetched.Spec.Email,
 		ExternalUID:   fetched.Spec.ExternalUID,
 		IsProvisioned: fetched.Spec.Provisioned,
-		MemberCount:   int64(len(fetched.Spec.Members)),
+		MemberCount:   counts[0],
 	}, nil
 }
 
@@ -811,12 +878,31 @@ func (s *TeamK8sService) GetTeamsByUser(ctx context.Context, query *team.GetTeam
 		return nil, err
 	}
 
-	out := make([]*team.TeamDTO, 0, len(rows))
+	teams := make([]*iamv0alpha1.Team, 0, len(rows))
 	for _, r := range rows {
-		t, ok := teamsMap[r.Team]
-		if !ok {
-			continue
+		if t, ok := teamsMap[r.Team]; ok {
+			teams = append(teams, t)
 		}
+	}
+
+	signedInUser := query.SignedInUser
+	if signedInUser == nil {
+		signedInUser, _ = identity.GetRequester(ctx)
+	}
+	hiddenUsers := query.HiddenUsers
+	if hiddenUsers == nil && s.cfg != nil {
+		hiddenUsers = s.cfg.HiddenUsers
+	}
+	counts, err := s.visibleMemberCounts(ctx, namespace, signedInUser, hiddenUsers, teams)
+	if err != nil {
+		ctxLogger.Error("failed to count team members", "namespace", namespace, "userUID", userUID, "err", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+
+	out := make([]*team.TeamDTO, 0, len(teams))
+	for i, t := range teams {
 		out = append(out, &team.TeamDTO{
 			ID:            deprecatedInternalID(t),
 			UID:           t.Name,
@@ -825,7 +911,7 @@ func (s *TeamK8sService) GetTeamsByUser(ctx context.Context, query *team.GetTeam
 			Email:         t.Spec.Email,
 			ExternalUID:   t.Spec.ExternalUID,
 			IsProvisioned: t.Spec.Provisioned,
-			MemberCount:   int64(len(t.Spec.Members)),
+			MemberCount:   counts[i],
 			AvatarURL:     dtos.GetGravatarUrlWithDefault(s.cfg, t.Spec.Email, t.Spec.Title),
 		})
 	}

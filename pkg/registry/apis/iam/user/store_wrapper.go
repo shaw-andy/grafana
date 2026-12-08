@@ -44,9 +44,9 @@ var hiddenUsersSelector = metav1.LabelSelector{
 	},
 }
 
-// getHiddenUsers returns the set of hidden user logins by querying either the
+// HiddenUsers returns the set of hidden user logins by querying either the
 // local ConfigProvider (single-tenant) or the remote setting.Service (multi-tenant).
-func (f *StoreWrapper) getHiddenUsers(ctx context.Context) (map[string]struct{}, error) {
+func (f *StoreWrapper) HiddenUsers(ctx context.Context) (map[string]struct{}, error) {
 	if f.cfgProvider != nil {
 		cfg, err := f.cfgProvider.Get(ctx)
 		if err != nil {
@@ -83,7 +83,7 @@ func (f *StoreWrapper) AfterGet(ctx context.Context, obj runtime.Object) error {
 		return nil
 	}
 
-	hiddenUsers, err := f.getHiddenUsers(ctx)
+	hiddenUsers, err := f.HiddenUsers(ctx)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (f *StoreWrapper) FilterList(ctx context.Context, list runtime.Object) (run
 		return list, nil
 	}
 
-	hiddenUsers, err := f.getHiddenUsers(ctx)
+	hiddenUsers, err := f.HiddenUsers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +152,7 @@ func (f *StoreWrapper) BeforeCreate(ctx context.Context, obj runtime.Object) err
 		return nil
 	}
 
-	hiddenUsers, err := f.getHiddenUsers(ctx)
+	hiddenUsers, err := f.HiddenUsers(ctx)
 	if err != nil {
 		return err
 	}
@@ -180,7 +180,7 @@ func (f *StoreWrapper) BeforeUpdate(ctx context.Context, oldObj, obj runtime.Obj
 		return nil
 	}
 
-	hiddenUsers, err := f.getHiddenUsers(ctx)
+	hiddenUsers, err := f.HiddenUsers(ctx)
 	if err != nil {
 		return err
 	}
@@ -225,7 +225,7 @@ func (f *StoreWrapper) BeforeDelete(ctx context.Context, obj runtime.Object) err
 		return nil
 	}
 
-	hiddenUsers, err := f.getHiddenUsers(ctx)
+	hiddenUsers, err := f.HiddenUsers(ctx)
 	if err != nil {
 		return err
 	}
