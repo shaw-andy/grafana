@@ -1,4 +1,4 @@
-import { getProperty } from './feed';
+import { getFeedItemNodes, getProperty } from './feed';
 import { type Feed } from './types';
 
 export function parseRSSFeed(txt: string): Feed {
@@ -6,7 +6,7 @@ export function parseRSSFeed(txt: string): Feed {
   const doc = domParser.parseFromString(txt, 'text/xml');
 
   const feed: Feed = {
-    items: Array.from(doc.querySelectorAll('item')).map((node) => ({
+    items: getFeedItemNodes(doc, 'item').map((node) => ({
       title: getProperty(node, 'title'),
       link: getProperty(node, 'link'),
       content: getProperty(node, 'description'),
