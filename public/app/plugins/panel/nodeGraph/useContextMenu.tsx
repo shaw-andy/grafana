@@ -160,7 +160,7 @@ function getItems(links: LinkModel[]) {
     }
 
     return acc;
-  }, {});
+  }, Object.create(null));
 
   return Object.keys(groups).map((key) => {
     return {

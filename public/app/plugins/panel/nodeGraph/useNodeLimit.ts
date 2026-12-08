@@ -1,8 +1,9 @@
-import { fromPairs, uniq } from 'lodash';
+import { uniq } from 'lodash';
 import { useMemo } from 'react';
 
 import { type Config } from './layout';
 import { type EdgeDatumLayout, type NodeDatum, type NodesMarker } from './types';
+import { createIdMap } from './utils';
 
 type NodesMap = Record<string, NodeDatum>;
 type EdgesMap = Record<string, EdgeDatumLayout[]>;
@@ -22,19 +23,19 @@ export function useNodeLimit(
   const [edgesMap, nodesMap] = useMemo(() => {
     // Make sure we don't compute this until we have all the data.
     if (!(nodes.length && edges.length)) {
-      return [{}, {}];
+      return [createIdMap<EdgeDatumLayout[]>(), createIdMap<NodeDatum>()];
     }
 
     const edgesMap = edges.reduce<EdgesMap>((acc, e) => {
       acc[e.source.id] = [...(acc[e.source.id] ?? []), e];
       acc[e.target.id] = [...(acc[e.target.id] ?? []), e];
       return acc;
-    }, {});
+    }, createIdMap());
 
     const nodesMap = nodes.reduce<NodesMap>((acc, node) => {
       acc[node.id] = node;
       return acc;
-    }, {});
+    }, createIdMap());
     return [edgesMap, nodesMap];
   }, [edges, nodes]);
 
@@ -73,7 +74,10 @@ function limitGraphLayout(
   const { visibleNodes, markers } = collectVisibleNodes(limit, roots, nodesMap, edgesMap);
 
   const markersWithStats = collectMarkerStats(markers, visibleNodes, nodesMap, edgesMap);
-  const markersMap = fromPairs(markersWithStats.map((m) => [m.node.id, m]));
+  const markersMap = createIdMap<NodesMarker>();
+  for (const m of markersWithStats) {
+    markersMap[m.node.id] = m;
+  }
 
   for (const marker of markersWithStats) {
     if (marker.count === 1) {
@@ -153,7 +157,7 @@ function collectVisibleNodes(
   nodesMap: Record<string, NodeDatum>,
   edgesMap: Record<string, EdgeDatumLayout[]>
 ): { visibleNodes: Record<string, NodeDatum>; markers: NodeDatum[] } {
-  const visibleNodes: Record<string, NodeDatum> = {};
+  const visibleNodes = createIdMap<NodeDatum>();
   let stack = [...roots];
 
   while (Object.keys(visibleNodes).length < limit && stack.length > 0) {
@@ -193,7 +197,7 @@ function collectMarkerStats(
   edgesMap: Record<string, EdgeDatumLayout[]>
 ): NodesMarker[] {
   return markers.map((marker) => {
-    const nodesToCount: Record<string, NodeDatum> = {};
+    const nodesToCount = createIdMap<NodeDatum>();
     let count = 0;
     let stack = [marker];
     while (stack.length > 0 && count <= 101) {

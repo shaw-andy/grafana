@@ -58,18 +58,19 @@ export function layout(nodes, edges, config) {
  * 0 - 0 -/
  */
 function initializePositions(nodes, edges) {
+  // Maps are keyed by node ids from query data, so they have no prototype to keep ids like `__proto__` as plain keys.
   // To prevent going in cycles
-  const alreadyPositioned = {};
+  const alreadyPositioned = Object.create(null);
 
   const nodesMap = nodes.reduce((acc, node) => {
     acc[node.id] = node;
     return acc;
-  }, {});
+  }, Object.create(null));
   const edgesMap = edges.reduce((acc, edge) => {
     const sourceId = edge.source;
     acc[sourceId] = [...(acc[sourceId] || []), edge];
     return acc;
-  }, {});
+  }, Object.create(null));
 
   let roots = nodes.filter((n) => n.incoming === 0);
 

@@ -34,7 +34,8 @@ export function layout(nodes, edges) {
   geomGraph.layoutSettings.commonSettings.NodeSeparation = 40;
   layoutGeomGraph(geomGraph);
 
-  const nodesMap = {};
+  // Keyed by node ids from query data, so no prototype to keep ids like `__proto__` as plain keys.
+  const nodesMap = Object.create(null);
   for (const node of geomGraph.nodesBreadthFirst) {
     nodesMap[DOTToIdMap[node.id]] = {
       obj: node,
@@ -131,10 +132,10 @@ function createMappings(nodes, edges) {
   const mappedEdges = [];
 
   // Key is an ID of the node and value is new ID which is just iteration index
-  const idToDOTMap = {};
+  const idToDOTMap = Object.create(null);
 
   // Key is an iteration index and value is actual ID of the node
-  const DOTToIdMap = {};
+  const DOTToIdMap = Object.create(null);
 
   let index = 0;
   for (const node of nodes) {
