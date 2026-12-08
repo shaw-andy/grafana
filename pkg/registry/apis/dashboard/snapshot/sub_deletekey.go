@@ -75,7 +75,7 @@ func (r *deleteKeyREST) Connect(ctx context.Context, name string, opts runtime.O
 	if err != nil {
 		return nil, err
 	}
-	if snap.Namespace != ns.Value {
+	if snap.Namespace != ns.Value || isSnapshotExpired(snap) {
 		return nil, apierrors.NewNotFound(dashv0.SnapshotResourceInfo.GroupResource(), name)
 	}
 

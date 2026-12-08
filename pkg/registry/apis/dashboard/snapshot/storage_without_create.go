@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-feature/go-sdk/openfeature"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -65,6 +66,9 @@ func (n *storageWrapper) Get(ctx context.Context, name string, options *metav1.G
 	obj, err := n.inner.(rest.Getter).Get(ctx, name, options)
 	if err != nil {
 		return nil, err
+	}
+	if snap, ok := obj.(*dashv0.Snapshot); ok && isSnapshotExpired(snap) {
+		return nil, apierrors.NewNotFound(dashv0.SnapshotResourceInfo.GroupResource(), name)
 	}
 	return stripSensitiveFields(obj), nil
 }
@@ -137,10 +141,16 @@ func stripSensitiveFieldsFromList(obj runtime.Object) runtime.Object {
 		return obj
 	}
 	out := list.DeepCopy()
+	items := out.Items[:0]
 	for i := range out.Items {
+		if isSnapshotExpired(&out.Items[i]) {
+			continue
+		}
 		out.Items[i].Spec.DeleteKey = nil
 		out.Items[i].Spec.Dashboard = nil
+		items = append(items, out.Items[i])
 	}
+	out.Items = items
 	return out
 }
 

@@ -13,6 +13,18 @@ import (
 	"github.com/grafana/grafana/pkg/services/dashboardsnapshots"
 )
 
+// isExpired uses the same comparison as the legacy GET /api/snapshots/:key handler.
+// A zero time is treated as no expiry, matching how the conversions below drop it.
+func isExpired(expires time.Time) bool {
+	return !expires.IsZero() && expires.Before(time.Now())
+}
+
+// isSnapshotExpired reports whether a converted snapshot has passed its expiry.
+// A nil expiry means the snapshot does not expire.
+func isSnapshotExpired(snap *dashV0.Snapshot) bool {
+	return snap.Spec.Expires != nil && *snap.Spec.Expires > 0 && isExpired(time.UnixMilli(*snap.Spec.Expires))
+}
+
 func convertSnapshotDTOToK8sResource(v *dashboardsnapshots.DashboardSnapshotDTO, namespacer request.NamespaceMapper) *dashV0.Snapshot {
 	expires := v.Expires.UnixMilli()
 	if !v.Expires.Before(time.Date(2070, time.January, 1, 0, 0, 0, 0, time.UTC)) {
