@@ -93,6 +93,28 @@ func CopySecureValues(new, old *provisioning.Repository) {
 	}
 }
 
+// RequiresNewTokenForURLChange reports whether new points the repository at a different
+// location than old without supplying a new token value or removing the token.
+// A token referenced by name, including the one already stored, was issued for the
+// previous location and must not be presented to the new one.
 func RequiresNewTokenForURLChange(new, old *provisioning.Repository) bool {
-	return old != nil && new.URL() != old.URL() && new.Secure.Token.IsZero()
+	if old == nil || !repositoryLocationChanged(new, old) {
+		return false
+	}
+	token := new.Secure.Token
+	if token.Name != "" {
+		return true
+	}
+	return token.Create.IsZero() && !token.Remove
+}
+
+func repositoryLocationChanged(new, old *provisioning.Repository) bool {
+	return new.URL() != old.URL() || enterpriseServerURL(new) != enterpriseServerURL(old)
+}
+
+func enterpriseServerURL(r *provisioning.Repository) string {
+	if r.Spec.GitHubEnterprise == nil {
+		return ""
+	}
+	return r.Spec.GitHubEnterprise.ServerURL
 }
