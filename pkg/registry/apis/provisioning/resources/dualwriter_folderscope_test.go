@@ -79,6 +79,10 @@ func TestDualReadWriter_FolderScopeGuard(t *testing.T) {
 			Return(&unstructured.Unstructured{}, nil)
 
 		parsed := newParsed(t, folderScoped, client)
+		// With the dry run skipped, the save still looks up the existing object to
+		// decide between create and update before authorizing.
+		client.On("Get", mock.Anything, "res-1", mock.Anything, mock.Anything).
+			Return(parsed.Existing.DeepCopy(), nil)
 
 		rw := repository.NewMockReaderWriter(t)
 		rw.On("Config").Return(newSyncEnabledConfig(repoName))
