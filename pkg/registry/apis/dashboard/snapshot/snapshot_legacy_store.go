@@ -109,10 +109,10 @@ func (s *SnapshotLegacyStore) List(ctx context.Context, options *internalversion
 	// Handle spec.deleteKey field selector: look up by deleteKey via the service
 	if options.FieldSelector != nil {
 		if deleteKey, found := options.FieldSelector.RequiresExactMatch("spec.deleteKey"); found {
-			snap, err := s.Service.GetDashboardSnapshot(ctx, &dashboardsnapshots.GetDashboardSnapshotQuery{
+			snap, err := s.getUnexpiredSnapshot(ctx, &dashboardsnapshots.GetDashboardSnapshotQuery{
 				DeleteKey: deleteKey,
 			})
-			if err != nil {
+			if err != nil || snap == nil {
 				return &dashV0.SnapshotList{}, nil
 			}
 			// Lookups by deleteKey are global; scope the result to the caller's org so
@@ -161,25 +161,38 @@ func (s *SnapshotLegacyStore) List(ctx context.Context, options *internalversion
 	list := &dashV0.SnapshotList{}
 	//convert
 	for idx := range res {
+		if isExpired(res[idx].Expires) {
+			continue
+		}
 		list.Items = append(list.Items, *convertSnapshotDTOToK8sResource(res[idx], s.Namespacer))
 	}
 	return list, nil
 }
 
 func (s *SnapshotLegacyStore) Get(ctx context.Context, name string, options *metav1.GetOptions) (runtime.Object, error) {
-	query := dashboardsnapshots.GetDashboardSnapshotQuery{
+	res, err := s.getUnexpiredSnapshot(ctx, &dashboardsnapshots.GetDashboardSnapshotQuery{
 		Key: name,
-	}
-
-	res, err := s.Service.GetDashboardSnapshot(ctx, &query)
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	if res != nil {
-		return convertSnapshotToK8sResource(res, s.Namespacer), nil
+	if res == nil {
+		return nil, s.ResourceInfo.NewNotFound(name)
 	}
-	return nil, s.ResourceInfo.NewNotFound(name)
+	return convertSnapshotToK8sResource(res, s.Namespacer), nil
+}
+
+// getUnexpiredSnapshot returns nil when the snapshot has expired, so expired
+// snapshots are indistinguishable from ones that never existed.
+func (s *SnapshotLegacyStore) getUnexpiredSnapshot(ctx context.Context, query *dashboardsnapshots.GetDashboardSnapshotQuery) (*dashboardsnapshots.DashboardSnapshot, error) {
+	snap, err := s.Service.GetDashboardSnapshot(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	if snap == nil || isExpired(snap.Expires) {
+		return nil, nil
+	}
+	return snap, nil
 }
 
 // Create implements rest.Creater
