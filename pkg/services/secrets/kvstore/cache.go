@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/grafana/grafana/pkg/infra/localcache"
@@ -16,6 +17,8 @@ type CachedKVStore struct {
 	log   log.Logger
 	cache *localcache.CacheService
 	store SecretsKVStore
+	// cacheMu makes the entry-count check and the insert atomic.
+	cacheMu sync.Mutex
 }
 
 func WithCache(store SecretsKVStore, defaultExpiration time.Duration, cleanupInterval time.Duration) *CachedKVStore {
@@ -37,7 +40,7 @@ func (kv *CachedKVStore) Get(ctx context.Context, orgId int64, namespace string,
 		return "", false, err
 	}
 	if ok {
-		kv.cache.SetDefault(key, value)
+		kv.cacheValue(key, value)
 	}
 	return value, ok, err
 }
@@ -48,7 +51,7 @@ func (kv *CachedKVStore) Set(ctx context.Context, orgId int64, namespace string,
 		return err
 	}
 	key := fmt.Sprint(orgId, namespace, typ)
-	kv.cache.SetDefault(key, value)
+	kv.cacheValue(key, value)
 	return nil
 }
 
@@ -58,6 +61,8 @@ func (kv *CachedKVStore) Del(ctx context.Context, orgId int64, namespace string,
 		return err
 	}
 	key := fmt.Sprint(orgId, namespace, typ)
+	kv.cacheMu.Lock()
+	defer kv.cacheMu.Unlock()
 	kv.cache.Delete(key)
 	return nil
 }
@@ -73,11 +78,33 @@ func (kv *CachedKVStore) Rename(ctx context.Context, orgId int64, namespace stri
 	}
 	key := fmt.Sprint(orgId, namespace, typ)
 	if value, ok := kv.cache.Get(key); ok {
-		newKey := fmt.Sprint(orgId, newNamespace, typ)
-		kv.cache.SetDefault(newKey, value)
+		kv.cacheMu.Lock()
 		kv.cache.Delete(key)
+		kv.cacheMu.Unlock()
+		newKey := fmt.Sprint(orgId, newNamespace, typ)
+		kv.cacheValue(newKey, fmt.Sprint(value))
 	}
 	return nil
+}
+
+// cacheValue stores value under key unless it is too large or the cache
+// already holds maxDecryptionCacheEntries plaintexts. Any previous value for
+// key is dropped so a skipped insert cannot leave a stale secret behind.
+func (kv *CachedKVStore) cacheValue(key string, value string) {
+	kv.cacheMu.Lock()
+	defer kv.cacheMu.Unlock()
+	kv.cache.Delete(key)
+	if len(value) > MaxSecretValueBytes {
+		return
+	}
+	// ItemCount includes entries that have expired but not been removed yet.
+	if kv.cache.ItemCount() >= maxDecryptionCacheEntries {
+		kv.cache.DeleteExpired()
+		if kv.cache.ItemCount() >= maxDecryptionCacheEntries {
+			return
+		}
+	}
+	kv.cache.SetDefault(key, value)
 }
 
 func (kv *CachedKVStore) GetAll(ctx context.Context) ([]Item, error) {

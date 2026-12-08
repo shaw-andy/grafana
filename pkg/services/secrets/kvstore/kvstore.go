@@ -19,7 +19,9 @@ func ProvideService(
 	secretsService secrets.Service, //nolint:staticcheck // SA1019: Legacy envelope encryption for single-tenant feature
 ) (SecretsKVStore, error) {
 	store := NewSQLSecretsKVStore(sqlStore, secretsService, log.New("secrets.kvstore"))
-	return WithCache(store, 5*time.Second, 5*time.Minute), nil
+	// Expired plaintexts are only freed by the cleanup pass, so the interval
+	// bounds how long a secret stays in memory after it was last cached.
+	return WithCache(store, time.Second, time.Second), nil
 }
 
 // SecretsKVStore is an interface for k/v store.
