@@ -69,7 +69,7 @@ func (r *Factory) New(owner, repo string, ghToken common.RawSecureValue, opts ..
 		opt(&options)
 	}
 
-	httpClient := &http.Client{}
+	httpClient := NewBoundedHTTPClient()
 	if r.Client != nil {
 		client := *r.Client
 		httpClient = &client

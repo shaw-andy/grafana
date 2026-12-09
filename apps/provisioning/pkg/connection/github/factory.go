@@ -8,6 +8,7 @@ import (
 	"github.com/google/go-github/v82/github"
 	"golang.org/x/oauth2"
 
+	repogithub "github.com/grafana/grafana/apps/provisioning/pkg/repository/github"
 	common "github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
 )
 
@@ -39,7 +40,7 @@ func WithCustomServerURL(url string) ClientOption {
 	}
 }
 
-func (r *Factory) New(ctx context.Context, ghToken common.RawSecureValue, opts ...ClientOption) (Client, error) {
+func (r *Factory) New(_ context.Context, ghToken common.RawSecureValue, opts ...ClientOption) (Client, error) {
 	var options ClientOptions
 	for _, opt := range opts {
 		opt(&options)
@@ -57,12 +58,12 @@ func (r *Factory) New(ctx context.Context, ghToken common.RawSecureValue, opts .
 		return NewClient(ghClient), nil
 	}
 
-	httpClient := &http.Client{}
+	httpClient := repogithub.NewBoundedHTTPClient()
 	if !ghToken.IsZero() {
-		tokenSrc := oauth2.StaticTokenSource(
-			&oauth2.Token{AccessToken: string(ghToken)},
-		)
-		httpClient = oauth2.NewClient(ctx, tokenSrc)
+		httpClient.Transport = &oauth2.Transport{
+			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: string(ghToken)}),
+			Base:   httpClient.Transport,
+		}
 	}
 
 	ghClient := github.NewClient(httpClient)

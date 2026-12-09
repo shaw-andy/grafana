@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -17,6 +18,11 @@ import (
 	"github.com/grafana/grafana/apps/provisioning/pkg/safepath"
 	common "github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
 )
+
+// metadataRequestTimeout bounds the small metadata lookups made while testing a
+// repository's connection. They run on the repository controller's worker, so a
+// remote that never answers must not hold that worker.
+const metadataRequestTimeout = 4 * time.Second
 
 type githubRepository struct {
 	git.GitRepository
@@ -95,6 +101,9 @@ func (r *githubRepository) Client() Client {
 }
 
 func (r *githubRepository) GetDefaultBranch(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, metadataRequestTimeout)
+	defer cancel()
+
 	repo, err := r.gh.GetRepository(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to get repository metadata: %w", err)
@@ -206,6 +215,9 @@ func (r *githubRepository) checkBranchProtection(ctx context.Context) *provision
 	if !r.hasWriteWorkflow() {
 		return nil
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, metadataRequestTimeout)
+	defer cancel()
 
 	var allReasons []string
 
