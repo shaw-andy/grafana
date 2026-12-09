@@ -2,6 +2,7 @@ package queryhistory
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/services/user"
@@ -20,6 +21,14 @@ type QueryHistoryDetails struct {
 
 // createQuery adds a query into query history
 func (s QueryHistoryService) createQuery(ctx context.Context, user *user.SignedInUser, cmd CreateQueryInQueryHistoryCommand) (QueryHistoryDTO, error) {
+	queriesJSON, err := json.Marshal(cmd.Queries)
+	if err != nil {
+		return QueryHistoryDTO{}, err
+	}
+	if len(queriesJSON) > MaxQueryHistoryFieldBytes {
+		return QueryHistoryDTO{}, ErrQueriesTooLarge
+	}
+
 	queryHistory := QueryHistory{
 		OrgID:         user.OrgID,
 		UID:           util.GenerateShortUID(),
@@ -30,8 +39,15 @@ func (s QueryHistoryService) createQuery(ctx context.Context, user *user.SignedI
 		Comment:       "",
 	}
 
-	err := s.store.WithDbSession(ctx, func(session *db.Session) error {
-		_, err := session.Insert(&queryHistory)
+	err = s.store.WithTransactionalDbSession(ctx, func(session *db.Session) error {
+		used, err := storedBytesForUser(session, user, 0)
+		if err != nil {
+			return err
+		}
+		if used+int64(len(queriesJSON)) > MaxQueryHistoryBytesPerUser {
+			return ErrQuotaExceeded
+		}
+		_, err = session.Insert(&queryHistory)
 		return err
 	})
 	if err != nil {
@@ -171,13 +187,29 @@ func (s QueryHistoryService) patchQueryComment(ctx context.Context, user *user.S
 	var queryHistory QueryHistory
 	var isStarred bool
 
-	err := s.store.WithDbSession(ctx, func(session *db.Session) error {
+	if len(cmd.Comment) > MaxQueryHistoryFieldBytes {
+		return QueryHistoryDTO{}, ErrCommentTooLarge
+	}
+
+	err := s.store.WithTransactionalDbSession(ctx, func(session *db.Session) error {
 		exists, err := session.Where("org_id = ? AND created_by = ? AND uid = ?", user.OrgID, user.UserID, UID).Get(&queryHistory)
 		if err != nil {
 			return err
 		}
 		if !exists {
 			return ErrQueryNotFound
+		}
+
+		queriesJSON, err := json.Marshal(queryHistory.Queries)
+		if err != nil {
+			return err
+		}
+		used, err := storedBytesForUser(session, user, queryHistory.ID)
+		if err != nil {
+			return err
+		}
+		if used+int64(len(queriesJSON))+int64(len(cmd.Comment)) > MaxQueryHistoryBytesPerUser {
+			return ErrQuotaExceeded
 		}
 
 		queryHistory.Comment = cmd.Comment
@@ -341,6 +373,38 @@ func (s QueryHistoryService) deleteStaleQueries(ctx context.Context, olderThan i
 			return err
 		}
 
+		// Rows above the size limit are removed even when starred, so starring
+		// cannot keep data that could not be stored through the API.
+		oversized_uids_sql := `SELECT uid FROM (
+			SELECT uid FROM query_history
+			WHERE LENGTH(queries) > ? OR LENGTH(comment) > ?
+			ORDER BY id ASC
+			LIMIT 10000
+		) AS q`
+
+		for _, table := range []struct{ name, column string }{
+			{"query_history_star", "query_uid"},
+			{"query_history_details", "query_history_item_uid"},
+		} {
+			_, err = session.Exec(`DELETE FROM `+table.name+` WHERE `+table.column+` IN (`+oversized_uids_sql+`)`,
+				MaxQueryHistoryFieldBytes, MaxQueryHistoryFieldBytes)
+			if err != nil {
+				return err
+			}
+		}
+
+		res, err = session.Exec(`DELETE FROM query_history WHERE uid IN (`+oversized_uids_sql+`)`,
+			MaxQueryHistoryFieldBytes, MaxQueryHistoryFieldBytes)
+		if err != nil {
+			return err
+		}
+
+		oversizedCount, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		rowsCount += oversizedCount
+
 		return nil
 	})
 
@@ -349,6 +413,16 @@ func (s QueryHistoryService) deleteStaleQueries(ctx context.Context, olderThan i
 	}
 
 	return int(rowsCount), nil
+}
+
+// storedBytesForUser returns the combined size of the queries and comments the
+// user keeps in query history, leaving out the row with excludeID.
+func storedBytesForUser(session *db.Session, user *user.SignedInUser, excludeID int64) (int64, error) {
+	var used int64
+	_, err := session.SQL(`SELECT COALESCE(SUM(LENGTH(queries) + LENGTH(comment)), 0)
+		FROM query_history
+		WHERE org_id = ? AND created_by = ? AND id <> ?`, user.OrgID, user.UserID, excludeID).Get(&used)
+	return used, err
 }
 
 // enforceQueryHistoryRowLimit is run in scheduled cleanup and it removes queries and stars that exceeded limit

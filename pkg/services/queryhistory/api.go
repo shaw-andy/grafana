@@ -1,6 +1,7 @@
 package queryhistory
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend/gtime"
@@ -55,6 +56,9 @@ func (s *QueryHistoryService) createHandler(c *contextmodel.ReqContext) response
 	}
 
 	query, err := s.CreateQueryInQueryHistory(c.Req.Context(), c.SignedInUser, cmd)
+	if errors.Is(err, ErrQueriesTooLarge) || errors.Is(err, ErrQuotaExceeded) {
+		return response.Error(http.StatusBadRequest, err.Error(), err)
+	}
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Failed to create query history", err)
 	}
@@ -146,6 +150,9 @@ func (s *QueryHistoryService) patchCommentHandler(c *contextmodel.ReqContext) re
 	}
 
 	query, err := s.PatchQueryCommentInQueryHistory(c.Req.Context(), c.SignedInUser, queryUID, cmd)
+	if errors.Is(err, ErrCommentTooLarge) || errors.Is(err, ErrQuotaExceeded) {
+		return response.Error(http.StatusBadRequest, err.Error(), err)
+	}
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Failed to update comment of query in query history", err)
 	}
