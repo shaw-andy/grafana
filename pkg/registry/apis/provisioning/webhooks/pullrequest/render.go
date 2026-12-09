@@ -60,21 +60,16 @@ func (r *screenshotRenderer) RenderScreenshot(ctx context.Context, repo provisio
 	} else {
 		path = path + "?kiosk"
 	}
-	// Render as the worker identity already on the context (set by the job
-	// driver for the repository's org) so the dashboard resolves in
-	// multi-org/Cloud setups. The render key carries only {OrgID, UserID,
-	// OrgRole}; the worker identity supplies UserID 0, which the render authn
-	// client maps to a synthetic render-service identity pinned to that org. A
-	// real user id would instead make OrgRedirect try to switch that user's
-	// active org while rendering.
-	orgID, userID, orgRole := int64(1), int64(0), identity.RoleAdmin
+	// The previewed dashboard comes from an unmerged pull request, so the
+	// browser must not run its panel queries with the worker's privileges.
+	// Only the org is taken from the worker identity; the render key always
+	// uses UserID 0 with RoleNone, which the render authn client maps to an
+	// anonymous identity without datasource access. A requester role or user
+	// id here would let the PR author's queries run as that identity.
+	orgID := int64(1)
 	if requester, err := identity.GetRequester(ctx); err == nil {
 		if id := requester.GetOrgID(); id > 0 {
 			orgID = id
-			if uid, idErr := requester.GetInternalID(); idErr == nil {
-				userID = uid
-			}
-			orgRole = requester.GetOrgRole()
 		}
 	}
 	result, err := r.render.Render(ctx, rendering.RenderPNG, rendering.Opts{
@@ -82,8 +77,8 @@ func (r *screenshotRenderer) RenderScreenshot(ctx context.Context, repo provisio
 			Path: path,
 			AuthOpts: rendering.AuthOpts{
 				OrgID:   orgID,
-				UserID:  userID,
-				OrgRole: orgRole,
+				UserID:  0,
+				OrgRole: identity.RoleNone,
 			},
 			TimeoutOpts: rendering.TimeoutOpts{
 				Timeout: time.Second * 30,

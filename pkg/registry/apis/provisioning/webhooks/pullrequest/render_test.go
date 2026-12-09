@@ -237,7 +237,7 @@ func TestScreenshotRenderer_RenderScreenshot(t *testing.T) {
 			expectedURL: "apis/provisioning.grafana.app/v0alpha1/namespaces/test-ns/repositories/test-repo/render/test-uid",
 		},
 		{
-			name: "should render as the render-service identity in the org that owns the repository namespace",
+			name: "should render without datasource access in the org that owns the repository namespace",
 			path: "test",
 			repoInfo: provisioning.ResourceRepositoryInfo{
 				Name:      "test-repo",
@@ -250,10 +250,8 @@ func TestScreenshotRenderer_RenderScreenshot(t *testing.T) {
 				render.EXPECT().Render(gomock.Any(), rendering.RenderPNG, gomock.Any()).
 					DoAndReturn(func(_ context.Context, _ rendering.RenderType, opts rendering.Opts) (*rendering.RenderResult, error) {
 						require.Equal(t, int64(3), opts.OrgID)
-						// UserID 0 selects the synthetic render-service identity
-						// rather than a real user, so OrgRedirect never fires.
 						require.Equal(t, int64(0), opts.UserID)
-						require.Equal(t, identity.RoleAdmin, opts.OrgRole)
+						require.Equal(t, identity.RoleNone, opts.OrgRole)
 						return &rendering.RenderResult{
 							FilePath: tmpFile,
 						}, nil
@@ -271,7 +269,7 @@ func TestScreenshotRenderer_RenderScreenshot(t *testing.T) {
 			expectedURL: "apis/provisioning.grafana.app/v0alpha1/namespaces/org-3/repositories/test-repo/render/test-uid",
 		},
 		{
-			name: "should render in org 1 as the render-service identity for the default namespace",
+			name: "should render in org 1 without datasource access for the default namespace",
 			path: "test",
 			repoInfo: provisioning.ResourceRepositoryInfo{
 				Name:      "test-repo",
@@ -285,7 +283,7 @@ func TestScreenshotRenderer_RenderScreenshot(t *testing.T) {
 					DoAndReturn(func(_ context.Context, _ rendering.RenderType, opts rendering.Opts) (*rendering.RenderResult, error) {
 						require.Equal(t, int64(1), opts.OrgID)
 						require.Equal(t, int64(0), opts.UserID)
-						require.Equal(t, identity.RoleAdmin, opts.OrgRole)
+						require.Equal(t, identity.RoleNone, opts.OrgRole)
 						return &rendering.RenderResult{
 							FilePath: tmpFile,
 						}, nil
