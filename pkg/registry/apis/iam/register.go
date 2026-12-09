@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -199,6 +200,7 @@ func RegisterAPIService(
 		userPermissions: userpermissions.NewHandler(userPermissionsClient, cfg.IDUseExternalGroupsForGroupsClaim),
 		ofClient:        openfeature.NewDefaultClient(),
 	}
+	builder.hiddenTeamMembers = newHiddenTeamMembersFilter(cfg, userService)
 	builder.userSearchHandler = user.NewSearchHandler(tracing, builder.userSearchClient, cfg, accessClient)
 	builder.teamSearchHandler = team.NewSearchHandler(tracing, builder.teamSearchClient, accessClient)
 
@@ -646,6 +648,17 @@ func (b *IdentityAccessManagementAPIBuilder) UpdateTeamsAPIGroup(opts builder.AP
 		if getter, ok := dw.(rest.Getter); ok {
 			b.teamGetter = getter
 		}
+	}
+
+	if b.hiddenTeamMembers != nil {
+		inner, ok := teamStorage.(grafanarest.Storage)
+		if !ok {
+			return fmt.Errorf("expected team storage to implement grafanarest.Storage, got %T", teamStorage)
+		}
+		filtered := team.NewHiddenMembersStorage(inner, b.hiddenTeamMembers)
+		storage[teamResource.StoragePath()] = filtered
+		teamStorage = filtered
+		b.teamGetter = filtered
 	}
 
 	storage[teamResource.StoragePath("members")] = team.NewTeamMembersREST(b.teamGetter, b.tracing)
@@ -1399,4 +1412,27 @@ func legacyTeamSearchService(svc teamservice.Service) teamservice.Service {
 		return p.LegacySearchService()
 	}
 	return svc
+}
+
+func newHiddenTeamMembersFilter(cfg *setting.Cfg, userService legacyuser.Service) *team.HiddenMembersFilter {
+	if cfg == nil || userService == nil {
+		return nil
+	}
+	return team.NewHiddenMembersFilter(
+		func() map[string]struct{} { return cfg.HiddenUsers },
+		func(ctx context.Context, login string) (string, bool, error) {
+			u, err := userService.GetByLogin(ctx, &legacyuser.GetUserByLoginQuery{LoginOrEmail: login})
+			if errors.Is(err, legacyuser.ErrUserNotFound) {
+				return "", false, nil
+			}
+			if err != nil {
+				return "", false, err
+			}
+			// GetByLogin also matches on email; only an exact login is hidden.
+			if u == nil || u.Login != login {
+				return "", false, nil
+			}
+			return u.UID, true, nil
+		},
+	)
 }

@@ -118,6 +118,9 @@ type IdentityAccessManagementAPIBuilder struct {
 	teamGetter rest.Getter
 	userGetter rest.Getter
 
+	// Withholds memberships of hidden_users logins from team responses.
+	hiddenTeamMembers *team.HiddenMembersFilter
+
 	cfgProvider    configprovider.ConfigProvider
 	settingService settingsvc.Service
 	// ssoSettingsClient backs the SSOSetting kind's MTSettingsStore (reads +
