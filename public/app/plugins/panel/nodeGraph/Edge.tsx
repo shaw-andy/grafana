@@ -5,7 +5,7 @@ import { t } from '@grafana/i18n';
 import { EdgeArrowMarker } from './EdgeArrowMarker';
 import { computeNodeCircumferenceStrokeWidth, nodeR } from './Node';
 import { type EdgeDatumLayout } from './types';
-import { shortenLine } from './utils';
+import { getSafeColor, shortenLine } from './utils';
 
 const defaultHighlightedEdgeColor = '#a00';
 export const defaultEdgeColor = '#999';
@@ -39,11 +39,11 @@ export const Edge = memo(function Edge(props: Props) {
     arrowHeadHeight
   );
 
-  const edgeColor = edge.color || defaultEdgeColor;
+  const edgeColor = getSafeColor(edge.color || defaultEdgeColor, defaultEdgeColor);
 
   // @deprecated -- until 'highlighted' is removed we'll prioritize 'color'
   // in case both are provided
-  const highlightedEdgeColor = edge.color || defaultHighlightedEdgeColor;
+  const highlightedEdgeColor = getSafeColor(edge.color || defaultHighlightedEdgeColor, defaultHighlightedEdgeColor);
 
   const markerId = `triangle-${svgIdNamespace}-${edge.id}`;
   const coloredMarkerId = `triangle-colored-${svgIdNamespace}-${edge.id}`;

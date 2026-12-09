@@ -3,16 +3,17 @@ import cx from 'clsx';
 import { type MouseEvent, memo } from 'react';
 import tinycolor from 'tinycolor2';
 
-import { type Field, getFieldColorModeForField, type GrafanaTheme2 } from '@grafana/data';
+import { FALLBACK_COLOR, type Field, getFieldColorModeForField, type GrafanaTheme2 } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { Icon, useTheme2 } from '@grafana/ui';
 
 import { type HoverState } from './NodeGraph';
 import { type NodeDatum } from './types';
-import { statToString } from './utils';
+import { getSafeColor, statToString } from './utils';
 
 export const nodeR = 40;
 const highlightedNodeColor = '#a00';
+const defaultNodeColor = 'gray';
 
 const getStyles = (theme: GrafanaTheme2, hovering: HoverState) => ({
   mainGroup: css({
@@ -194,7 +195,7 @@ function ColorCircle(props: { node: NodeDatum }) {
     return (
       <circle
         fill="none"
-        stroke={theme.visualization.getColorByName(fullStat.config.color?.fixedColor || '')}
+        stroke={getArcColor(fullStat, theme)}
         strokeWidth={strokeWidth}
         r={nodeRadius}
         cx={node.x}
@@ -209,7 +210,7 @@ function ColorCircle(props: { node: NodeDatum }) {
     return (
       <circle
         fill="none"
-        stroke={node.color ? getColor(node.color, node.dataFrameRowIndex, theme) : 'gray'}
+        stroke={node.color ? getColor(node.color, node.dataFrameRowIndex, theme) : defaultNodeColor}
         strokeWidth={strokeWidth}
         r={nodeRadius}
         cx={node.x}
@@ -223,7 +224,6 @@ function ColorCircle(props: { node: NodeDatum }) {
     percent: number;
   }>(
     (acc, section, index) => {
-      const color = section.config.color?.fixedColor || '';
       const value = section.values[node.dataFrameRowIndex];
 
       const el = (
@@ -240,7 +240,7 @@ function ColorCircle(props: { node: NodeDatum }) {
                 1 - acc.percent
               : value
           }
-          color={theme.visualization.getColorByName(color)}
+          color={getArcColor(section, theme)}
           strokeWidth={strokeWidth}
         />
       );
@@ -287,10 +287,17 @@ function ArcSection({
   );
 }
 
+function getArcColor(section: Field, theme: GrafanaTheme2): string {
+  return getSafeColor(theme.visualization.getColorByName(section.config.color?.fixedColor || ''), FALLBACK_COLOR);
+}
+
 function getColor(field: Field, index: number, theme: GrafanaTheme2): string {
   if (!field.config.color) {
-    return field.values[index];
+    return getSafeColor(field.values[index], defaultNodeColor);
   }
 
-  return getFieldColorModeForField(field).getCalculator(field, theme)(0, field.values[index]);
+  return getSafeColor(
+    getFieldColorModeForField(field).getCalculator(field, theme)(0, field.values[index]),
+    defaultNodeColor
+  );
 }

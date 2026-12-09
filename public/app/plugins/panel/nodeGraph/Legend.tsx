@@ -1,12 +1,13 @@
 import { css } from '@emotion/css';
 import { useCallback } from 'react';
 
-import { type Field, FieldColorModeId, type GrafanaTheme2 } from '@grafana/data';
+import { FALLBACK_COLOR, type Field, FieldColorModeId, type GrafanaTheme2 } from '@grafana/data';
 import { LegendDisplayMode } from '@grafana/schema';
 import { Icon, useStyles2, useTheme2, VizLegend, type VizLegendItem, VizLegendListItem } from '@grafana/ui';
 
 import { type Config } from './layout';
 import { type NodeDatum } from './types';
+import { getSafeColor } from './utils';
 
 function getStyles() {
   return {
@@ -103,7 +104,7 @@ function getColorLegendItems(nodes: NodeDatum[], theme: GrafanaTheme2): Array<Vi
       data: { field: f },
     };
     if (f.config.color?.mode === FieldColorModeId.Fixed && f.config.color?.fixedColor) {
-      item.color = theme.visualization.getColorByName(f.config.color?.fixedColor || '');
+      item.color = getSafeColor(theme.visualization.getColorByName(f.config.color?.fixedColor || ''), FALLBACK_COLOR);
     } else if (f.config.color?.mode) {
       item.gradient = f.config.color?.mode;
     }
