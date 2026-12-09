@@ -429,7 +429,24 @@ func (b *DashboardsAPIBuilder) validateLibraryPanelAccess(ctx context.Context, a
 		if oldObj == nil {
 			return fmt.Errorf("existing library panel object is required for %s authorization", utils.VerbUpdate)
 		}
-		return b.authorizeLibraryPanelUpdate(ctx, oldObj, a.GetObject(), a.GetNamespace())
+		newObj := a.GetObject()
+		if err := b.authorizeLibraryPanelUpdate(ctx, oldObj, newObj, a.GetNamespace()); err != nil {
+			return err
+		}
+		_, oldFolder, err := libraryPanelAuthorizationTarget(oldObj)
+		if err != nil {
+			return err
+		}
+		_, newFolder, err := libraryPanelAuthorizationTarget(newObj)
+		if err != nil {
+			return err
+		}
+		if oldFolder == newFolder {
+			return nil
+		}
+		// Admission is the only folder check when library panels are served
+		// from unified storage, which bypasses the legacy service's checks.
+		return b.validateLibraryPanelFolder(ctx, newObj)
 	case admission.Delete:
 		obj = a.GetOldObject()
 		verb = utils.VerbDelete
@@ -439,7 +456,13 @@ func (b *DashboardsAPIBuilder) validateLibraryPanelAccess(ctx context.Context, a
 	if obj == nil {
 		return fmt.Errorf("library panel object is required for %s authorization", verb)
 	}
-	return b.authorizeLibraryPanel(ctx, obj, verb, a.GetNamespace())
+	if err := b.authorizeLibraryPanel(ctx, obj, verb, a.GetNamespace()); err != nil {
+		return err
+	}
+	if verb == utils.VerbCreate {
+		return b.validateLibraryPanelFolder(ctx, obj)
+	}
+	return nil
 }
 
 // authorizeLibraryPanelUpdate requires write access to the existing panel and,
@@ -549,8 +572,12 @@ func (b *DashboardsAPIBuilder) validateLibraryPanelDelete(ctx context.Context, n
 	return nil
 }
 
+// validateLibraryPanelFolder requires the target folder to exist and, matching
+// the legacy library element service, refuses repository-managed folders to
+// everyone but the provisioning service. The decision is made on the folder
+// object loaded here so it cannot diverge from a second lookup.
 func (b *DashboardsAPIBuilder) validateLibraryPanelFolder(ctx context.Context, obj runtime.Object) error {
-	_, folderUID, err := libraryPanelAuthorizationTarget(obj)
+	name, folderUID, err := libraryPanelAuthorizationTarget(obj)
 	if err != nil {
 		return err
 	}
@@ -561,8 +588,30 @@ func (b *DashboardsAPIBuilder) validateLibraryPanelFolder(ctx context.Context, o
 	if err != nil {
 		return err
 	}
-	_, err = b.validateFolderExists(ctx, folderUID, ns.OrgID)
-	return err
+	folderObj, err := b.validateFolderExists(ctx, folderUID, ns.OrgID)
+	if err != nil {
+		return err
+	}
+	folderMeta, err := utils.MetaAccessor(folderObj)
+	if err != nil {
+		return fmt.Errorf("get library panel folder metadata: %w", err)
+	}
+	manager, ok := folderMeta.GetManagerProperties()
+	if !ok || manager.Kind != utils.ManagerKindRepo {
+		return nil
+	}
+	requester, err := identity.GetRequester(ctx)
+	if err != nil {
+		return fmt.Errorf("get requester for library panel folder validation: %w", err)
+	}
+	if identity.IsProvisioningServiceIdentity(requester) {
+		return nil
+	}
+	return apierrors.NewConflict(
+		dashv0.LibraryPanelResourceInfo.GroupVersionResource().GroupResource(),
+		name,
+		libraryelementsmodel.ErrLibraryElementProvisionedFolder,
+	)
 }
 
 // validateDelete checks if a dashboard can be deleted
