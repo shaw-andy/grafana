@@ -322,13 +322,16 @@ func TestIntegrationUserDataAccess(t *testing.T) {
 			result, err := userStore.GetByLogin(context.Background(), &query)
 			require.Nil(t, err)
 
-			// expect user_1 as result
-			require.Equal(t, user1.Email, result.Email)
+			// expect user_2 as result: the login owner wins over an email match
+			require.Equal(t, user2.Email, result.Email)
+			require.Equal(t, user2.Login, result.Login)
+			require.Equal(t, user2.Name, result.Name)
+
+			// user_1 keeps signing in with its own login
+			query = user.GetUserByLoginQuery{LoginOrEmail: "user_1"}
+			result, err = userStore.GetByLogin(context.Background(), &query)
+			require.Nil(t, err)
 			require.Equal(t, user1.Login, result.Login)
-			require.Equal(t, user1.Name, result.Name)
-			require.NotEqual(t, user2.Email, result.Email)
-			require.NotEqual(t, user2.Login, result.Login)
-			require.NotEqual(t, user2.Name, result.Name)
 		})
 	})
 

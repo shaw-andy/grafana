@@ -257,21 +257,18 @@ func (ss *sqlStore) GetByLogin(ctx context.Context, query *user.GetUserByLoginQu
 			return user.ErrUserNotFound
 		}
 
-		var has bool
-		var err error
-
-		// Since username can be an email address, attempt login with email address
-		// first if the login field has the "@" symbol.
-		if strings.Contains(query.LoginOrEmail, "@") {
-			has, err = getUserByEmail(dbHelper, sess, query.LoginOrEmail, usr)
-			if err != nil {
-				return err
-			}
+		// The login column wins over the email column. Users can change their own
+		// email without verification, so an email match must never take a sign-in
+		// name away from the user who owns it as their login.
+		has, err := getUserByLogin(dbHelper, sess, query.LoginOrEmail, usr)
+		if err != nil {
+			return err
 		}
 
-		// Look for the login field instead of email
-		if !has {
-			has, err = getUserByLogin(dbHelper, sess, query.LoginOrEmail, usr)
+		// Since username can be an email address, fall back to the email column
+		// if the login field has the "@" symbol.
+		if !has && strings.Contains(query.LoginOrEmail, "@") {
+			has, err = getUserByEmail(dbHelper, sess, query.LoginOrEmail, usr)
 		}
 
 		if err != nil {
@@ -311,6 +308,16 @@ func (ss *sqlStore) GetByEmail(ctx context.Context, query *user.GetUserByEmailQu
 		} else if !has {
 			return user.ErrUserNotFound
 		}
+
+		// An address that another user owns as their login is not a trustworthy
+		// identifier for this user.
+		loginOwner := &user.User{}
+		owned, err := getUserByLogin(dbHelper, sess, query.Email, loginOwner)
+		if err != nil {
+			return err
+		} else if owned && loginOwner.ID != usr.ID {
+			return user.ErrUserNotFound
+		}
 		return nil
 	})
 	if err != nil {
@@ -320,31 +327,52 @@ func (ss *sqlStore) GetByEmail(ctx context.Context, query *user.GetUserByEmailQu
 }
 
 // LoginConflict returns an error if the provided email or login are already
-// associated with a user.
+// associated with a user, as either that user's login or email.
 func (ss *sqlStore) LoginConflict(ctx context.Context, login, email string) error {
-	// enforcement of lowercase due to forcement of caseinsensitive login
-	login = strings.ToLower(login)
-	email = strings.ToLower(email)
-
 	dbHelper, err := ss.sql(ctx)
 	if err != nil {
 		return fmt.Errorf("get legacy DB: %w", err)
 	}
 
-	err = dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
-		where := "email=? OR login=?"
-
-		exists, err := sess.Table(dbHelper.Table("user")).Where(where, email, login).Get(&user.User{})
-		if err != nil {
-			return err
-		}
-		if exists {
-			return user.ErrUserAlreadyExists
-		}
-
-		return nil
+	return dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
+		return identifierConflict(dbHelper, sess, 0, login, email)
 	})
-	return err
+}
+
+// identifierConflict returns ErrUserAlreadyExists if any of the identifiers is
+// the login or email of a user other than excludeUserID. Login and email share
+// one namespace because sign-in accepts either, and the unique indexes only
+// cover each column on its own.
+func identifierConflict(dbHelper *legacysql.LegacyDatabaseHelper, sess *db.Session, excludeUserID int64, identifiers ...string) error {
+	conds := make([]string, 0, len(identifiers))
+	args := make([]any, 0, 2*len(identifiers)+1)
+	for _, identifier := range identifiers {
+		// enforcement of lowercase due to forcement of caseinsensitive login
+		identifier = strings.ToLower(identifier)
+		if identifier == "" {
+			continue
+		}
+		conds = append(conds, "login = ? OR email = ?")
+		args = append(args, identifier, identifier)
+	}
+	if len(conds) == 0 {
+		return nil
+	}
+
+	where := "(" + strings.Join(conds, " OR ") + ")"
+	if excludeUserID != 0 {
+		where += " AND id <> ?"
+		args = append(args, excludeUserID)
+	}
+
+	exists, err := sess.Table(dbHelper.Table("user")).Where(where, args...).Get(&user.User{})
+	if err != nil {
+		return err
+	}
+	if exists {
+		return user.ErrUserAlreadyExists
+	}
+	return nil
 }
 
 type updateUserQuery struct {
@@ -407,6 +435,23 @@ func (ss *sqlStore) Update(ctx context.Context, cmd *user.UpdateUserCommand) err
 	}
 
 	return dbHelper.DB.WithTransactionalDbSession(ctx, func(sess *db.Session) error {
+		current, has, err := getUserByID(dbHelper, sess, cmd.UserID)
+		if err != nil {
+			return err
+		}
+		if has {
+			var changed []string
+			if cmd.Email != "" && cmd.Email != current.Email {
+				changed = append(changed, cmd.Email)
+			}
+			if cmd.Login != "" && cmd.Login != current.Login {
+				changed = append(changed, cmd.Login)
+			}
+			if err := identifierConflict(dbHelper, sess, cmd.UserID, changed...); err != nil {
+				return err
+			}
+		}
+
 		now := time.Now().In(dbHelper.DB.GetEngine().DatabaseTZ).Truncate(time.Second)
 		query := updateUserQuery{
 			SQLTemplate:    sqltemplate.New(dbHelper.DialectForDriver()),
