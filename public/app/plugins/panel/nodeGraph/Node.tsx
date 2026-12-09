@@ -8,6 +8,7 @@ import { t } from '@grafana/i18n';
 import { Icon, useTheme2 } from '@grafana/ui';
 
 import { type HoverState } from './NodeGraph';
+import { toSafePaintColor } from './paintColor';
 import { type NodeDatum } from './types';
 import { statToString } from './utils';
 
@@ -188,13 +189,15 @@ function ColorCircle(props: { node: NodeDatum }) {
   const theme = useTheme2();
   const nodeRadius = node.nodeRadius?.values[node.dataFrameRowIndex] || nodeR;
   const strokeWidth = computeNodeCircumferenceStrokeWidth(nodeRadius);
+  const arcColor = (fixedColor: string | undefined) =>
+    toSafePaintColor(theme.visualization.getColorByName(fixedColor || ''), theme.visualization.getColorByName(''));
 
   if (fullStat) {
     // Drawing a full circle with a `path` tag does not work well, it's better to use a `circle` tag in that case
     return (
       <circle
         fill="none"
-        stroke={theme.visualization.getColorByName(fullStat.config.color?.fixedColor || '')}
+        stroke={arcColor(fullStat.config.color?.fixedColor)}
         strokeWidth={strokeWidth}
         r={nodeRadius}
         cx={node.x}
@@ -209,7 +212,7 @@ function ColorCircle(props: { node: NodeDatum }) {
     return (
       <circle
         fill="none"
-        stroke={node.color ? getColor(node.color, node.dataFrameRowIndex, theme) : 'gray'}
+        stroke={node.color ? toSafePaintColor(getColor(node.color, node.dataFrameRowIndex, theme), 'gray') : 'gray'}
         strokeWidth={strokeWidth}
         r={nodeRadius}
         cx={node.x}
@@ -223,7 +226,6 @@ function ColorCircle(props: { node: NodeDatum }) {
     percent: number;
   }>(
     (acc, section, index) => {
-      const color = section.config.color?.fixedColor || '';
       const value = section.values[node.dataFrameRowIndex];
 
       const el = (
@@ -240,7 +242,7 @@ function ColorCircle(props: { node: NodeDatum }) {
                 1 - acc.percent
               : value
           }
-          color={theme.visualization.getColorByName(color)}
+          color={arcColor(section.config.color?.fixedColor)}
           strokeWidth={strokeWidth}
         />
       );

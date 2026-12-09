@@ -6,6 +6,7 @@ import { LegendDisplayMode } from '@grafana/schema';
 import { Icon, useStyles2, useTheme2, VizLegend, type VizLegendItem, VizLegendListItem } from '@grafana/ui';
 
 import { type Config } from './layout';
+import { toSafePaintColor } from './paintColor';
 import { type NodeDatum } from './types';
 
 function getStyles() {
@@ -103,7 +104,10 @@ function getColorLegendItems(nodes: NodeDatum[], theme: GrafanaTheme2): Array<Vi
       data: { field: f },
     };
     if (f.config.color?.mode === FieldColorModeId.Fixed && f.config.color?.fixedColor) {
-      item.color = theme.visualization.getColorByName(f.config.color?.fixedColor || '');
+      item.color = toSafePaintColor(
+        theme.visualization.getColorByName(f.config.color?.fixedColor || ''),
+        theme.visualization.getColorByName('')
+      );
     } else if (f.config.color?.mode) {
       item.gradient = f.config.color?.mode;
     }
