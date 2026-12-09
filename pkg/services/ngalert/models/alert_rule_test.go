@@ -26,7 +26,7 @@ import (
 )
 
 func TestGroupCursorEncodeDecode(t *testing.T) {
-	t.Run("encodes and decodes fullpath cursor", func(t *testing.T) {
+	t.Run("does not encode folder fullpath into the token", func(t *testing.T) {
 		in := GroupCursor{
 			FolderFullpath: "parent/child",
 			NamespaceUID:   "namespace-1",
@@ -34,9 +34,22 @@ func TestGroupCursorEncodeDecode(t *testing.T) {
 		}
 
 		token := EncodeGroupCursor(in)
+		payload, err := base64.URLEncoding.DecodeString(token)
+		require.NoError(t, err)
+		require.NotContains(t, string(payload), "parent")
+
 		out, err := DecodeGroupCursor(token)
 		require.NoError(t, err)
-		require.Equal(t, in, out)
+		require.Equal(t, GroupCursor{NamespaceUID: "namespace-1", RuleGroup: "group-a"}, out)
+	})
+
+	t.Run("ignores folder fullpath supplied in the token", func(t *testing.T) {
+		payload, err := json.Marshal(map[string]string{"f": "parent/child", "n": "namespace-1", "g": "group-a"})
+		require.NoError(t, err)
+
+		out, err := DecodeGroupCursor(base64.URLEncoding.EncodeToString(payload))
+		require.NoError(t, err)
+		require.Equal(t, "", out.FolderFullpath)
 	})
 
 	t.Run("decodes legacy cursor format without fullpath", func(t *testing.T) {

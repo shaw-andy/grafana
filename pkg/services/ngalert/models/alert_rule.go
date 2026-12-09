@@ -1040,7 +1040,10 @@ const (
 )
 
 type GroupCursor struct {
-	FolderFullpath string `json:"f,omitempty"`
+	// FolderFullpath is resolved by the service identity and may contain titles of
+	// folders the caller cannot read, so it must never be serialized into a
+	// client-visible token. The store re-derives it from NamespaceUID and RuleGroup.
+	FolderFullpath string `json:"-"`
 	NamespaceUID   string `json:"n"`
 	RuleGroup      string `json:"g"`
 }

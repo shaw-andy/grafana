@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -2466,7 +2467,7 @@ func TestIntegration_ListAlertRulesByGroup(t *testing.T) {
 		require.Equal(t, ruleNamespaceFirst.UID, resultByFullpath[1].UID)
 	})
 
-	t.Run("should paginate with fullpath cursor and include folder fullpath in token", func(t *testing.T) {
+	t.Run("should paginate with fullpath cursor without exposing folder fullpath in token", func(t *testing.T) {
 		sqlStore := db.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
 		folderService2 := setupFolderService(t, sqlStore, cfg, featuremgmt.WithFeatures())
 		store := createTestStore(sqlStore, folderService2, &logtest.Fake{}, cfg.UnifiedAlerting, &fakeBus{})
@@ -2506,7 +2507,7 @@ func TestIntegration_ListAlertRulesByGroup(t *testing.T) {
 
 		cursor1, err := models.DecodeGroupCursor(token1)
 		require.NoError(t, err)
-		require.Equal(t, "a-folder", cursor1.FolderFullpath)
+		require.Empty(t, cursor1.FolderFullpath)
 		require.Equal(t, "b-namespace", cursor1.NamespaceUID)
 		require.Equal(t, "group-1", cursor1.RuleGroup)
 
@@ -2523,7 +2524,7 @@ func TestIntegration_ListAlertRulesByGroup(t *testing.T) {
 
 		cursor2, err := models.DecodeGroupCursor(token2)
 		require.NoError(t, err)
-		require.Equal(t, "b-folder", cursor2.FolderFullpath)
+		require.Empty(t, cursor2.FolderFullpath)
 		require.Equal(t, "a-namespace", cursor2.NamespaceUID)
 		require.Equal(t, "group-2", cursor2.RuleGroup)
 
@@ -2537,6 +2538,17 @@ func TestIntegration_ListAlertRulesByGroup(t *testing.T) {
 		require.Len(t, page3, 1)
 		require.Equal(t, rule3.UID, page3[0].UID)
 		require.Empty(t, token3)
+
+		forged := base64.URLEncoding.EncodeToString([]byte(`{"f":"zzz","n":"b-namespace","g":"group-1"}`))
+		pageForged, _, err := store.ListAlertRulesByGroup(context.Background(), &models.ListAlertRulesExtendedQuery{
+			ListAlertRulesQuery: models.ListAlertRulesQuery{OrgID: orgID},
+			Limit:               1,
+			ContinueToken:       forged,
+			SortByFullpath:      true,
+		})
+		require.NoError(t, err)
+		require.Len(t, pageForged, 1)
+		require.Equal(t, rule2.UID, pageForged[0].UID, "a client-supplied fullpath must not affect where pagination resumes")
 	})
 }
 
