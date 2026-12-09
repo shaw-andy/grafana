@@ -8,6 +8,7 @@ import { type ScopesApiClient } from './ScopesApiClient';
 import { type ScopesDashboardsService } from './dashboards/ScopesDashboardsService';
 import { deserializeFolderPath, serializeFolderPath } from './dashboards/scopeNavgiationUtils';
 import { type ScopesSelectorService } from './selector/ScopesSelectorService';
+import { getOwnEntry, isInheritedPropertyName } from './selector/scopesTreeUtils';
 import { type ScopesMap, type SelectedScope } from './selector/types';
 
 export interface State {
@@ -43,9 +44,9 @@ export class ScopesService implements ScopesContextValue {
     this._stateObservable = new BehaviorSubject({
       ...this._state.getValue(),
       value: this.selectorService.state.appliedScopes
-        .map((s) => this.selectorService.state.scopes[s.scopeId])
+        .map((s) => getOwnEntry(this.selectorService.state.scopes, s.scopeId))
         // Filter out scopes if we don't have actual scope data loaded yet
-        .filter((s) => s),
+        .filter((s) => s !== undefined),
       loading: this.selectorService.state.loading,
       drawerOpened: this.dashboardsService.state.drawerOpened,
     });
@@ -74,7 +75,7 @@ export class ScopesService implements ScopesContextValue {
 
     // Init from the URL when we first load
     const queryParams = new URLSearchParams(locationService.getLocation().search);
-    const scopeNodeId = queryParams.get('scope_node');
+    const scopeNodeId = getScopeNodeIdFromUrl(queryParams);
     const navigationScope = queryParams.get('navigation_scope');
     const navScopePath = queryParams.get('nav_scope_path');
 
@@ -86,7 +87,7 @@ export class ScopesService implements ScopesContextValue {
       );
     }
 
-    this.changeScopes(queryParams.getAll('scopes'), undefined, scopeNodeId ?? undefined).then(() => {
+    this.changeScopes(getScopeIdsFromUrl(queryParams), undefined, scopeNodeId).then(() => {
       if (navScopePath && !navigationScope) {
         this.dashboardsService.setNavScopePath(deserializeFolderPath(navScopePath));
       }
@@ -95,8 +96,8 @@ export class ScopesService implements ScopesContextValue {
       // so the badge and tree display correctly on initial load.
       if (!scopeNodeId) {
         const firstApplied = this.selectorService.state.appliedScopes[0];
-        const scope = firstApplied ? this.selectorService.state.scopes[firstApplied.scopeId] : undefined;
-        const defaultPath = scope?.spec.defaultPath || [];
+        const scope = getOwnEntry(this.selectorService.state.scopes, firstApplied?.scopeId);
+        const defaultPath = scope?.spec?.defaultPath || [];
         if (defaultPath.length > 0) {
           const derivedNodeId = defaultPath[defaultPath.length - 1];
           const tree = this.selectorService.state.tree;
@@ -111,7 +112,7 @@ export class ScopesService implements ScopesContextValue {
 
     // Preload scope node (which loads parent too)
     if (scopeNodeId) {
-      this.selectorService.resolvePathToRoot(scopeNodeId, this.selectorService.state.tree!).catch((error) => {
+      this.selectorService.resolvePathToRoot(scopeNodeId, this.selectorService.state.tree).catch((error) => {
         console.error('Failed to pre-load node path', error);
       });
     }
@@ -125,8 +126,8 @@ export class ScopesService implements ScopesContextValue {
         }
         const queryParams = new URLSearchParams(location.search);
 
-        const scopes = queryParams.getAll('scopes');
-        const scopeNodeId = queryParams.get('scope_node');
+        const scopes = getScopeIdsFromUrl(queryParams);
+        const scopeNodeId = getScopeNodeIdFromUrl(queryParams);
 
         const navigationScope = queryParams.get('navigation_scope');
         const navScopePath = queryParams.get('nav_scope_path');
@@ -137,7 +138,7 @@ export class ScopesService implements ScopesContextValue {
           // We only update scopes but never delete them. This is to keep the scopes in memory if user navigates to
           // page that does not use scopes (like from dashboard to dashboard list back to dashboard). If user
           // changes the URL directly, it would trigger a reload so scopes would still be reset.
-          this.changeScopes(scopes, undefined, scopeNodeId ?? undefined);
+          this.changeScopes(scopes, undefined, scopeNodeId);
         }
 
         // Handle navigation_scope and nav_scope_path changes from back/forward navigation
@@ -154,7 +155,7 @@ export class ScopesService implements ScopesContextValue {
           if (decodedNavigationScope) {
             this.dashboardsService.setNavigationScope(decodedNavigationScope, undefined, newNavScopePath);
           } else if (newNavScopePath?.length) {
-            this.changeScopes(scopes, undefined, scopeNodeId ?? undefined).then(() => {
+            this.changeScopes(scopes, undefined, scopeNodeId).then(() => {
               this.dashboardsService.setNavScopePath(newNavScopePath);
             });
           } else {
@@ -303,7 +304,7 @@ export class ScopesService implements ScopesContextValue {
         // that the subscription has already settled (or is about to settle).
         // The URL-sync subscription will fire once metadata arrives.
         const firstScope = appliedScopes[0];
-        if (firstScope && !scopes[firstScope.scopeId]) {
+        if (firstScope && !getOwnEntry(scopes, firstScope.scopeId)) {
           return;
         }
         const scopeNodeId = this.getScopeNodeIdForUrl(appliedScopes, scopes);
@@ -335,9 +336,9 @@ export class ScopesService implements ScopesContextValue {
       return undefined;
     }
 
-    const scope = scopes[firstScope.scopeId];
+    const scope = getOwnEntry(scopes, firstScope.scopeId);
 
-    if (scope?.spec.defaultPath && scope.spec.defaultPath.length > 0) {
+    if (scope?.spec?.defaultPath && scope.spec.defaultPath.length > 0) {
       return undefined;
     }
 
@@ -354,9 +355,9 @@ export class ScopesService implements ScopesContextValue {
         // We only need these 2 properties from the selectorService state.
         // We do mapping here but mainly to make the distinctUntilChanged simpler
         selectedScopes: state.appliedScopes
-          .map((s) => state.scopes[s.scopeId])
+          .map((s) => getOwnEntry(state.scopes, s.scopeId))
           // Filter out scopes if we don't have actual scope data loaded yet
-          .filter((s) => s),
+          .filter((s) => s !== undefined),
         loading: state.loading,
       })),
       distinctUntilChanged(
@@ -383,4 +384,13 @@ export class ScopesService implements ScopesContextValue {
       sub.unsubscribe();
     }
   }
+}
+
+function getScopeIdsFromUrl(queryParams: URLSearchParams): string[] {
+  return queryParams.getAll('scopes').filter((id) => !isInheritedPropertyName(id));
+}
+
+function getScopeNodeIdFromUrl(queryParams: URLSearchParams): string | undefined {
+  const scopeNodeId = queryParams.get('scope_node');
+  return scopeNodeId && !isInheritedPropertyName(scopeNodeId) ? scopeNodeId : undefined;
 }
