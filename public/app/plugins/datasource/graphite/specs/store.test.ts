@@ -377,6 +377,55 @@ describe('Graphite actions', () => {
     });
   });
 
+  describe('when a saved reference id is compiled while the editor rebuilds targets', () => {
+    const nestedRunLength = 27;
+    const renderLimitMs = 80;
+    const attackRefId = '(a+)+x';
+    const failingTarget = `#${'a'.repeat(nestedRunLength)}!`;
+
+    beforeEach(() => {
+      ctx.datasource.metricFindQuery = () => Promise.resolve([{ expandable: false }]);
+    });
+
+    it('queriesChanged still interpolates a series reference', async () => {
+      await changeTarget(ctx, 'scaleToSeconds(#A, 60)');
+      const started = performance.now();
+      await ctx.dispatch(
+        actions.queriesChanged([
+          { target: 'nested.query.count', refId: 'A' },
+          { target: 'servers.cpu', refId: attackRefId },
+          { target: failingTarget, refId: 'B' },
+        ])
+      );
+      expect(ctx.state.target.target).toBe('scaleToSeconds(#A, 60)');
+      expect(ctx.state.target.targetFull).toBe('scaleToSeconds(nested.query.count, 60)');
+      expect(performance.now() - started).toBeLessThan(renderLimitMs);
+    });
+
+    it('queryChanged still interpolates a series reference loaded with the query list', async () => {
+      await ctx.dispatch(
+        actions.init({
+          datasource: ctx.datasource,
+          target: { refId: 'C', target: 'scaleToSeconds(#A, 60)' },
+          refresh: jest.fn(),
+          queries: [
+            { target: 'nested.query.count', refId: 'A' },
+            { target: 'servers.cpu', refId: attackRefId },
+            { target: failingTarget, refId: 'B' },
+            { target: 'scaleToSeconds(#A, 60)', refId: 'C' },
+          ],
+          //@ts-ignore
+          templateSrv: getTemplateSrv(),
+        })
+      );
+
+      const started = performance.now();
+      await ctx.dispatch(actions.queryChanged({ refId: 'C', target: 'scaleToSeconds(#A, 120)' }));
+      expect(ctx.state.target.targetFull).toBe('scaleToSeconds(nested.query.count, 120)');
+      expect(performance.now() - started).toBeLessThan(renderLimitMs);
+    });
+  });
+
   describe('when adding seriesByTag function', () => {
     beforeEach(async () => {
       ctx.state.datasource.metricFindQuery = () => Promise.resolve([{ expandable: false }]);
