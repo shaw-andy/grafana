@@ -837,17 +837,26 @@ func (st DBstore) CountInFolders(ctx context.Context, orgID int64, folderUIDs []
 
 func (st DBstore) ListAlertRulesByGroup(ctx context.Context, query *ngmodels.ListAlertRulesExtendedQuery) (result ngmodels.RulesGroup, nextToken string, err error) {
 	err = st.SQLStore.WithDbSession(ctx, func(sess *db.Session) error {
-		q, groupsSet, err := st.buildListAlertRulesQuery(sess, query)
-		if err != nil {
-			return err
-		}
-
 		var cursor ngmodels.GroupCursor
 		if query.ContinueToken != "" {
 			// only set the cursor if it's valid, otherwise we'll start from the beginning
 			if cur, err := ngmodels.DecodeGroupCursor(query.ContinueToken); err == nil {
 				cursor = cur
 			}
+		}
+
+		// The fullpath is looked up before the list query is built because both share the session.
+		if query.SortByFullpath && cursor.NamespaceUID != "" {
+			fullpath, err := lookupCursorFolderFullpath(sess, query, cursor)
+			if err != nil {
+				return err
+			}
+			cursor.FolderFullpath = fullpath
+		}
+
+		q, groupsSet, err := st.buildListAlertRulesQuery(sess, query)
+		if err != nil {
+			return err
 		}
 
 		// Build group cursor condition
@@ -943,6 +952,43 @@ func (st DBstore) ListAlertRulesByGroup(ctx context.Context, query *ngmodels.Lis
 		return nil
 	})
 	return result, nextToken, err
+}
+
+// lookupCursorFolderFullpath resolves the stored folder_fullpath of the group a continue
+// token points at. Continue tokens never carry the fullpath, because it is computed with
+// the service identity and can include titles of folders hidden from the caller.
+func lookupCursorFolderFullpath(sess *db.Session, query *ngmodels.ListAlertRulesExtendedQuery, c ngmodels.GroupCursor) (string, error) {
+	if len(query.NamespaceUIDs) > 0 && !slices.Contains(query.NamespaceUIDs, c.NamespaceUID) {
+		return "", nil
+	}
+
+	var sql string
+	var args []any
+	if ngmodels.IsNoGroupRuleGroup(c.RuleGroup) {
+		parsed, err := ngmodels.ParseNoRuleGroup(c.RuleGroup)
+		if err != nil {
+			return "", err
+		}
+		sql = "SELECT COALESCE(MAX(folder_fullpath), '') FROM alert_rule WHERE org_id = ? AND namespace_uid = ? AND uid = ?"
+		args = []any{query.OrgID, c.NamespaceUID, parsed.GetRuleUID()}
+	} else {
+		sql = "SELECT COALESCE(MAX(folder_fullpath), '') FROM alert_rule WHERE org_id = ? AND namespace_uid = ? AND rule_group = ?"
+		args = []any{query.OrgID, c.NamespaceUID, c.RuleGroup}
+	}
+
+	var fullpath string
+	if _, err := sess.SQL(sql, args...).Get(&fullpath); err != nil {
+		return "", err
+	}
+	if fullpath != "" {
+		return fullpath, nil
+	}
+
+	// The cursor's group may have been deleted or moved between pages; resume after its folder.
+	if _, err := sess.SQL("SELECT COALESCE(MAX(folder_fullpath), '') FROM alert_rule WHERE org_id = ? AND namespace_uid = ?", query.OrgID, c.NamespaceUID).Get(&fullpath); err != nil {
+		return "", err
+	}
+	return fullpath, nil
 }
 
 func buildGroupCursorCondition(sess *xorm.Session, c ngmodels.GroupCursor, orgID int64) (*xorm.Session, error) {
