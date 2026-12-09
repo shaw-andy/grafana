@@ -10,6 +10,19 @@ var (
 	ErrQueryNotFound        = errors.New("query in query history not found")
 	ErrStarredQueryNotFound = errors.New("starred query not found")
 	ErrQueryAlreadyStarred  = errors.New("query was already starred")
+	ErrQueriesTooLarge      = errors.New("queries exceed the maximum size allowed in query history")
+	ErrCommentTooLarge      = errors.New("comment exceeds the maximum size allowed in query history")
+	ErrQuotaExceeded        = errors.New("query history storage quota exceeded")
+)
+
+const (
+	// MaxQueryHistoryFieldBytes caps a single stored queries document or comment.
+	// Retention also deletes rows above this size, starred or not.
+	MaxQueryHistoryFieldBytes = 256 * 1024
+	// MaxQueryHistoryBytesPerUser caps the combined size of queries and comments a
+	// user keeps in query history. Starred rows are exempt from retention, so
+	// without this cap a user could grow the table without bound.
+	MaxQueryHistoryBytesPerUser = 64 * 1024 * 1024
 )
 
 // QueryHistory is the model for query history definitions
