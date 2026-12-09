@@ -461,6 +461,60 @@ func sanitizeData(data *simplejson.Json) {
 			target.Del("rawSql")
 		}
 	}
+
+	sanitizeTemplateVariables(data)
+}
+
+// sanitizeTemplateVariables removes the stored queries and definitions of a classic dashboard's
+// template variables. Constant variables keep their value in the query field, so their current
+// value and options are removed too.
+func sanitizeTemplateVariables(data *simplejson.Json) {
+	for _, variableObj := range data.Get("templating").Get("list").MustArray() {
+		variable := simplejson.NewFromAny(variableObj)
+		variable.Del("query")
+		variable.Del("definition")
+		if variable.Get("type").MustString() == "constant" {
+			variable.Del("current")
+			variable.Del("options")
+		}
+	}
+}
+
+// sanitizeVariablesV2 walks the whole v2 dashboard document because variables can be declared
+// at the top level as well as on rows and tabs nested anywhere in the layout.
+func sanitizeVariablesV2(node any) {
+	switch n := node.(type) {
+	case map[string]any:
+		if variables, ok := n["variables"].([]any); ok {
+			for _, variableObj := range variables {
+				sanitizeVariableV2(variableObj)
+			}
+		}
+		for _, child := range n {
+			sanitizeVariablesV2(child)
+		}
+	case []any:
+		for _, child := range n {
+			sanitizeVariablesV2(child)
+		}
+	}
+}
+
+func sanitizeVariableV2(variableObj any) {
+	variable, ok := variableObj.(map[string]any)
+	if !ok {
+		return
+	}
+	spec, ok := variable["spec"].(map[string]any)
+	if !ok {
+		return
+	}
+	delete(spec, "query")
+	delete(spec, "definition")
+	if variable["kind"] == "ConstantVariable" {
+		delete(spec, "current")
+		delete(spec, "options")
+	}
 }
 
 // sanitizeDataV2 removes query expression fields from a v2 dashboard's elements.
@@ -477,6 +531,8 @@ func sanitizeDataV2(data *simplejson.Json) {
 			dataQuerySpec.Del("rawSql")
 		}
 	}
+
+	sanitizeVariablesV2(data.Interface())
 }
 
 // isDashboardV2 returns true for dashboard API versions v2 and above.
