@@ -20,6 +20,11 @@ import { getMapLayerState } from './layers';
 // catches float drift without merging visually distinct points.
 const HIT_TOLERANCE_PX = 2;
 
+// Upper bound on features collected per layer for a single hover. Hover runs on
+// the main thread on every pointer move, so a dashboard with many points at one
+// spot must not make it walk or render the whole series.
+export const MAX_HOVER_FEATURES_PER_LAYER = 100;
+
 export const setTooltipListeners = (panel: GeomapPanel) => {
   panel.tooltipPointerMoveDebounced?.cancel();
 
@@ -77,6 +82,7 @@ export const pointerMoveListener = (evt: MapBrowserEvent, panel: GeomapPanel) =>
 
   const layers: GeomapLayerHover[] = [];
   const layerLookup = new Map<MapLayerState, GeomapLayerHover>();
+  const collected = new Map<GeomapLayerHover, Set<FeatureLike>>();
 
   // Compute the coordinate-space tolerance from the current map resolution.
   // Resolution is map units (meters in EPSG:3857) per pixel. Multiplying by
@@ -106,16 +112,26 @@ export const pointerMoveListener = (evt: MapBrowserEvent, panel: GeomapPanel) =>
 
       if (s) {
         let h = layerLookup.get(s);
-        if (!h) {
+        let hoverSeen = h && collected.get(h);
+        if (!h || !hoverSeen) {
           h = { layer: s, features: [] };
+          hoverSeen = new Set();
           layerLookup.set(s, h);
+          collected.set(h, hoverSeen);
           layers.push(h);
         }
+        const layerHover = h;
+        const seen = hoverSeen;
+        const add = (f: FeatureLike) => {
+          if (seen.size >= MAX_HOVER_FEATURES_PER_LAYER || seen.has(f)) {
+            return false;
+          }
+          seen.add(f);
+          layerHover.features.push(f);
+          return true;
+        };
 
-        // Only add if not already present
-        if (!h.features.some((f) => f === feature)) {
-          h.features.push(feature);
-        }
+        add(feature);
 
         // For WebGLPointsLayer, check for additional features at the same coordinates.
         // WebGL hit detection only returns the topmost feature at a pixel, so we
@@ -123,32 +139,33 @@ export const pointerMoveListener = (evt: MapBrowserEvent, panel: GeomapPanel) =>
         // pixel tolerance of the hit feature. This catches both exactly co-located
         // features (identical coordinates) and nearly co-located features that
         // differ due to floating-point imprecision from geocoding or lookup mode.
-        if (layer instanceof WebGLPointsLayer) {
+        if (layer instanceof WebGLPointsLayer && seen.size < MAX_HOVER_FEATURES_PER_LAYER) {
           const featureGeom = feature.getGeometry();
           if (featureGeom instanceof Point) {
             const featureCoords = featureGeom.getCoordinates();
             const source = layer.getSource() as VectorSource;
             let addedFeatures = false;
+            // Returning true stops the source iteration once the cap is reached.
             source.forEachFeature((otherFeature: FeatureLike) => {
-              // Ignore duplicates
-              if (otherFeature !== feature && !h.features.some((f) => f === otherFeature)) {
-                const otherGeom = otherFeature.getGeometry();
-                if (otherGeom instanceof Point) {
-                  const otherCoords = otherGeom.getCoordinates();
-                  // Check for co-located coordinates within the per-axis pixel
-                  // tolerance, matching the approach in isSegmentVisible
-                  const dx = Math.abs(otherCoords[0] - featureCoords[0]);
-                  const dy = Math.abs(otherCoords[1] - featureCoords[1]);
-                  if (dx <= tolerance && dy <= tolerance) {
-                    h.features.push(otherFeature);
-                    addedFeatures = true;
-                  }
+              if (otherFeature === feature || seen.has(otherFeature)) {
+                return undefined;
+              }
+              const otherGeom = otherFeature.getGeometry();
+              if (otherGeom instanceof Point) {
+                const otherCoords = otherGeom.getCoordinates();
+                // Check for co-located coordinates within the per-axis pixel
+                // tolerance, matching the approach in isSegmentVisible
+                const dx = Math.abs(otherCoords[0] - featureCoords[0]);
+                const dy = Math.abs(otherCoords[1] - featureCoords[1]);
+                if (dx <= tolerance && dy <= tolerance && add(otherFeature)) {
+                  addedFeatures = true;
                 }
               }
+              return seen.size >= MAX_HOVER_FEATURES_PER_LAYER ? true : undefined;
             });
             // If we found multiple features at the same coordinates, sort them by rowIndex
             if (addedFeatures) {
-              h.features.sort((a, b) => {
+              layerHover.features.sort((a, b) => {
                 const aIndex =
                   a.getProperties()['rowIndex'] !== undefined
                     ? Number(a.getProperties()['rowIndex'])
