@@ -12,9 +12,12 @@ import { isCurrentPath } from '../dashboards/scopeNavgiationUtils';
 import { writeRecentScope } from './recentScopesStorage';
 import {
   closeNodes,
+  createCacheMap,
   expandNodes,
+  getOwnEntry,
   getPathOfNode,
   insertPathNodesIntoTree,
+  isInheritedPropertyName,
   isNodeExpandable,
   isNodeSelectable,
   modifyTreeNodeAtPath,
@@ -71,8 +74,8 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
       opened: false,
       loadingNodeName: undefined,
 
-      nodes: {},
-      scopes: {},
+      nodes: createCacheMap(),
+      scopes: createCacheMap(),
 
       selectedScopes: [],
       appliedScopes: [],
@@ -88,14 +91,15 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
 
   // Loads a node from the API and adds it to the nodes cache
   public getScopeNode = async (scopeNodeId: string) => {
-    if (this.state.nodes[scopeNodeId]) {
-      return this.state.nodes[scopeNodeId];
+    const cachedNode = getOwnEntry(this.state.nodes, scopeNodeId);
+    if (cachedNode) {
+      return cachedNode;
     }
 
     try {
       const node = await this.apiClient.fetchScopeNode(scopeNodeId);
       if (node) {
-        this.updateState({ nodes: { ...this.state.nodes, [node.metadata.name]: node } });
+        this.updateState({ nodes: createCacheMap(this.state.nodes, { [node.metadata.name]: node }) });
       }
       return node;
     } catch (error) {
@@ -121,7 +125,7 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
     newVisited.add(scopeNodeId);
 
     const parentPath =
-      node.spec.parentName && node.spec.parentName !== ''
+      node.spec?.parentName && node.spec.parentName !== ''
         ? await this.getNodePath(node.spec.parentName, newVisited)
         : [];
 
@@ -141,8 +145,8 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
    */
   private async getPathForScope(scopeId: string, scopeNodeId?: string): Promise<ScopeNode[]> {
     // 1. Check if scope has defaultPath (preferred method)
-    const scope = this.state.scopes[scopeId];
-    if (scope?.spec.defaultPath && scope.spec.defaultPath.length > 0) {
+    const scope = getOwnEntry(this.state.scopes, scopeId);
+    if (scope?.spec?.defaultPath && scope.spec.defaultPath.length > 0) {
       // Batch fetch all nodes in defaultPath
       return await this.getScopeNodes(scope.spec.defaultPath);
     }
@@ -163,8 +167,8 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
     let nodePath: ScopeNode[];
 
     // Check if scope has defaultPath for optimized resolution
-    const scope = scopeId ? this.state.scopes[scopeId] : undefined;
-    if (scope?.spec.defaultPath && scope.spec.defaultPath.length > 0) {
+    const scope = getOwnEntry(this.state.scopes, scopeId);
+    if (scope?.spec?.defaultPath && scope.spec.defaultPath.length > 0) {
       // Use batch-fetched defaultPath (most efficient)
       nodePath = await this.getPathForScope(scopeId!, scopeNodeId);
     } else {
@@ -191,7 +195,10 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
         throw new Error(`Node ${scopeNodeId} not found in tree`);
       }
 
-      if (nodeToToggle.scopeNodeId !== '' && !isNodeExpandable(this.state.nodes[nodeToToggle.scopeNodeId])) {
+      if (
+        nodeToToggle.scopeNodeId !== '' &&
+        !isNodeExpandable(getOwnEntry(this.state.nodes, nodeToToggle.scopeNodeId))
+      ) {
         throw new Error(`Trying to expand node at id ${scopeNodeId} that is not expandable`);
       }
 
@@ -231,7 +238,10 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
         throw new Error(`Trying to filter node at path or id ${scopeNodeId} not found`);
       }
 
-      if (nodeToFilter.scopeNodeId !== '' && !isNodeExpandable(this.state.nodes[nodeToFilter.scopeNodeId])) {
+      if (
+        nodeToFilter.scopeNodeId !== '' &&
+        !isNodeExpandable(getOwnEntry(this.state.nodes, nodeToFilter.scopeNodeId))
+      ) {
         throw new Error(`Trying to filter node at id ${scopeNodeId} that is not expandable`);
       }
 
@@ -255,7 +265,7 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
 
     const childNodes = await this.apiClient.fetchNodes({ parent: treeNode.scopeNodeId, query });
 
-    const newNodes = { ...this.state.nodes };
+    const newNodes = createCacheMap(this.state.nodes);
 
     for (const node of childNodes) {
       newNodes[node.metadata.name] = node;
@@ -311,7 +321,7 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
    * @param scopeNodeId
    */
   public selectScope = async (scopeNodeId: string) => {
-    let scopeNode = this.state.nodes[scopeNodeId];
+    const scopeNode = getOwnEntry(this.state.nodes, scopeNodeId);
 
     if (!isNodeSelectable(scopeNode)) {
       throw new Error(`Trying to select node with id ${scopeNodeId} that is not selectable`);
@@ -325,14 +335,14 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
     this.apiClient.fetchScope(scopeNode.spec.linkId).then((scope) => {
       // We don't need to wait for the update here, so we can use then instead of await.
       if (scope) {
-        this.updateState({ scopes: { ...this.state.scopes, [scope.metadata.name]: scope } });
+        this.updateState({ scopes: createCacheMap(this.state.scopes, { [scope.metadata.name]: scope }) });
       }
     });
 
     // TODO: if we do global search we may not have a parent node loaded. We have the ID but there is not an API that
     //   would allow us to load scopeNode by ID right now so this can be undefined which means we skip the
     //   disableMultiSelect check.
-    const parentNode = this.state.nodes[scopeNode.spec.parentName!];
+    const parentNode = getOwnEntry(this.state.nodes, scopeNode.spec.parentName);
     const selectedScope = {
       scopeId: scopeNode.spec.linkId,
       scopeNodeId: scopeNode.metadata.name,
@@ -343,12 +353,13 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
     // something selected without knowing the parent so we default to assuming it's not the same parent.
     const sameParent =
       this.state.selectedScopes[0]?.scopeNodeId &&
-      this.state.nodes[this.state.selectedScopes[0].scopeNodeId]?.spec.parentName === scopeNode.spec.parentName;
+      getOwnEntry(this.state.nodes, this.state.selectedScopes[0].scopeNodeId)?.spec?.parentName ===
+        scopeNode.spec.parentName;
 
     if (
       !sameParent ||
       // Parent says we can only select one scope at a time.
-      parentNode?.spec.disableMultiSelect ||
+      parentNode?.spec?.disableMultiSelect ||
       // If nothing is selected yet we just add this one.
       this.state.selectedScopes.length === 0
     ) {
@@ -363,7 +374,7 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
    * @param scopeIdOrScopeNodeId This can be either a scopeId or a scopeNodeId.
    */
   public deselectScope = async (scopeIdOrScopeNodeId: string) => {
-    const node = this.state.nodes[scopeIdOrScopeNodeId];
+    const node = getOwnEntry(this.state.nodes, scopeIdOrScopeNodeId);
 
     // This is a bit complicated because there are multiple cases where we can deselect a scope without having enough
     // information.
@@ -380,13 +391,21 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
   };
 
   changeScopes = (scopeNames: string[], parentNodeId?: string, scopeNodeId?: string, redirectOnApply?: boolean) => {
+    if (scopeNodeId !== undefined && isInheritedPropertyName(scopeNodeId)) {
+      scopeNodeId = undefined;
+    }
+    if (parentNodeId !== undefined && isInheritedPropertyName(parentNodeId)) {
+      parentNodeId = undefined;
+    }
     return this.applyScopes(
-      scopeNames.map((id, index) => ({
-        scopeId: id,
-        // Only the first scope gets the scopeNodeId
-        scopeNodeId: index === 0 ? scopeNodeId : undefined,
-        parentNodeId,
-      })),
+      scopeNames
+        .filter((id) => !isInheritedPropertyName(id))
+        .map((id, index) => ({
+          scopeId: id,
+          // Only the first scope gets the scopeNodeId
+          scopeNodeId: index === 0 ? scopeNodeId : undefined,
+          parentNodeId,
+        })),
       redirectOnApply
     );
   };
@@ -426,8 +445,8 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
     const fetchedScopes = await this.apiClient.fetchMultipleScopes(scopes.map((s) => s.scopeId));
 
     // Fetch the scope node if it is not available
-    let newNodesState = { ...this.state.nodes };
-    let scopeNode = scopes[0]?.scopeNodeId ? this.state.nodes[scopes[0]?.scopeNodeId] : undefined;
+    let newNodesState = createCacheMap(this.state.nodes);
+    let scopeNode = getOwnEntry(this.state.nodes, scopes[0]?.scopeNodeId);
 
     if (!scopeNode && scopes[0]?.scopeNodeId) {
       scopeNode = await this.apiClient.fetchScopeNode(scopes[0]?.scopeNodeId);
@@ -436,7 +455,7 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
       }
     }
 
-    const newScopesState = { ...this.state.scopes };
+    const newScopesState = createCacheMap(this.state.scopes);
 
     // Validate API response is an array
     if (!Array.isArray(fetchedScopes)) {
@@ -453,10 +472,10 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
     // This makes the selector open instantly since all nodes are already cached
     // We only need the first scope since that's what's used for expansion
     const firstScope = fetchedScopes[0];
-    if (firstScope?.spec.defaultPath && firstScope.spec.defaultPath.length > 0) {
+    if (firstScope?.spec?.defaultPath && firstScope.spec.defaultPath.length > 0) {
       // Deduplicate and filter out already cached nodes
       const uniqueNodeIds = [...new Set(firstScope.spec.defaultPath)];
-      const nodesToFetch = uniqueNodeIds.filter((nodeId) => !this.state.nodes[nodeId]);
+      const nodesToFetch = uniqueNodeIds.filter((nodeId) => !getOwnEntry(this.state.nodes, nodeId));
 
       if (nodesToFetch.length > 0) {
         await this.getScopeNodes(nodesToFetch);
@@ -465,7 +484,7 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
 
     // Derive scopeNodeId, preferring defaultPath as the source of truth
     let scopeNodeId: string | undefined;
-    const defaultPath = firstScope?.spec.defaultPath || [];
+    const defaultPath = firstScope?.spec?.defaultPath || [];
 
     if (defaultPath.length > 1) {
       // Extract from defaultPath (most reliable source)
@@ -481,8 +500,7 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
       scopes[0] = { ...scopes[0], scopeNodeId };
     }
 
-    let scopeNodeForRedirect =
-      scopeNodeId != null ? (newNodesState[scopeNodeId] ?? this.state.nodes[scopeNodeId]) : undefined;
+    let scopeNodeForRedirect = getOwnEntry(newNodesState, scopeNodeId) ?? getOwnEntry(this.state.nodes, scopeNodeId);
 
     if (!scopeNodeForRedirect && scopeNodeId) {
       scopeNodeForRedirect = await this.apiClient.fetchScopeNode(scopeNodeId);
@@ -557,10 +575,11 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
     }
 
     // If the scopeNode isn't avilable, fetch it and add it to the nodes cache
-    if (this.state.selectedScopes[0]?.scopeNodeId && !this.state.nodes[this.state.selectedScopes[0].scopeNodeId]) {
-      const scopeNode = await this.apiClient.fetchScopeNode(this.state.selectedScopes[0].scopeNodeId);
+    const selectedScopeNodeId = this.state.selectedScopes[0]?.scopeNodeId;
+    if (selectedScopeNodeId && !getOwnEntry(this.state.nodes, selectedScopeNodeId)) {
+      const scopeNode = await this.apiClient.fetchScopeNode(selectedScopeNodeId);
       if (scopeNode) {
-        this.updateState({ nodes: { ...this.state.nodes, [scopeNode.metadata.name]: scopeNode } });
+        this.updateState({ nodes: createCacheMap(this.state.nodes, { [scopeNode.metadata.name]: scopeNode }) });
       }
     }
 
@@ -631,7 +650,7 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
 
   public searchAllNodes = async (query: string, limit: number) => {
     const scopeNodes = await this.apiClient.fetchNodes({ query, limit });
-    const newNodes = { ...this.state.nodes };
+    const newNodes = createCacheMap(this.state.nodes);
     for (const node of scopeNodes) {
       newNodes[node.metadata.name] = node;
     }
@@ -640,16 +659,17 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
   };
 
   public getScopeNodes = async (scopeNodeNames: string[]): Promise<ScopeNode[]> => {
-    const nodesMap: NodesMap = {};
+    const nodesMap: NodesMap = createCacheMap();
     // Get nodes that are already in the cache
     for (const name of scopeNodeNames) {
-      if (this.state.nodes[name]) {
-        nodesMap[name] = this.state.nodes[name];
+      const cachedNode = getOwnEntry(this.state.nodes, name);
+      if (cachedNode) {
+        nodesMap[name] = cachedNode;
       }
     }
 
     // Get nodes that are not in the cache
-    const nodesToFetch = scopeNodeNames.filter((name) => !nodesMap[name]);
+    const nodesToFetch = scopeNodeNames.filter((name) => !getOwnEntry(nodesMap, name));
 
     if (nodesToFetch.length > 0) {
       const nodes = await this.apiClient.fetchMultipleScopeNodes(nodesToFetch);
@@ -661,10 +681,12 @@ export class ScopesSelectorService extends ScopesServiceBase<ScopesSelectorServi
       }
     }
 
-    const newNodes = { ...this.state.nodes, ...nodesMap };
+    const newNodes = createCacheMap(this.state.nodes, nodesMap);
 
     // Return both caches and fetches nodes in the correct order
     this.updateState({ nodes: newNodes });
-    return scopeNodeNames.map((name) => nodesMap[name]).filter((node) => node !== undefined);
+    return scopeNodeNames
+      .map((name) => getOwnEntry(nodesMap, name))
+      .filter((node): node is ScopeNode => node !== undefined);
   };
 }

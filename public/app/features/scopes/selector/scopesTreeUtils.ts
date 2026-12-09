@@ -3,6 +3,25 @@ import { type ScopeNode } from '@grafana/data';
 import { type NodesMap, type TreeNode } from './types';
 
 /**
+ * Scope and scope node ids come from the URL and the API, so a name such as `constructor` or `__proto__` must never
+ * resolve to something the cache object inherits.
+ */
+export function isInheritedPropertyName(name: string): boolean {
+  return name in Object.prototype;
+}
+
+export function createCacheMap<T>(...sources: Array<Record<string, T>>): Record<string, T> {
+  return Object.assign(Object.create(null), ...sources);
+}
+
+export function getOwnEntry<T>(map: Record<string, T>, key: string | undefined): T | undefined {
+  if (key === undefined || !Object.prototype.hasOwnProperty.call(map, key)) {
+    return undefined;
+  }
+  return map[key];
+}
+
+/**
  * Creates a deep copy of the node tree with expanded prop set to false.
  */
 export function closeNodes(tree: TreeNode): TreeNode {
@@ -40,12 +59,12 @@ export function expandNodes(tree: TreeNode, path: string[]): TreeNode {
   return newTree;
 }
 
-export function isNodeExpandable(node: ScopeNode) {
-  return node.spec.nodeType === 'container';
+export function isNodeExpandable(node: ScopeNode | undefined) {
+  return node?.spec?.nodeType === 'container';
 }
 
-export function isNodeSelectable(node: ScopeNode) {
-  return node.spec.linkType === 'scope';
+export function isNodeSelectable(node: ScopeNode | undefined): node is ScopeNode {
+  return node?.spec?.linkType === 'scope';
 }
 
 export function getPathOfNode(scopeNodeId: string, nodes: NodesMap): string[] {
@@ -53,10 +72,10 @@ export function getPathOfNode(scopeNodeId: string, nodes: NodesMap): string[] {
     return [''];
   }
   const path = [scopeNodeId];
-  let parent = nodes[scopeNodeId]?.spec.parentName;
+  let parent = getOwnEntry(nodes, scopeNodeId)?.spec?.parentName;
   while (parent) {
     path.unshift(parent);
-    parent = nodes[parent]?.spec.parentName;
+    parent = getOwnEntry(nodes, parent)?.spec?.parentName;
   }
   path.unshift('');
   return path;
