@@ -233,12 +233,12 @@ export default class GraphiteQuery {
 
     // Use ref count to track circular references
     each(targetsByRefId, (t, id) => {
-      const regex = RegExp(`\#(${id})`, 'g');
+      // refIds are user-controlled, so they are matched literally rather than compiled into a RegExp
+      const reference = `#${id}`;
       let refCount = 0;
       each(targetsByRefId, (t2, id2) => {
         if (id2 !== id) {
-          const refMatches = t2.target.match(regex);
-          refCount += refMatches?.length ?? 0;
+          refCount += countOccurrences(t2.target ?? '', reference);
         }
       });
       t.refCount = refCount;
@@ -456,4 +456,14 @@ function switchCase(node: AstNode, functionString: string) {
     default:
       return node.value;
   }
+}
+
+function countOccurrences(text: string, search: string): number {
+  let count = 0;
+  let index = text.indexOf(search);
+  while (index !== -1) {
+    count++;
+    index = text.indexOf(search, index + search.length);
+  }
+  return count;
 }
