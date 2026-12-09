@@ -19,6 +19,10 @@ const (
 	recentHealthyDuration = 5 * time.Minute
 	// recentHealthyDuration defines how recent a health check must be to be considered "recent" when unhealthy
 	recentUnhealthyDuration = 1 * time.Minute
+	// healthCheckTimeout bounds a single remote connectivity test. Health checks run
+	// on the controllers' shared workers, so a remote that never answers must not
+	// hold a worker and stall every other repository or connection behind it.
+	healthCheckTimeout = 1 * time.Minute
 )
 
 // StatusPatcher defines the interface for updating repository status
@@ -271,7 +275,9 @@ func (hc *RepositoryHealthChecker) refreshHealth(ctx context.Context, repo repos
 		hc.healthMetricsRecorder.RecordHealthCheck("repository", outcome, time.Since(start).Seconds())
 	}()
 
-	res, err := hc.tester.Test(ctx, repo)
+	testCtx, cancel := context.WithTimeout(ctx, healthCheckTimeout)
+	res, err := hc.tester.Test(testCtx, repo)
+	cancel()
 	if err != nil {
 		outcome = utils.ErrorOutcome
 		logger.Error("failed to test repository", "error", err)

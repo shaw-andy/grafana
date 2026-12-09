@@ -180,7 +180,9 @@ func (hc *ConnectionHealthChecker) refreshHealth(ctx context.Context, conn *prov
 		hc.healthMetricsRecorder.RecordHealthCheck("connection", outcome, time.Since(start).Seconds())
 	}()
 
-	res, err := hc.tester.TestConnection(ctx, conn)
+	testCtx, cancel := context.WithTimeout(ctx, healthCheckTimeout)
+	res, err := hc.tester.TestConnection(testCtx, conn)
+	cancel()
 	if err != nil {
 		outcome = utils.ErrorOutcome
 		logger.Error("failed to test connection", "error", err)
