@@ -10,6 +10,7 @@ import (
 	"github.com/grafana/grafana/apps/provisioning/pkg/apis/auth"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -679,29 +680,52 @@ func TestAuthorizeCreateAllSupported(t *testing.T) {
 		mockAccess.AssertExpectations(t)
 	})
 
-	t.Run("instance sync target - checks create at root", func(t *testing.T) {
-		repo := &provisioning.Repository{
-			ObjectMeta: metav1.ObjectMeta{Name: "my-repo"},
-			Spec: provisioning.RepositorySpec{
-				Sync: provisioning.SyncOptions{Target: provisioning.SyncTargetTypeInstance},
-			},
+	for _, target := range []provisioning.SyncTargetType{
+		provisioning.SyncTargetTypeInstance,
+		provisioning.SyncTargetTypeFolderless,
+		"",
+	} {
+		isRepoAdminCheck := mock.MatchedBy(func(req authlib.CheckRequest) bool {
+			return req.Group == provisioning.GROUP &&
+				req.Resource == provisioning.RepositoryResourceInfo.GetName() &&
+				req.Verb == utils.VerbUpdate &&
+				req.Namespace == "default"
+		})
+		newRepo := func() *provisioning.Repository {
+			return &provisioning.Repository{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-repo", Namespace: "default"},
+				Spec: provisioning.RepositorySpec{
+					Sync: provisioning.SyncOptions{Target: target},
+				},
+			}
 		}
-		mockAccess := auth.NewMockAccessChecker(t)
 
-		for _, kind := range []schema.GroupVersionResource{DashboardResource, FolderResource} {
-			mockAccess.On("Check", mock.Anything, mock.MatchedBy(func(req authlib.CheckRequest) bool {
-				return req.Group == kind.Group &&
-					req.Resource == kind.Resource &&
-					req.Verb == utils.VerbCreate
-			}), "").Return(nil).Once()
-		}
+		t.Run(fmt.Sprintf("%q sync target - requires repository admin instead of a root create check", target), func(t *testing.T) {
+			mockAccess := auth.NewMockAccessChecker(t)
+			adminAccess := auth.NewMockAccessChecker(t)
+			mockAccess.On("WithFallbackRole", identity.RoleAdmin).Return(adminAccess).Once()
+			adminAccess.On("Check", mock.Anything, isRepoAdminCheck, "").Return(nil).Once()
 
-		authorizer := NewAuthorizer(repo, nil, mockAccess, authTestClients(t), false)
-		err := authorizer.AuthorizeCreateAllSupported(context.Background())
+			authorizer := NewAuthorizer(newRepo(), nil, mockAccess, authTestClients(t), false)
+			err := authorizer.AuthorizeCreateAllSupported(context.Background())
 
-		assert.NoError(t, err)
-		mockAccess.AssertExpectations(t)
-	})
+			assert.NoError(t, err)
+			mockAccess.AssertExpectations(t)
+			adminAccess.AssertExpectations(t)
+		})
+
+		t.Run(fmt.Sprintf("%q sync target - denied without repository admin", target), func(t *testing.T) {
+			mockAccess := auth.NewMockAccessChecker(t)
+			adminAccess := auth.NewMockAccessChecker(t)
+			mockAccess.On("WithFallbackRole", identity.RoleAdmin).Return(adminAccess).Once()
+			adminAccess.On("Check", mock.Anything, isRepoAdminCheck, "").Return(assert.AnError).Once()
+
+			authorizer := NewAuthorizer(newRepo(), nil, mockAccess, authTestClients(t), false)
+			err := authorizer.AuthorizeCreateAllSupported(context.Background())
+
+			assert.ErrorIs(t, err, assert.AnError)
+		})
+	}
 
 	t.Run("unauthorized on create - returns error", func(t *testing.T) {
 		repo := &provisioning.Repository{

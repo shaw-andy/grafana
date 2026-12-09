@@ -11,6 +11,7 @@ import (
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	"github.com/grafana/grafana/apps/provisioning/pkg/safepath"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 )
 
@@ -99,7 +100,8 @@ type Authorizer interface {
 
 	// AuthorizeCreateAllSupported checks if the current user has create permission
 	// on every supported provisioning resource type within the repository's target
-	// folder. For instance-scoped repositories the check runs against the root folder.
+	// folder. Instance and folderless repositories span every folder, so they
+	// require the admin-level permission to manage repositories instead.
 	AuthorizeCreateAllSupported(ctx context.Context) error
 
 	// AuthorizeDeleteAllSupported checks if the current user has delete permission
@@ -525,9 +527,18 @@ func (a *ProvisioningAuthorizer) AuthorizeReadAllSupported(ctx context.Context) 
 
 // AuthorizeCreateAllSupported checks if the current user has create permission
 // on every supported provisioning resource type within the repository's target
-// folder. For instance-scoped repositories the check runs against the root folder.
+// folder.
+//
+// Instance and folderless repositories have no target folder: they reach
+// resources in every folder of the organization. A create check with an empty
+// folder cannot express that, because RBAC resolves an empty parent on create
+// to the General folder. Those repositories instead require the admin-level
+// permission to manage repositories.
 func (a *ProvisioningAuthorizer) AuthorizeCreateAllSupported(ctx context.Context) error {
 	targetFolder := RootFolder(a.repo)
+	if targetFolder == "" {
+		return a.authorizeOrganizationWide(ctx)
+	}
 
 	for _, kind := range a.clients.SupportedResources() {
 		_, gvr, err := a.clients.ForKind(ctx, schema.GroupVersionKind{Group: kind.Group, Kind: kind.Kind})
@@ -543,6 +554,17 @@ func (a *ProvisioningAuthorizer) AuthorizeCreateAllSupported(ctx context.Context
 		}
 	}
 	return nil
+}
+
+// authorizeOrganizationWide checks the admin-only repositories:write action,
+// with the Admin role as fallback when RBAC is not explicitly set up.
+func (a *ProvisioningAuthorizer) authorizeOrganizationWide(ctx context.Context) error {
+	return a.access.WithFallbackRole(identity.RoleAdmin).Check(ctx, authlib.CheckRequest{
+		Verb:      utils.VerbUpdate,
+		Group:     provisioning.GROUP,
+		Resource:  provisioning.RepositoryResourceInfo.GetName(),
+		Namespace: a.repo.Namespace,
+	}, "")
 }
 
 // AuthorizeDeleteAllSupported checks if the current user has delete permission

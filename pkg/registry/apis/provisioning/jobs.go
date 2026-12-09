@@ -447,7 +447,8 @@ func (c *jobsConnector) authorizePushJob(ctx context.Context, repo repository.Re
 //
 // Delegates to the resources.Authorizer which checks:
 //  1. Read permission on all supported resource types at root level.
-//  2. Create permission on all supported resource types in the target folder.
+//  2. Create permission on all supported resource types in the target folder,
+//     or repository admin for instance and folderless repositories.
 func (c *jobsConnector) authorizeResourceJob(ctx context.Context, repo repository.Repository, cfg *provisioning.Repository, spec provisioning.JobSpec) error {
 	authorizer, err := c.newJobAuthorizer(ctx, repo, cfg)
 	if err != nil {
