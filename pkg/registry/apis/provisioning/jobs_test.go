@@ -453,11 +453,12 @@ func TestAuthorizeResourceJob(t *testing.T) {
 				return req.Verb == utils.VerbGet
 			}), "").Return(nil).Once()
 		}
-		for range resources.SupportedProvisioningResources {
-			accessMock.EXPECT().Check(mock.Anything, mock.MatchedBy(func(req authlib.CheckRequest) bool {
-				return req.Verb == utils.VerbCreate
-			}), "").Return(nil).Once()
-		}
+		accessMock.EXPECT().WithFallbackRole(identity.RoleAdmin).Return(accessMock).Once()
+		accessMock.EXPECT().Check(mock.Anything, mock.MatchedBy(func(req authlib.CheckRequest) bool {
+			return req.Verb == utils.VerbUpdate &&
+				req.Group == provisioning.GROUP &&
+				req.Resource == provisioning.RepositoryResourceInfo.GetName()
+		}), "").Return(nil).Once()
 
 		mockReader := repository.NewMockReader(t)
 
@@ -562,6 +563,7 @@ func TestAuthorizeMigrateJob(t *testing.T) {
 	// permission on every supported resource type.
 	t.Run("instance migration requires delete on all supported resources", func(t *testing.T) {
 		accessMock := auth.NewMockAccessChecker(t)
+		accessMock.EXPECT().WithFallbackRole(identity.RoleAdmin).Return(accessMock).Once()
 		accessMock.EXPECT().Check(mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 		mockReader := repository.NewMockReader(t)
@@ -574,8 +576,9 @@ func TestAuthorizeMigrateJob(t *testing.T) {
 
 	t.Run("instance migration with SkipResourceDeletion requires no delete permission", func(t *testing.T) {
 		accessMock := auth.NewMockAccessChecker(t)
+		accessMock.EXPECT().WithFallbackRole(identity.RoleAdmin).Return(accessMock).Once()
 		accessMock.EXPECT().Check(mock.Anything, mock.MatchedBy(func(req authlib.CheckRequest) bool {
-			return req.Verb == utils.VerbGet || req.Verb == utils.VerbCreate
+			return req.Verb == utils.VerbGet || req.Verb == utils.VerbUpdate
 		}), mock.Anything).Return(nil)
 
 		mockReader := repository.NewMockReader(t)
@@ -588,8 +591,9 @@ func TestAuthorizeMigrateJob(t *testing.T) {
 
 	t.Run("instance migration forbidden when delete is denied", func(t *testing.T) {
 		accessMock := auth.NewMockAccessChecker(t)
+		accessMock.EXPECT().WithFallbackRole(identity.RoleAdmin).Return(accessMock).Once()
 		accessMock.EXPECT().Check(mock.Anything, mock.MatchedBy(func(req authlib.CheckRequest) bool {
-			return req.Verb == utils.VerbGet || req.Verb == utils.VerbCreate
+			return req.Verb == utils.VerbGet || req.Verb == utils.VerbUpdate
 		}), mock.Anything).Return(nil)
 		accessMock.EXPECT().Check(mock.Anything, mock.MatchedBy(func(req authlib.CheckRequest) bool {
 			return req.Verb == utils.VerbDelete
