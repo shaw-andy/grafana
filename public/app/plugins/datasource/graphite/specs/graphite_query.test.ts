@@ -80,6 +80,49 @@ describe('Graphite query model', () => {
     });
   });
 
+  describe('when a saved reference id is compiled as a regular expression', () => {
+    // Long enough that an unescaped nested repetition backtracks well past the limit,
+    // and short enough that the failing run still finishes and reports the assertion.
+    const nestedRunLength = 27;
+    const renderLimitMs = 80;
+
+    function queriesWithAttack(refId: string, letter: string) {
+      const failingTarget = `#${letter.repeat(nestedRunLength)}!`;
+      ctx.target = { refId: 'C', target: 'scaleToSeconds(#A, 60)' };
+      ctx.targets = [
+        { refId: 'A', target: 'nested.query.count' },
+        { refId, target: 'servers.cpu' },
+        { refId: 'B', target: failingTarget },
+        ctx.target,
+      ];
+      ctx.queryModel = new GraphiteQuery(ctx.datasource, ctx.target, ctx.templateSrv);
+    }
+
+    it('still interpolates a series reference when another ref id is a failing nested repetition', () => {
+      queriesWithAttack('(a+)+x', 'a');
+      const started = performance.now();
+      ctx.queryModel.updateModelTarget(ctx.targets);
+      expect(ctx.queryModel.target.targetFull).toBe('scaleToSeconds(nested.query.count, 60)');
+      expect(performance.now() - started).toBeLessThan(renderLimitMs);
+    });
+
+    it('still interpolates a series reference when another ref id is a different failing nested repetition', () => {
+      queriesWithAttack('(c+)+z', 'c');
+      const started = performance.now();
+      ctx.queryModel.updateModelTarget(ctx.targets);
+      expect(ctx.queryModel.target.targetFull).toBe('scaleToSeconds(nested.query.count, 60)');
+      expect(performance.now() - started).toBeLessThan(renderLimitMs);
+    });
+
+    it('still interpolates a series reference when another ref id is not a valid regular expression', () => {
+      queriesWithAttack('(a', 'a');
+      const started = performance.now();
+      ctx.queryModel.updateModelTarget(ctx.targets);
+      expect(performance.now() - started).toBeLessThan(renderLimitMs);
+      expect(ctx.queryModel.target.targetFull).toBe('scaleToSeconds(nested.query.count, 60)');
+    });
+  });
+
   describe('when query seriesByTag and series ref', () => {
     beforeEach(() => {
       ctx.target = { refId: 'A', target: `group(seriesByTag('namespace=asd'), #A)` };
