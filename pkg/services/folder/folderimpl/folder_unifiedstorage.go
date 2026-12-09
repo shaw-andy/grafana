@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/dashboards/dashboardaccess"
 	dashboardsearch "github.com/grafana/grafana/pkg/services/dashboards/service/search"
 	"github.com/grafana/grafana/pkg/services/folder"
+	"github.com/grafana/grafana/pkg/services/publicdashboards"
 	"github.com/grafana/grafana/pkg/services/search/model"
 	"github.com/grafana/grafana/pkg/services/store/entity"
 	"github.com/grafana/grafana/pkg/storage/unified/resource"
@@ -638,15 +639,24 @@ func (s *Service) Delete(ctx context.Context, cmd *folder.DeleteFolderCommand) e
 			return folder.ErrInternal.Errorf("failed to fetch dashboards: %w", err)
 		}
 
-		dashboardUIDs := make([]string, len(hits.Hits))
-		for i, dashboard := range hits.Hits {
-			dashboardUIDs[i] = dashboard.Name
+		dashboardUIDs := make([]string, 0, len(hits.Hits))
+		for _, dashboard := range hits.Hits {
+			canWritePublic, err := s.accessControl.Evaluate(ctx, cmd.SignedInUser, accesscontrol.EvalPermission(
+				publicdashboards.ActionDashboardsPublicWrite,
+				dashboards.ScopeDashboardsProvider.GetResourceScopeUID(dashboard.Name),
+			))
+			if err != nil {
+				return err
+			}
 			err = s.dashboardK8sClient.Delete(ctx, dashboard.Name, cmd.OrgID, metav1.DeleteOptions{})
 			if err != nil {
 				return folder.ErrInternal.Errorf("failed to delete child dashboard: %w", err)
 			}
+			// Without public dashboard write, the share is left for the deleted-dashboards cleanup job.
+			if canWritePublic {
+				dashboardUIDs = append(dashboardUIDs, dashboard.Name)
+			}
 		}
-		// Delete all public dashboards in the folders
 		err = s.publicDashboardService.DeleteByDashboardUIDs(ctx, cmd.OrgID, dashboardUIDs)
 		if err != nil {
 			return folder.ErrInternal.Errorf("failed to delete public dashboards: %w", err)
