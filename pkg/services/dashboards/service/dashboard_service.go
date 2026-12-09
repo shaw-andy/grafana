@@ -1718,24 +1718,33 @@ func (dr *DashboardServiceImpl) DeleteInFolders(ctx context.Context, orgID int64
 		return folder.ErrInternal.Errorf("failed to fetch dashboards: %w", err)
 	}
 
-	dashboardUIDs := make([]string, 0, len(dashes))
-	for _, dashboard := range dashes {
-		dashboardUIDs = append(dashboardUIDs, dashboard.UID)
-	}
-
-	err = dr.publicDashboardService.DeleteByDashboardUIDs(ctx, orgID, dashboardUIDs)
-	if err != nil {
-		return err
-	}
-
 	for _, dash := range dashes {
-		errDel := dr.deleteDashboard(ctx, dash.ID, dash.UID, orgID, false)
-		if errDel != nil {
-			dr.log.Error("failed to delete dashboard inside folder", "dashboardUID", dash.UID, "folderUIDs", folderUIDs, "error", errDel)
+		canWritePublic, err := dr.ac.Evaluate(ctx, u, accesscontrol.EvalPermission(
+			publicdashboards.ActionDashboardsPublicWrite,
+			dashboards.ScopeDashboardsProvider.GetResourceScopeUID(dash.UID),
+		))
+		if err != nil {
+			return err
+		}
+
+		// The dashboard delete enforces the caller's dashboard delete permission, so the
+		// public share is only removed once that same dashboard is actually gone.
+		if err := dr.deleteDashboard(ctx, dash.ID, dash.UID, orgID, false); err != nil {
+			dr.log.Error("failed to delete dashboard inside folder", "dashboardUID", dash.UID, "folderUIDs", folderUIDs, "error", err)
+			return err
+		}
+
+		// Without public dashboard write, the share is left for the deleted-dashboards
+		// cleanup job instead of being removed on the caller's behalf.
+		if !canWritePublic {
+			continue
+		}
+		if err := dr.publicDashboardService.DeleteByDashboardUIDs(ctx, orgID, []string{dash.UID}); err != nil {
+			return err
 		}
 	}
 
-	return err
+	return nil
 }
 
 func (dr *DashboardServiceImpl) Kind() string { return entity.StandardKindDashboard }
