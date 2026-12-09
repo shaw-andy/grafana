@@ -15,6 +15,21 @@ import { type EdgeDatum, type GraphFrame, type NodeDatum, type NodeDatumFromEdge
 
 type Line = { x1: number; y1: number; x2: number; y2: number };
 
+const safeColorPattern = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgb|hsl)a?\([\d.%\s,/]+\)|[a-z]+)$/i;
+
+/**
+ * Colors come from query data and saved panel options and are used as SVG paint and CSS backgrounds, where a
+ * value such as url(...) makes the browser request that address with the viewer's cookies. Only plain color
+ * values are let through.
+ */
+export function getSafeColor(color: unknown, fallback: string): string {
+  if (typeof color !== 'string') {
+    return fallback;
+  }
+  const trimmed = color.trim();
+  return safeColorPattern.test(trimmed) ? trimmed : fallback;
+}
+
 /**
  * Makes line shorter while keeping its middle in the same place.
  * This is manly used to add some empty space between an edge line and its source and target nodes, to make it nicer.
