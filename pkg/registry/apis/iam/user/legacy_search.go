@@ -109,6 +109,10 @@ func (c *UserLegacySearchClient) Search(ctx context.Context, req *resourcepb.Res
 		Page:     int(req.Page),
 		SortOpts: legacySortOptions,
 
+		// Excluding in SQL keeps hidden users out of both the rows and TotalCount;
+		// filtering rows afterwards would still leak them through the count.
+		ExcludeHiddenUsers: true,
+
 		User: signedInUser,
 	}
 
@@ -164,10 +168,6 @@ func (c *UserLegacySearchClient) Search(ctx context.Context, req *resourcepb.Res
 	}
 
 	for _, u := range res.OrgUsers {
-		if c.isHiddenUser(u.Login, signedInUser) {
-			continue
-		}
-
 		cells := createCells(u, req.Fields)
 		list.Results.Rows = append(list.Results.Rows, &resourcepb.ResourceTableRow{
 			Key:   getResourceKey(u, req.Options.Key.Namespace),
@@ -177,18 +177,6 @@ func (c *UserLegacySearchClient) Search(ctx context.Context, req *resourcepb.Res
 
 	list.TotalHits = res.TotalCount
 	return list, nil
-}
-
-func (c *UserLegacySearchClient) isHiddenUser(login string, signedInUser identity.Requester) bool {
-	if login == "" || signedInUser.GetIsGrafanaAdmin() || login == signedInUser.GetUsername() {
-		return false
-	}
-
-	if _, hidden := c.cfg.HiddenUsers[login]; hidden {
-		return true
-	}
-
-	return false
 }
 
 func getResourceKey(item *org.OrgUserDTO, namespace string) *resourcepb.ResourceKey {
