@@ -53,6 +53,7 @@ import { getPanelIdForVizPanel } from '../utils/utils-panels';
 import { GRAFANA_DATASOURCE_REF } from './const';
 import { dataLayersToAnnotations } from './dataLayersToAnnotations';
 import { sceneVariablesSetToVariables } from './sceneVariablesSetToVariables';
+import { removeRequestsFromSnapshotFieldConfig, removeRequestsFromSnapshotOptions } from './snapshotPanelOptions';
 
 export function transformSceneToSaveModel(scene: DashboardScene, isSnapshot = false): Dashboard {
   const state = scene.state;
@@ -1025,6 +1026,21 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
       panel.links = [];
     }
   });
+
+  const removeRequestsFromPanels = (panels: Dashboard['panels']) => {
+    panels?.forEach((panel) => {
+      if ('options' in panel) {
+        panel.options = removeRequestsFromSnapshotOptions(panel.options);
+      }
+      if ('fieldConfig' in panel) {
+        panel.fieldConfig = removeRequestsFromSnapshotFieldConfig(panel.fieldConfig);
+      }
+      if ('panels' in panel) {
+        removeRequestsFromPanels(panel.panels);
+      }
+    });
+  };
+  removeRequestsFromPanels(result.panels);
 
   // Remove annotation queries, attach snapshotData: [] for backwards compatibility
   if (result.annotations) {

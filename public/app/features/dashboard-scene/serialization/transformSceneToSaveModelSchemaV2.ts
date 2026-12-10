@@ -71,6 +71,7 @@ import { type DSReferencesMapping } from './DashboardSceneSerializer';
 import { transformV1ToV2AnnotationQuery } from './annotations';
 import { sceneVariablesSetToSchemaV2Variables } from './sceneVariablesSetToVariables';
 import { buildTimeSettingsSpec } from './shared/timeSettings';
+import { removeRequestsFromSnapshotFieldConfig, removeRequestsFromSnapshotOptions } from './snapshotPanelOptions';
 import { colorIdEnumToColorIdV2, transformCursorSynctoEnum } from './transformToV2TypesUtils';
 // FIXME: This is temporary to avoid creating partial types for all the new schema, it has some performance implications, but it's fine for now
 type DeepPartial<T> = T extends object
@@ -818,6 +819,23 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
     Object.entries(spec.elements).map(([key, element]) => {
       if ('links' in element) {
         element.links = [];
+      }
+      if (element.kind === 'Panel') {
+        const vizConfig = element.spec.vizConfig;
+        element = {
+          ...element,
+          spec: {
+            ...element.spec,
+            vizConfig: {
+              ...vizConfig,
+              spec: {
+                ...vizConfig.spec,
+                options: removeRequestsFromSnapshotOptions(vizConfig.spec.options),
+                fieldConfig: removeRequestsFromSnapshotFieldConfig(vizConfig.spec.fieldConfig),
+              },
+            },
+          },
+        };
       }
       return [key, element];
     })
