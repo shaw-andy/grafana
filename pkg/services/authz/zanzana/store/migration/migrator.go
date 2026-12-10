@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
+	"unicode"
 
 	openfgaconfig "github.com/openfga/openfga/pkg/server/config"
 	"github.com/openfga/openfga/pkg/storage/migrate"
@@ -15,7 +18,6 @@ import (
 	"github.com/grafana/grafana/pkg/services/sqlstore"
 	"github.com/grafana/grafana/pkg/services/sqlstore/migrator"
 	"github.com/grafana/grafana/pkg/setting"
-	"github.com/grafana/grafana/pkg/util"
 	"github.com/grafana/grafana/pkg/util/xorm"
 )
 
@@ -205,80 +207,170 @@ func openDB(engine, uri string) (*sql.DB, error) {
 	return nil, err
 }
 
-// constructPostgresConnStrForOpenFGA parses a PostgreSQL connection string into a map of key-value pairs
-// parses into a format like
-// postgresql://grafana:password@127.0.0.1:5432/grafana?sslmode=disable&lock_timeout=2s&statement_timeout=10s
+// constructPostgresConnStrForOpenFGA converts the connection string Grafana
+// already computed (and uses for its own sessions) into the URL form OpenFGA's
+// migrator requires, e.g.
+// postgresql://grafana:password@127.0.0.1:5432/grafana?sslmode=require&lock_timeout=2s&statement_timeout=10s
+//
+// Every setting of the effective connection string is carried over, including
+// sslmode and certificate parameters supplied through the database URL query,
+// so the migration session negotiates TLS exactly like the main store.
 func constructPostgresConnStrForOpenFGA(grafanaDBCfg *sqlstore.DatabaseConfig) string {
-	var host, port, user, password, dbname, sslmode string
+	connStr := grafanaDBCfg.ConnectionString
 
-	// If individual fields are populated, use them directly
-	if grafanaDBCfg.Host != "" && grafanaDBCfg.User != "" && grafanaDBCfg.Name != "" {
-		// Parse host and port from the Host field (which might contain both)
-		addr, err := util.SplitHostPortDefault(grafanaDBCfg.Host, "127.0.0.1", "5432")
-		if err != nil {
-			// If parsing fails, use the host as-is and assume default port
-			addr = util.NetworkAddress{Host: grafanaDBCfg.Host, Port: "5432"}
+	var opts map[string]string
+	var err error
+	if strings.HasPrefix(connStr, "postgres://") || strings.HasPrefix(connStr, "postgresql://") {
+		var u *url.URL
+		if u, err = url.Parse(connStr); err == nil {
+			q := u.Query()
+			if q.Get("sslmode") == "" {
+				q.Set("sslmode", "require")
+			}
+			setDefaultTimeouts(q)
+			u.RawQuery = q.Encode()
+			return u.String()
 		}
-		host = addr.Host
-		port = addr.Port
-		user = grafanaDBCfg.User
-		password = grafanaDBCfg.Pwd
-		dbname = grafanaDBCfg.Name
-		sslmode = grafanaDBCfg.SslMode
+		opts = map[string]string{}
 	} else {
-		// Parse from connection string (test environment case)
-		// Connection string format: "user=grafanatest password=grafanatest host=127.0.0.1 port=5432 dbname=grafanatest sslmode=disable"
-		connStr := grafanaDBCfg.ConnectionString
-		parts := strings.Fields(connStr)
+		opts, err = parsePostgresKeywordValueConnStr(connStr)
+	}
+	if err != nil {
+		// Grafana's own migrations would already have rejected this string; never
+		// let a malformed value downgrade the session to cleartext.
+		opts["sslmode"] = "verify-full"
+	}
 
-		// Set defaults
+	host, port := opts["host"], opts["port"]
+	if host == "" {
 		host = "127.0.0.1"
+	}
+	if port == "" {
 		port = "5432"
-		sslmode = "disable"
+	}
 
-		for _, part := range parts {
-			if strings.Contains(part, "=") {
-				kv := strings.SplitN(part, "=", 2)
-				if len(kv) == 2 {
-					key, value := kv[0], kv[1]
-					switch key {
-					case "host":
-						host = value
-					case "port":
-						port = value
-					case "user":
-						user = value
-					case "password":
-						password = value
-					case "dbname":
-						dbname = value
-					case "sslmode":
-						sslmode = value
-					}
-				}
+	u := &url.URL{
+		Scheme: "postgresql",
+		User:   url.UserPassword(opts["user"], opts["password"]),
+		Path:   "/" + opts["dbname"],
+	}
+
+	q := url.Values{}
+	if strings.HasPrefix(host, "/") {
+		q.Set("host", host)
+		q.Set("port", port)
+	} else {
+		u.Host = net.JoinHostPort(host, port)
+	}
+
+	for k, v := range opts {
+		switch k {
+		case "host", "port", "user", "password", "dbname":
+			continue
+		}
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	// lib/pq, which Grafana uses for its own sessions, treats an empty sslmode
+	// as require. pgx would instead reject it, or default to prefer when absent.
+	if q.Get("sslmode") == "" {
+		q.Set("sslmode", "require")
+	}
+	setDefaultTimeouts(q)
+	u.RawQuery = q.Encode()
+
+	return u.String()
+}
+
+func setDefaultTimeouts(q url.Values) {
+	if q.Get("lock_timeout") == "" {
+		q.Set("lock_timeout", "2s")
+	}
+	if q.Get("statement_timeout") == "" {
+		q.Set("statement_timeout", "10s")
+	}
+}
+
+// parsePostgresKeywordValueConnStr parses a libpq keyword/value connection
+// string with the same rules as lib/pq: values may be single-quoted, backslash
+// escapes the next character, and a repeated keyword overrides earlier ones.
+// On error, the settings parsed so far are returned along with the error.
+func parsePostgresKeywordValueConnStr(connStr string) (map[string]string, error) {
+	opts := make(map[string]string)
+	s := []rune(connStr)
+	i := 0
+	next := func() (rune, bool) {
+		if i >= len(s) {
+			return 0, false
+		}
+		r := s[i]
+		i++
+		return r, true
+	}
+	skipSpaces := func() (rune, bool) {
+		r, ok := next()
+		for ok && unicode.IsSpace(r) {
+			r, ok = next()
+		}
+		return r, ok
+	}
+
+	for {
+		r, ok := skipSpaces()
+		if !ok {
+			return opts, nil
+		}
+
+		var key, val []rune
+		for !unicode.IsSpace(r) && r != '=' {
+			key = append(key, r)
+			if r, ok = next(); !ok {
+				break
 			}
 		}
+		if r != '=' {
+			r, ok = skipSpaces()
+		}
+		if !ok || r != '=' {
+			return opts, fmt.Errorf("missing %q after %q in connection string", "=", string(key))
+		}
+
+		if r, ok = skipSpaces(); !ok {
+			opts[string(key)] = ""
+			return opts, nil
+		}
+
+		if r != '\'' {
+			for !unicode.IsSpace(r) {
+				if r == '\\' {
+					if r, ok = next(); !ok {
+						return opts, errors.New("missing character after backslash in connection string")
+					}
+				}
+				val = append(val, r)
+				if r, ok = next(); !ok {
+					break
+				}
+			}
+		} else {
+		quoted:
+			for {
+				if r, ok = next(); !ok {
+					return opts, errors.New("unterminated quoted value in connection string")
+				}
+				switch r {
+				case '\'':
+					break quoted
+				case '\\':
+					if r, ok = next(); !ok {
+						return opts, errors.New("unterminated quoted value in connection string")
+					}
+				}
+				val = append(val, r)
+			}
+		}
+
+		opts[string(key)] = string(val)
 	}
-
-	// Construct the connection string with proper host:port format
-	connectionStr := fmt.Sprintf("postgresql://%s:%s@%s:%s/%s",
-		user, password, host, port, dbname)
-
-	// Build query parameters - always include sslmode and timeouts
-	queryParams := fmt.Sprintf("sslmode=%s&lock_timeout=2s&statement_timeout=10s", sslmode)
-
-	// Only add SSL certificate parameters if they are not empty
-	if grafanaDBCfg.ClientCertPath != "" {
-		queryParams += fmt.Sprintf("&sslcert=%s", grafanaDBCfg.ClientCertPath)
-	}
-	if grafanaDBCfg.ClientKeyPath != "" {
-		queryParams += fmt.Sprintf("&sslkey=%s", grafanaDBCfg.ClientKeyPath)
-	}
-	if grafanaDBCfg.CaCertPath != "" {
-		queryParams += fmt.Sprintf("&sslrootcert=%s", grafanaDBCfg.CaCertPath)
-	}
-
-	finalConnStr := connectionStr + "?" + queryParams
-
-	return finalConnStr
 }
