@@ -208,7 +208,9 @@ func allowedNode(node sqlparser.SQLNode) (b bool) {
 		return
 
 	case *sqlparser.With:
-		return
+		// Recursive CTEs let a short query keep every intermediate row of an
+		// unbounded number of steps in memory, outside the cell limits.
+		return v == nil || !v.Recursive
 
 	case *sqlparser.Where:
 		return
