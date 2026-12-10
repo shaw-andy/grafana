@@ -60,6 +60,34 @@ type deleteUserQuery struct {
 
 func (q deleteUserQuery) Validate() error { return nil }
 
+type deleteUserSessionsQuery struct {
+	sqltemplate.SQLTemplate
+	SessionTable string
+	UserID       int64
+}
+
+func (q deleteUserSessionsQuery) Validate() error { return nil }
+
+// deleteUserSessions removes every login session of the user so that sessions
+// issued before a credential change cannot keep authenticating.
+func deleteUserSessions(dbHelper *legacysql.LegacyDatabaseHelper, sess *db.Session, userID int64) error {
+	for _, table := range []string{"user_auth_token", "user_external_session"} {
+		query := deleteUserSessionsQuery{
+			SQLTemplate:  sqltemplate.New(dbHelper.DialectForDriver()),
+			SessionTable: dbHelper.Table(table),
+			UserID:       userID,
+		}
+		rawSQL, err := renderUserQuery(deleteUserSessionsTemplate, query)
+		if err != nil {
+			return err
+		}
+		if _, err := sess.Exec(append([]any{rawSQL}, query.GetArgs()...)...); err != nil {
+			return fmt.Errorf("revoke sessions of user %d: %w", userID, err)
+		}
+	}
+	return nil
+}
+
 func (ss *sqlStore) Insert(ctx context.Context, cmd *user.User) (int64, error) {
 	dbHelper, err := ss.sql(ctx)
 	if err != nil {
@@ -431,6 +459,12 @@ func (ss *sqlStore) Update(ctx context.Context, cmd *user.UpdateUserCommand) err
 		}
 		if _, err := sess.Exec(append([]any{rawSQL}, query.GetArgs()...)...); err != nil {
 			return handleSQLError(dbHelper.DB.GetDialect(), err)
+		}
+
+		if cmd.Password != nil {
+			if err := deleteUserSessions(dbHelper, sess, cmd.UserID); err != nil {
+				return err
+			}
 		}
 
 		if cmd.IsGrafanaAdmin != nil && !*cmd.IsGrafanaAdmin {

@@ -82,6 +82,16 @@ func TestTemplates(t *testing.T) {
 					},
 				},
 			},
+			deleteUserSessionsTemplate: {
+				{
+					Name: "auth_tokens",
+					Data: &deleteUserSessionsQuery{
+						SQLTemplate:  queryTemplate(),
+						SessionTable: dbHelper.Table("user_auth_token"),
+						UserID:       42,
+					},
+				},
+			},
 			getUserTemplate: {
 				{
 					Name: "by_id",
