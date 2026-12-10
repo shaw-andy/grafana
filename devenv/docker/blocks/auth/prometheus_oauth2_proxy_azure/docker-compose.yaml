@@ -4,7 +4,7 @@
     command: --config /oauth2-proxy.cfg
     # command: [
     #   "--provider=azure",
-    #   "--cookie-secret=SECRETSECRET1234",
+    #   "--cookie-secret=<generated cookie secret>",
     #   "--client-id=<azure client id>",
     #   "--client-secret=<azure client secret>",
     #   "--azure-tenant=<azure tenant id>",
