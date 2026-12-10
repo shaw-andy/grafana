@@ -67,6 +67,10 @@ export const ThemeVisualizationColorsInputSchema = z.object({
 
 export type ThemeVisualizationColorsInput = z.infer<typeof ThemeVisualizationColorsInputSchema>;
 
+const HEX_COLOR_REGEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const FUNCTIONAL_COLOR_REGEX = /^(?:rgba?|hsla?)\([\w\s.,%/+-]*\)$/i;
+const COLOR_KEYWORD_REGEX = /^[a-z][a-z0-9-]*$/i;
+
 /**
  * @internal
  */
@@ -119,11 +123,7 @@ export function createVisualizationColors(
       return realColor;
     }
 
-    if (colorName[0] === '#') {
-      return colorName;
-    }
-
-    if (colorName.indexOf('rgb') > -1) {
+    if (HEX_COLOR_REGEX.test(colorName) || FUNCTIONAL_COLOR_REGEX.test(colorName)) {
       return colorName;
     }
 
@@ -133,7 +133,13 @@ export function createVisualizationColors(
       return nativeColor;
     }
 
-    return colorName;
+    // Callers interpolate the result into CSS (gradients, backgrounds), so anything
+    // that is not a single color token must not be passed through.
+    if (COLOR_KEYWORD_REGEX.test(colorName)) {
+      return colorName;
+    }
+
+    return FALLBACK_COLOR;
   };
 
   return {
