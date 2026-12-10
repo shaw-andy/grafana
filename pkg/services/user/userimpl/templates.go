@@ -22,6 +22,7 @@ func mustTemplate(filename string) *template.Template {
 
 var (
 	deleteUserTemplate                     = mustTemplate("delete_user.sql")
+	deleteUserSessionsTemplate             = mustTemplate("delete_user_sessions.sql")
 	getUserTemplate                        = mustTemplate("get_user.sql")
 	getSignedInUserTemplate                = mustTemplate("get_signed_in_user.sql")
 	countUsersTemplate                     = mustTemplate("count_users.sql")

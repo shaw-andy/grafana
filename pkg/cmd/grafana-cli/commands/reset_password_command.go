@@ -49,6 +49,7 @@ func resetPasswordCommand(c utils.CommandLine, runner server.Runner) error {
 	if err == nil {
 		logger.Infof("\n")
 		logger.Infof("Admin password changed successfully %s", color.GreenString("✔"))
+		return nil
 	}
 
 	if errors.Is(err, ErrAdminCannotBeFound) {
@@ -64,9 +65,10 @@ func resetPasswordCommand(c utils.CommandLine, runner server.Runner) error {
 		for _, u := range admins {
 			logger.Infof("\t Username: %s ID: %d\n", u.Login, u.ID)
 		}
+		return nil
 	}
 
-	return nil
+	return err
 }
 
 func resetPassword(adminId int64, password user.Password, userSvc user.Service) error {
