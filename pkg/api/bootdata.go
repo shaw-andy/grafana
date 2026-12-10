@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/licensing"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginsettings"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginstore"
+	"github.com/grafana/grafana/pkg/services/publicdashboards"
 	dashboardkind "github.com/grafana/grafana/pkg/services/store/kind/dashboard"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/tsdb/grafanads"
@@ -651,9 +652,13 @@ func (hs *HTTPServer) getEnabledOAuthProviders(ctx context.Context) map[string]a
 }
 
 func (hs *HTTPServer) publicDashFilterUsedDataSources(c *contextmodel.ReqContext, allDataSources []*datasources.DataSource) ([]*datasources.DataSource, error) {
-	_, dash, err := hs.publicDashboardsService.FindPublicDashboardAndDashboardByAccessToken(c.Req.Context(), c.PublicDashboardAccessToken)
+	pubdash, dash, err := hs.publicDashboardsService.FindEnabledPublicDashboardAndDashboardByAccessToken(c.Req.Context(), c.PublicDashboardAccessToken)
 	if err != nil {
 		return nil, err
+	}
+	// The datasources were loaded for the request's org; refuse if the share no longer belongs to it.
+	if pubdash.OrgId != c.GetOrgID() {
+		return nil, publicdashboards.ErrPublicDashboardNotFound.Errorf("public dashboard does not belong to the request org")
 	}
 
 	payload, err := dash.Data.Encode()

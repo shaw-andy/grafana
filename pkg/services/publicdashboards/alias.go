@@ -61,10 +61,11 @@ var (
 	ErrInvalidAccessToken      = models.ErrInvalidAccessToken
 	ErrInternalServerError     = models.ErrInternalServerError
 
-	SetPublicDashboardAccessToken    = api.SetPublicDashboardAccessToken
-	SetPublicDashboardOrgIdOnContext = api.SetPublicDashboardOrgIdOnContext
-	CountPublicDashboardRequest      = api.CountPublicDashboardRequest
-	RequiresExistingAccessToken      = api.RequiresExistingAccessToken
+	SetPublicDashboardAccessToken      = api.SetPublicDashboardAccessToken
+	SetPublicDashboardOrgIdOnContext   = api.SetPublicDashboardOrgIdOnContext
+	SetEnabledPublicDashboardOnContext = api.SetEnabledPublicDashboardOnContext
+	CountPublicDashboardRequest        = api.CountPublicDashboardRequest
+	RequiresExistingAccessToken        = api.RequiresExistingAccessToken
 
 	NewFakePublicDashboardMiddleware     = publicdashboards.NewFakePublicDashboardMiddleware
 	NewFakePublicDashboardService        = publicdashboards.NewFakePublicDashboardService

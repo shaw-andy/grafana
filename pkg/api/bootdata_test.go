@@ -867,7 +867,8 @@ func TestIntegrationHTTPServer_GetFrontendSettings_publicDashboardDataSourceFilt
 	dash.OrgID = 1
 
 	mockPubDashService := &publicdashboards.FakePublicDashboardService{}
-	mockPubDashService.On("FindPublicDashboardAndDashboardByAccessToken", mock.Anything, "test-token").Return(nil, dash, nil)
+	pubdash := &publicdashboards.PublicDashboard{OrgId: 1, AccessToken: "test-token", IsEnabled: true}
+	mockPubDashService.On("FindEnabledPublicDashboardAndDashboardByAccessToken", mock.Anything, "test-token").Return(pubdash, dash, nil)
 	hs.publicDashboardsService = mockPubDashService
 
 	m.UseMiddleware(func(next http.Handler) http.Handler {
