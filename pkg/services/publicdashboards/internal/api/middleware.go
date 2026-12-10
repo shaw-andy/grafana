@@ -28,6 +28,26 @@ func SetPublicDashboardOrgIdOnContext(publicDashboardService publicdashboards.Se
 	}
 }
 
+// SetEnabledPublicDashboardOnContext marks the request as a public dashboard view and sets its orgId only when the
+// access token resolves to a public dashboard that may currently be viewed. Tokens of disabled shares, or of email
+// shares while email sharing is unavailable, leave the context untouched.
+func SetEnabledPublicDashboardOnContext(publicDashboardService publicdashboards.Service) func(c *contextmodel.ReqContext) {
+	return func(c *contextmodel.ReqContext) {
+		accessToken, ok := web.Params(c.Req)[":accessToken"]
+		if !ok || !validation.IsValidAccessToken(accessToken) {
+			return
+		}
+
+		pubdash, _, err := publicDashboardService.FindEnabledPublicDashboardAndDashboardByAccessToken(c.Req.Context(), accessToken)
+		if err != nil || pubdash == nil {
+			return
+		}
+
+		c.OrgID = pubdash.OrgId
+		c.PublicDashboardAccessToken = pubdash.AccessToken
+	}
+}
+
 // SetPublicDashboardAccessToken Adds public dashboard flag on context
 func SetPublicDashboardAccessToken(c *contextmodel.ReqContext) {
 	c.PublicDashboardAccessToken = web.Params(c.Req)[":accessToken"]

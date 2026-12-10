@@ -199,8 +199,7 @@ func (hs *HTTPServer) registerRoutes() {
 		// anonymous view public dashboard
 		r.Get("/public-dashboards/:accessToken",
 			hs.PublicDashboardsApi.Middleware.HandleView,
-			publicdashboards.SetPublicDashboardAccessToken,
-			publicdashboards.SetPublicDashboardOrgIdOnContext(hs.PublicDashboardsApi.PublicDashboardService),
+			publicdashboards.SetEnabledPublicDashboardOnContext(hs.PublicDashboardsApi.PublicDashboardService),
 			publicdashboards.CountPublicDashboardRequest(),
 			hs.Index,
 		)
@@ -208,8 +207,7 @@ func (hs *HTTPServer) registerRoutes() {
 		r.Get("/bootdata/:accessToken",
 			reqNoAuth,
 			hs.PublicDashboardsApi.Middleware.HandleView,
-			publicdashboards.SetPublicDashboardAccessToken,
-			publicdashboards.SetPublicDashboardOrgIdOnContext(hs.PublicDashboardsApi.PublicDashboardService),
+			publicdashboards.SetEnabledPublicDashboardOnContext(hs.PublicDashboardsApi.PublicDashboardService),
 			publicdashboards.CountPublicDashboardRequest(),
 			hs.GetBootdata,
 		)
