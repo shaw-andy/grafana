@@ -174,6 +174,7 @@ func TestIntegration_TryTokenRefresh(t *testing.T) {
 				env.sessionService.On("GetExternalSession", mock.Anything, int64(1)).Return(&auth.ExternalSession{
 					ID:           1,
 					UserID:       1,
+					AuthModule:   login.GenericOAuthModule,
 					AccessToken:  unexpiredTokenWithIDToken.AccessToken,
 					RefreshToken: unexpiredTokenWithIDToken.RefreshToken,
 					ExpiresAt:    unexpiredTokenWithIDToken.Expiry,
@@ -204,6 +205,7 @@ func TestIntegration_TryTokenRefresh(t *testing.T) {
 				env.sessionService.On("GetExternalSession", mock.Anything, int64(1)).Return(&auth.ExternalSession{
 					ID:           1,
 					UserID:       1,
+					AuthModule:   login.GenericOAuthModule,
 					AccessToken:  expiredToken.AccessToken,
 					RefreshToken: "",
 					ExpiresAt:    expiredToken.Expiry,
@@ -224,6 +226,7 @@ func TestIntegration_TryTokenRefresh(t *testing.T) {
 				env.sessionService.On("GetExternalSession", mock.Anything, int64(1)).Return(&auth.ExternalSession{
 					ID:           1,
 					UserID:       1,
+					AuthModule:   login.GenericOAuthModule,
 					AccessToken:  unexpiredTokenWithIDToken.AccessToken,
 					RefreshToken: unexpiredTokenWithIDToken.RefreshToken,
 					ExpiresAt:    unexpiredTokenWithIDToken.Expiry,
@@ -244,6 +247,7 @@ func TestIntegration_TryTokenRefresh(t *testing.T) {
 				env.sessionService.On("GetExternalSession", mock.Anything, int64(1)).Return(&auth.ExternalSession{
 					ID:           1,
 					UserID:       1,
+					AuthModule:   login.GenericOAuthModule,
 					AccessToken:  expiredToken.AccessToken,
 					RefreshToken: expiredToken.RefreshToken,
 					ExpiresAt:    expiredToken.Expiry,
@@ -268,6 +272,7 @@ func TestIntegration_TryTokenRefresh(t *testing.T) {
 				env.sessionService.On("GetExternalSession", mock.Anything, int64(1)).Return(&auth.ExternalSession{
 					ID:           1,
 					UserID:       1234,
+					AuthModule:   login.GenericOAuthModule,
 					AccessToken:  unexpiredTokenWithIDToken.AccessToken,
 					RefreshToken: unexpiredTokenWithIDToken.RefreshToken,
 					ExpiresAt:    unexpiredTokenWithIDToken.Expiry,
@@ -296,7 +301,7 @@ func TestIntegration_TryTokenRefresh(t *testing.T) {
 				env.sessionService.On("GetExternalSession", mock.Anything, int64(1)).Return(&auth.ExternalSession{
 					ID:           1,
 					UserID:       1,
-					AuthModule:   login.RenderModule,
+					AuthModule:   login.GenericOAuthModule,
 					AccessToken:  expiredToken.AccessToken,
 					RefreshToken: expiredToken.RefreshToken,
 					ExpiresAt:    expiredToken.Expiry,
@@ -673,6 +678,7 @@ func TestIntegration_GetCurrentOAuthToken(t *testing.T) {
 				env.sessionService.On("GetExternalSession", mock.Anything, int64(1)).Return(&auth.ExternalSession{
 					ID:           1,
 					UserID:       1,
+					AuthModule:   login.GenericOAuthModule,
 					AccessToken:  expiredToken.AccessToken,
 					RefreshToken: expiredToken.RefreshToken,
 					ExpiresAt:    expiredToken.Expiry,
