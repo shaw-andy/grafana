@@ -70,8 +70,13 @@ afterEach(() => {
 });
 
 describe('Rules group tests', () => {
-  function renderRulesGroup(namespace: CombinedRuleNamespace, group: CombinedRuleGroup, expandAll = false) {
-    return render(<RulesGroup group={group} namespace={namespace} expandAll={expandAll} viewMode={'grouped'} />, {
+  function renderRulesGroup(
+    namespace: CombinedRuleNamespace,
+    group: CombinedRuleGroup,
+    expandAll = false,
+    viewMode: 'grouped' | 'list' = 'grouped'
+  ) {
+    return render(<RulesGroup group={group} namespace={namespace} expandAll={expandAll} viewMode={viewMode} />, {
       historyOptions: { initialEntries: ['/alerting/list'] },
     });
   }
@@ -246,6 +251,72 @@ describe('Rules group tests', () => {
       renderRulesGroup(namespace, virtualGroup, true);
       expect(await screen.findByText('FirstRule')).toBeInTheDocument();
       expect(await screen.findByText('SecondRule')).toBeInTheDocument();
+    });
+  });
+
+  describe('JSON array folder titles', () => {
+    const folderTitle = '[{}]';
+
+    beforeEach(() => {
+      mockUseHasRuler(true, GRAFANA_RULER_CONFIG);
+      mockFolderApi(server).folder('json-folder', mockFolder({ uid: 'json-folder', canSave: false }));
+    });
+
+    function namespaceFor(group: CombinedRuleGroup): CombinedRuleNamespace {
+      return {
+        name: folderTitle,
+        rulesSource: 'grafana',
+        groups: [group],
+      };
+    }
+
+    it('renders the folder title as text on a grouped rule group', async () => {
+      const group: CombinedRuleGroup = {
+        name: 'TestGroup',
+        rules: [
+          mockCombinedRule({
+            rulerRule: mockGrafanaRulerRule({ namespace_uid: 'json-folder' }),
+          }),
+        ],
+        totals: {},
+      };
+
+      renderRulesGroup(namespaceFor(group), group);
+
+      expect(await screen.findByRole('heading', { level: 3, name: '[{}] > TestGroup' })).toBeInTheDocument();
+    });
+
+    it('renders the folder title as text in the flat alert list', async () => {
+      const group: CombinedRuleGroup = {
+        name: 'TestGroup',
+        rules: [
+          mockCombinedRule({
+            rulerRule: mockGrafanaRulerRule({ namespace_uid: 'json-folder' }),
+          }),
+        ],
+        totals: {},
+      };
+
+      renderRulesGroup(namespaceFor(group), group, false, 'list');
+
+      expect(await screen.findByRole('heading', { level: 3, name: '[{}]' })).toBeInTheDocument();
+    });
+
+    it('renders the folder title as text for the virtual ungrouped bucket', async () => {
+      const group: CombinedRuleGroup = {
+        name: MERGED_UNGROUPED_GROUP_NAME,
+        rules: [
+          mockCombinedRule({
+            name: 'FirstRule',
+            rulerRule: mockGrafanaRulerRule({ namespace_uid: 'json-folder', uid: 'first-uid' }),
+          }),
+        ],
+        totals: {},
+      };
+
+      renderRulesGroup(namespaceFor(group), group);
+
+      expect(await screen.findByRole('heading', { level: 3, name: '[{}] > Ungrouped' })).toBeInTheDocument();
     });
   });
 });

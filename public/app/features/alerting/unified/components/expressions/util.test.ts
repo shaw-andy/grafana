@@ -144,6 +144,50 @@ describe('decodeGrafanaNamespace', () => {
     expect(decodeGrafanaNamespace(cloudNamespace)).toHaveProperty('name', `["parentUID","my_rule_namespace"]`);
     expect(decodeGrafanaNamespace(cloudNamespace)).toHaveProperty('parents', []);
   });
+
+  // A Grafana folder full path is stored unchanged when the title has no slash.
+  // JSON.parse of that title can yield non-strings. Those must not be returned:
+  // the breadcrumb and the legacy alert list render this value as a React child.
+  it.each(['[{}]', '[{ }]', '[{"not":"text"},"Alerts"]', '["parent",{"a":1}]', '[1]', '[true]', '[["nested"]]'])(
+    'keeps the original Grafana title when a JSON element is not a string: %s',
+    (title) => {
+      const grafanaNamespace: CombinedRuleNamespace = {
+        name: title,
+        rulesSource: GRAFANA_RULES_SOURCE_NAME,
+        groups: [
+          {
+            name: 'group1',
+            rules: [],
+            totals: {},
+          },
+        ],
+      };
+
+      expect(decodeGrafanaNamespace(grafanaNamespace)).toEqual({
+        name: title,
+        parents: [],
+      });
+    }
+  );
+
+  it('does not parse a cloud namespace that is a JSON array of objects', () => {
+    const cloudNamespace: CombinedRuleNamespace = {
+      name: '[{}]',
+      rulesSource: mockDataSource(),
+      groups: [
+        {
+          name: 'Prom group',
+          rules: [],
+          totals: {},
+        },
+      ],
+    };
+
+    expect(decodeGrafanaNamespace(cloudNamespace)).toEqual({
+      name: '[{}]',
+      parents: [],
+    });
+  });
 });
 
 describe('encodeGrafanaNamespace', () => {
