@@ -35,6 +35,12 @@ type Password struct {
 func (c *Password) AuthenticatePassword(ctx context.Context, r *authn.Request, username, password string) (*authn.Identity, error) {
 	ctx, span := c.tracer.Start(ctx, "authn.password.AuthenticatePassword")
 	defer span.End()
+	// Logins are capped at the same width as login_attempt.username; recording
+	// a failure for a longer name would store an attacker-chosen string of any size.
+	if loginattempt.UsernameTooLong(username) {
+		return nil, errPasswordAuthFailed.Errorf("username exceeds maximum length")
+	}
+
 	r.SetMeta(authn.MetaKeyUsername, username)
 
 	ok, err := c.loginAttempts.Validate(ctx, username)
