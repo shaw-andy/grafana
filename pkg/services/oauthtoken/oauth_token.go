@@ -125,12 +125,22 @@ func (o *Service) GetCurrentOAuthToken(ctx context.Context, usr identity.Request
 
 	tokenRefreshMetadata.ExternalSessionID = externalSession.ID
 
+	// The refresh token belongs to the provider that issued this external session,
+	// so the provider must come from the session itself and never from another login row.
+	sessionAuthModule := externalSession.AuthModule
+	if !strings.HasPrefix(sessionAuthModule, "oauth_") {
+		ctxLogger.Warn("The external session's auth provider is not oauth",
+			"authmodule", sessionAuthModule)
+		return nil
+	}
+
 	authInfo, err := o.AuthInfoService.GetAuthInfo(ctx, &login.GetAuthInfoQuery{
-		UserId: userID,
+		UserId:     userID,
+		AuthModule: sessionAuthModule,
 	})
 	if err != nil {
 		if errors.Is(err, user.ErrUserNotFound) {
-			ctxLogger.Warn("No AuthInfo found for user", "userID", userID)
+			ctxLogger.Warn("No AuthInfo found for user", "userID", userID, "authmodule", sessionAuthModule)
 			return nil
 		}
 
@@ -139,13 +149,7 @@ func (o *Service) GetCurrentOAuthToken(ctx context.Context, usr identity.Request
 	}
 
 	tokenRefreshMetadata.AuthID = authInfo.AuthId
-	tokenRefreshMetadata.AuthModule = authInfo.AuthModule
-
-	if !strings.HasPrefix(tokenRefreshMetadata.AuthModule, "oauth_") {
-		ctxLogger.Warn("The specified user's auth provider is not oauth",
-			"authmodule", tokenRefreshMetadata.AuthModule)
-		return nil
-	}
+	tokenRefreshMetadata.AuthModule = sessionAuthModule
 
 	persistedToken = buildOAuthTokenFromExternalSession(externalSession)
 
@@ -266,6 +270,12 @@ func (o *Service) TryTokenRefresh(ctx context.Context, usr identity.Requester, t
 				return
 			}
 			ctxLogger.Error("Failed to fetch external session", "error", err)
+			return
+		}
+
+		if externalSession.AuthModule != tokenRefreshMetadata.AuthModule {
+			ctxLogger.Warn("External session belongs to a different auth provider; skipping token refresh",
+				"authmodule", tokenRefreshMetadata.AuthModule, "sessionAuthModule", externalSession.AuthModule)
 			return
 		}
 
