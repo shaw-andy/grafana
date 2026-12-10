@@ -75,11 +75,21 @@ export function getLogLevel(line: string): LogLevel {
   return level;
 }
 
+// Keys come from log data, so only own entries may match; inherited names like `__proto__` or
+// `constructor` would otherwise resolve to non-string values.
+function lookupOwnLevel(table: Record<string, LogLevel>, key: string): LogLevel | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 export function getLogLevelFromKey(key: string | number): LogLevel {
-  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
-  const level = LogLevel[key.toString().toLowerCase() as keyof typeof LogLevel];
+  const normalizedKey = key.toString().toLowerCase();
+  const level = lookupOwnLevel(LogLevel, normalizedKey);
   if (level !== undefined) {
     return level;
+  }
+  if (normalizedKey in LogLevel) {
+    // An inherited name is not a level, but the line did carry one, so it is unknown rather than unspecified.
+    return LogLevel.unknown;
   }
   if (typeof key === 'string') {
     // The level did not match any entry of LogLevel. It might be unknown or a numeric level.
@@ -87,10 +97,10 @@ export function getLogLevelFromKey(key: string | number): LogLevel {
     // Safety check to confirm that we're parsing a number and not a number with a string.
     // For example `parseInt('1abcd', 10)` outputs 1
     if (key.length === numericLevel.toString().length) {
-      return NumericLogLevel[key] || LogLevel.unspecified;
+      return lookupOwnLevel(NumericLogLevel, key) || LogLevel.unspecified;
     }
   } else if (typeof key === 'number') {
-    return NumericLogLevel[key] || LogLevel.unspecified;
+    return lookupOwnLevel(NumericLogLevel, key.toString()) || LogLevel.unspecified;
   }
 
   return LogLevel.unspecified;
