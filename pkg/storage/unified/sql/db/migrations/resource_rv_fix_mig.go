@@ -144,15 +144,15 @@ func collectBadRecords(sess *xorm.Session, quoteFn func(string) string, gr group
 	query := fmt.Sprintf(`
 		SELECT %s, %s, %s, %s, %s, %s, %s, %s
 		FROM resource_history
-		WHERE %s = '%s' AND %s = '%s' AND resource_version < %d
+		WHERE %s = ? AND %s = ? AND resource_version < ?
 		ORDER BY resource_version ASC`,
 		quoteFn("guid"), quoteFn("namespace"), quoteFn("name"), quoteFn("resource_version"), quoteFn("action"),
 		quoteFn("folder"), quoteFn("group"), quoteFn("resource"),
-		quoteFn("group"), gr.group, quoteFn("resource"), gr.resource, rvFloor,
+		quoteFn("group"), quoteFn("resource"),
 	)
 
 	var rows []resourceHistoryRow
-	if err := sess.SQL(query).Find(&rows); err != nil {
+	if err := sess.SQL(query, gr.group, gr.resource, rvFloor).Find(&rows); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -162,16 +162,16 @@ func findRVCeiling(sess *xorm.Session, quoteFn func(string) string, mg *migrator
 	query := fmt.Sprintf(`
 		SELECT MIN(resource_version) AS rv FROM (
 			SELECT resource_version FROM resource_history
-			WHERE %s = '%s' AND %s = '%s' AND resource_version >= %d
+			WHERE %s = ? AND %s = ? AND resource_version >= ?
 			UNION
 			SELECT resource_version FROM resource
-			WHERE %s = '%s' AND %s = '%s' AND resource_version >= %d
+			WHERE %s = ? AND %s = ? AND resource_version >= ?
 		) AS combined`,
-		quoteFn("group"), gr.group, quoteFn("resource"), gr.resource, rvFloor,
-		quoteFn("group"), gr.group, quoteFn("resource"), gr.resource, rvFloor,
+		quoteFn("group"), quoteFn("resource"),
+		quoteFn("group"), quoteFn("resource"),
 	)
 
-	results, err := sess.SQL(query).Query()
+	results, err := sess.SQL(query, gr.group, gr.resource, rvFloor, gr.group, gr.resource, rvFloor).Query()
 	if err != nil {
 		return 0, err
 	}
@@ -254,17 +254,17 @@ func findBlockingRVs(sess *xorm.Session, quoteFn func(string) string, gr groupRe
 	query := fmt.Sprintf(`
 		SELECT resource_version AS rv FROM (
 			SELECT resource_version FROM resource_history
-			WHERE %s = '%s' AND %s = '%s' AND resource_version >= %d AND resource_version < %d
+			WHERE %s = ? AND %s = ? AND resource_version >= ? AND resource_version < ?
 			UNION
 			SELECT resource_version FROM resource
-			WHERE %s = '%s' AND %s = '%s' AND resource_version >= %d AND resource_version < %d
+			WHERE %s = ? AND %s = ? AND resource_version >= ? AND resource_version < ?
 		) AS combined
 		ORDER BY rv ASC`,
-		quoteFn("group"), gr.group, quoteFn("resource"), gr.resource, fromRV, toRV,
-		quoteFn("group"), gr.group, quoteFn("resource"), gr.resource, fromRV, toRV,
+		quoteFn("group"), quoteFn("resource"),
+		quoteFn("group"), quoteFn("resource"),
 	)
 
-	rows, err := sess.SQL(query).Query()
+	rows, err := sess.SQL(query, gr.group, gr.resource, fromRV, toRV, gr.group, gr.resource, fromRV, toRV).Query()
 	if err != nil {
 		return nil, err
 	}
@@ -326,13 +326,13 @@ func fetchHistoryRVsBatch(sess *xorm.Session, quoteFn func(string) string, gr gr
 	query := fmt.Sprintf(`
 		SELECT resource_version AS rv
 		FROM resource_history
-		WHERE %s = '%s' AND %s = '%s' AND resource_version >= %d
+		WHERE %s = ? AND %s = ? AND resource_version >= ?
 		ORDER BY resource_version ASC
 		LIMIT %d`,
-		quoteFn("group"), gr.group, quoteFn("resource"), gr.resource, fromRV, limit,
+		quoteFn("group"), quoteFn("resource"), limit,
 	)
 
-	rows, err := sess.SQL(query).Query()
+	rows, err := sess.SQL(query, gr.group, gr.resource, fromRV).Query()
 	if err != nil {
 		return nil, err
 	}
@@ -353,14 +353,14 @@ func moveCeilingRecord(sess *xorm.Session, q func(string) string, gr groupResour
 	histQuery := fmt.Sprintf(`
 		SELECT %s, %s, %s, %s, %s, %s, %s
 		FROM resource_history
-		WHERE %s = '%s' AND %s = '%s' AND resource_version = %d`,
+		WHERE %s = ? AND %s = ? AND resource_version = ?`,
 		q("guid"), q("namespace"), q("name"), q("action"), q("resource_version"),
 		q("folder"), q("resource"),
-		q("group"), gr.group, q("resource"), gr.resource, oldRV,
+		q("group"), q("resource"),
 	)
 
 	var histRows []resourceHistoryRow
-	if err := sess.SQL(histQuery).Find(&histRows); err != nil {
+	if err := sess.SQL(histQuery, gr.group, gr.resource, oldRV).Find(&histRows); err != nil {
 		return fmt.Errorf("finding ceiling history records: %w", err)
 	}
 
@@ -370,13 +370,11 @@ func moveCeilingRecord(sess *xorm.Session, q func(string) string, gr groupResour
 		row.ResourceVersion = newRV
 		newKeyPath := parseKeyPath(row)
 
-		updateSQL := fmt.Sprintf(`
+		updateSQL := `
 			UPDATE resource_history
-			SET resource_version = %d, key_path = '%s'
-			WHERE guid = '%s'`,
-			newRV, newKeyPath, row.GUID,
-		)
-		if _, err := sess.Exec(updateSQL); err != nil {
+			SET resource_version = ?, key_path = ?
+			WHERE guid = ?`
+		if _, err := sess.Exec(updateSQL, newRV, newKeyPath, row.GUID); err != nil {
 			return fmt.Errorf("updating ceiling history record: %w", err)
 		}
 	}
@@ -385,11 +383,11 @@ func moveCeilingRecord(sess *xorm.Session, q func(string) string, gr groupResour
 	resUpdateSQL := fmt.Sprintf(`
 		UPDATE resource
 		SET resource_version = %d
-		WHERE %s = '%s' AND %s = '%s' AND resource_version = %d`,
+		WHERE %s = ? AND %s = ? AND resource_version = ?`,
 		newRV,
-		q("group"), gr.group, q("resource"), gr.resource, oldRV,
+		q("group"), q("resource"),
 	)
-	if _, err := sess.Exec(resUpdateSQL); err != nil {
+	if _, err := sess.Exec(resUpdateSQL, gr.group, gr.resource, oldRV); err != nil {
 		return fmt.Errorf("updating ceiling resource record: %w", err)
 	}
 
@@ -397,22 +395,22 @@ func moveCeilingRecord(sess *xorm.Session, q func(string) string, gr groupResour
 	prevHistSQL := fmt.Sprintf(`
 		UPDATE resource_history
 		SET previous_resource_version = %d
-		WHERE %s = '%s' AND %s = '%s' AND previous_resource_version = %d`,
+		WHERE %s = ? AND %s = ? AND previous_resource_version = ?`,
 		newRV,
-		q("group"), gr.group, q("resource"), gr.resource, oldRV,
+		q("group"), q("resource"),
 	)
-	if _, err := sess.Exec(prevHistSQL); err != nil {
+	if _, err := sess.Exec(prevHistSQL, gr.group, gr.resource, oldRV); err != nil {
 		return fmt.Errorf("updating previous_resource_version refs in history: %w", err)
 	}
 
 	prevResSQL := fmt.Sprintf(`
 		UPDATE resource
 		SET previous_resource_version = %d
-		WHERE %s = '%s' AND %s = '%s' AND previous_resource_version = %d`,
+		WHERE %s = ? AND %s = ? AND previous_resource_version = ?`,
 		newRV,
-		q("group"), gr.group, q("resource"), gr.resource, oldRV,
+		q("group"), q("resource"),
 	)
-	if _, err := sess.Exec(prevResSQL); err != nil {
+	if _, err := sess.Exec(prevResSQL, gr.group, gr.resource, oldRV); err != nil {
 		return fmt.Errorf("updating previous_resource_version refs in resource: %w", err)
 	}
 
@@ -437,11 +435,11 @@ func updatePrevRVRefs(sess *xorm.Session, q func(string) string, gr groupResourc
 	histSelectSQL := fmt.Sprintf(`
 		SELECT guid, previous_resource_version
 		FROM resource_history
-		WHERE %s = '%s' AND %s = '%s' AND previous_resource_version IN (%s)`,
-		q("group"), gr.group, q("resource"), gr.resource, inClause,
+		WHERE %s = ? AND %s = ? AND previous_resource_version IN (%s)`,
+		q("group"), q("resource"), inClause,
 	)
 
-	histResults, err := sess.SQL(histSelectSQL).Query()
+	histResults, err := sess.SQL(histSelectSQL, gr.group, gr.resource).Query()
 	if err != nil {
 		return fmt.Errorf("querying history prev RV refs: %w", err)
 	}
@@ -449,7 +447,7 @@ func updatePrevRVRefs(sess *xorm.Session, q func(string) string, gr groupResourc
 	if len(histResults) > 0 {
 		var caseClause strings.Builder
 		caseClause.WriteString("CASE guid")
-		guidList := make([]string, 0, len(histResults))
+		var caseArgs, guidArgs []any
 		for _, row := range histResults {
 			guid := string(row["guid"])
 			var prevRV int64
@@ -457,20 +455,21 @@ func updatePrevRVRefs(sess *xorm.Session, q func(string) string, gr groupResourc
 				return fmt.Errorf("parsing history previous_resource_version for guid %q: %w", guid, err)
 			}
 			if newRV, ok := rvMap[prevRV]; ok {
-				caseClause.WriteString(fmt.Sprintf(" WHEN '%s' THEN %d", guid, newRV))
-				guidList = append(guidList, fmt.Sprintf("'%s'", guid))
+				caseClause.WriteString(fmt.Sprintf(" WHEN ? THEN %d", newRV))
+				caseArgs = append(caseArgs, guid)
+				guidArgs = append(guidArgs, guid)
 			}
 		}
 		caseClause.WriteString(" END")
 
-		if len(guidList) > 0 {
+		if len(guidArgs) > 0 {
 			updateSQL := fmt.Sprintf(`
 				UPDATE resource_history
 				SET previous_resource_version = %s
 				WHERE guid IN (%s)`,
-				caseClause.String(), strings.Join(guidList, ", "),
+				caseClause.String(), placeholderList(len(guidArgs)),
 			)
-			if _, err := sess.Exec(updateSQL); err != nil {
+			if _, err := sess.Exec(append(append([]any{updateSQL}, caseArgs...), guidArgs...)...); err != nil {
 				return fmt.Errorf("updating history prev RV refs: %w", err)
 			}
 		}
@@ -480,11 +479,11 @@ func updatePrevRVRefs(sess *xorm.Session, q func(string) string, gr groupResourc
 	resSelectSQL := fmt.Sprintf(`
 		SELECT guid, previous_resource_version
 		FROM resource
-		WHERE %s = '%s' AND %s = '%s' AND previous_resource_version IN (%s)`,
-		q("group"), gr.group, q("resource"), gr.resource, inClause,
+		WHERE %s = ? AND %s = ? AND previous_resource_version IN (%s)`,
+		q("group"), q("resource"), inClause,
 	)
 
-	resResults, err := sess.SQL(resSelectSQL).Query()
+	resResults, err := sess.SQL(resSelectSQL, gr.group, gr.resource).Query()
 	if err != nil {
 		return fmt.Errorf("querying resource prev RV refs: %w", err)
 	}
@@ -492,7 +491,7 @@ func updatePrevRVRefs(sess *xorm.Session, q func(string) string, gr groupResourc
 	if len(resResults) > 0 {
 		var caseClause strings.Builder
 		caseClause.WriteString("CASE guid")
-		guidList := make([]string, 0, len(resResults))
+		var caseArgs, guidArgs []any
 		for _, row := range resResults {
 			guid := string(row["guid"])
 			var prevRV int64
@@ -500,20 +499,21 @@ func updatePrevRVRefs(sess *xorm.Session, q func(string) string, gr groupResourc
 				return fmt.Errorf("parsing resource previous_resource_version for guid %q: %w", guid, err)
 			}
 			if newRV, ok := rvMap[prevRV]; ok {
-				caseClause.WriteString(fmt.Sprintf(" WHEN '%s' THEN %d", guid, newRV))
-				guidList = append(guidList, fmt.Sprintf("'%s'", guid))
+				caseClause.WriteString(fmt.Sprintf(" WHEN ? THEN %d", newRV))
+				caseArgs = append(caseArgs, guid)
+				guidArgs = append(guidArgs, guid)
 			}
 		}
 		caseClause.WriteString(" END")
 
-		if len(guidList) > 0 {
+		if len(guidArgs) > 0 {
 			updateSQL := fmt.Sprintf(`
 				UPDATE resource
 				SET previous_resource_version = %s
 				WHERE guid IN (%s)`,
-				caseClause.String(), strings.Join(guidList, ", "),
+				caseClause.String(), placeholderList(len(guidArgs)),
 			)
-			if _, err := sess.Exec(updateSQL); err != nil {
+			if _, err := sess.Exec(append(append([]any{updateSQL}, caseArgs...), guidArgs...)...); err != nil {
 				return fmt.Errorf("updating resource prev RV refs: %w", err)
 			}
 		}
@@ -531,13 +531,18 @@ func updateHistoryRVs(sess *xorm.Session, batch []rvUpdateEntry) error {
 	rvCase.WriteString("CASE guid")
 	var keyPathCase strings.Builder
 	keyPathCase.WriteString("CASE guid")
-	guidList := make([]string, 0, len(batch))
+	rvArgs := make([]any, 0, len(batch))
+	keyPathArgs := make([]any, 0, len(batch)*2)
+	guidArgs := make([]any, 0, len(batch))
 
+	// Key paths contain stored folder and name values, so they are bound as
+	// parameters and never written into the SQL text.
 	for _, u := range batch {
-		quotedGUID := fmt.Sprintf("'%s'", u.guid)
-		rvCase.WriteString(fmt.Sprintf(" WHEN %s THEN %d", quotedGUID, u.newRV))
-		keyPathCase.WriteString(fmt.Sprintf(" WHEN %s THEN '%s'", quotedGUID, u.keyPath))
-		guidList = append(guidList, quotedGUID)
+		rvCase.WriteString(fmt.Sprintf(" WHEN ? THEN %d", u.newRV))
+		rvArgs = append(rvArgs, u.guid)
+		keyPathCase.WriteString(" WHEN ? THEN ?")
+		keyPathArgs = append(keyPathArgs, u.guid, u.keyPath)
+		guidArgs = append(guidArgs, u.guid)
 	}
 
 	rvCase.WriteString(" END")
@@ -547,10 +552,11 @@ func updateHistoryRVs(sess *xorm.Session, batch []rvUpdateEntry) error {
 		UPDATE resource_history
 		SET resource_version = %s, key_path = %s
 		WHERE guid IN (%s)`,
-		rvCase.String(), keyPathCase.String(), strings.Join(guidList, ", "),
+		rvCase.String(), keyPathCase.String(), placeholderList(len(batch)),
 	)
 
-	if _, err := sess.Exec(sql); err != nil {
+	args := append(append(append([]any{sql}, rvArgs...), keyPathArgs...), guidArgs...)
+	if _, err := sess.Exec(args...); err != nil {
 		return fmt.Errorf("updating resource_history records: %w", err)
 	}
 	return nil
@@ -563,12 +569,13 @@ func updateResourceRVs(sess *xorm.Session, batch []rvUpdateEntry) error {
 
 	var rvCase strings.Builder
 	rvCase.WriteString("CASE guid")
-	guidList := make([]string, 0, len(batch))
+	rvArgs := make([]any, 0, len(batch))
+	guidArgs := make([]any, 0, len(batch))
 
 	for _, u := range batch {
-		quotedGUID := fmt.Sprintf("'%s'", u.guid)
-		rvCase.WriteString(fmt.Sprintf(" WHEN %s THEN %d", quotedGUID, u.newRV))
-		guidList = append(guidList, quotedGUID)
+		rvCase.WriteString(fmt.Sprintf(" WHEN ? THEN %d", u.newRV))
+		rvArgs = append(rvArgs, u.guid)
+		guidArgs = append(guidArgs, u.guid)
 	}
 	rvCase.WriteString(" END")
 
@@ -576,11 +583,15 @@ func updateResourceRVs(sess *xorm.Session, batch []rvUpdateEntry) error {
 		UPDATE resource
 		SET resource_version = %s
 		WHERE guid IN (%s)`,
-		rvCase.String(), strings.Join(guidList, ", "),
+		rvCase.String(), placeholderList(len(batch)),
 	)
 
-	if _, err := sess.Exec(sql); err != nil {
+	if _, err := sess.Exec(append(append([]any{sql}, rvArgs...), guidArgs...)...); err != nil {
 		return fmt.Errorf("updating resource records: %w", err)
 	}
 	return nil
+}
+
+func placeholderList(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
