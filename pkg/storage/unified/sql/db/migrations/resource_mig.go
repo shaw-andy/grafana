@@ -357,33 +357,49 @@ func updateResourceHistoryKeyPath(sess *xorm.Session, rows []resourceHistoryRow)
 		return nil
 	}
 
-	guids := ""
+	for start := 0; start < len(updates); start += keyPathUpdateBatchSize {
+		end := min(start+keyPathUpdateBatchSize, len(updates))
+		if err := execKeyPathUpdate(sess, updates[start:end]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// keyPathUpdateBatchSize keeps the bound parameter count (3 per row) well below
+// the per-statement limits of the supported databases.
+const keyPathUpdateBatchSize = 100
+
+func execKeyPathUpdate(sess *xorm.Session, updates []resourceHistoryRow) error {
+	// Folder and name values come from stored objects, so the key paths and
+	// guids are always bound as parameters and never written into the SQL text.
+	// The query will look like this:
+	// UPDATE resource_history
+	// SET key_path = CASE WHEN guid = ? THEN ? WHEN guid = ? THEN ? ELSE key_path END
+	// WHERE guid IN (?, ?)
+	// AND key_path = '';
+	args := make([]any, 0, len(updates)*3)
 	var setCases strings.Builder
 	setCases.WriteString("CASE")
 	for _, row := range updates {
-		guids += fmt.Sprintf("'%s',", row.GUID)
-		setCases.WriteString(fmt.Sprintf(" WHEN guid = '%s' THEN '%s'", row.GUID, row.KeyPath))
+		setCases.WriteString(" WHEN guid = ? THEN ?")
+		args = append(args, row.GUID, row.KeyPath)
+	}
+	setCases.WriteString(" ELSE key_path END")
+
+	for _, row := range updates {
+		args = append(args, row.GUID)
 	}
 
-	guids = strings.TrimRight(guids, ",")
-	setCases.WriteString(" ELSE key_path END ")
-
-	// the query will look like this
-	// UPDATE resource_history
-	// SET key_path = CASE
-	//   WHEN guid = '1402de51-669b-4206-8a6c-005a00eee6e3' then 'unified/data/folder.grafana.app/folders/default/cf6lylpvls000c/1998492888241012800~created~'
-	//   WHEN guid = '8842cc56-f22b-45e1-82b1-99759cd443b3' then 'unified/data/dashboard.grafana.app/dashboards/default/adzvfhp/1998492902577144677~created~cf6lylpvls000c'
-	//   ELSE key_path END
-	// WHERE guid IN ('1402de51-669b-4206-8a6c-005a00eee6e3', '8842cc56-f22b-45e1-82b1-99759cd443b3')
-	// AND key_path = '';
 	sql := fmt.Sprintf(`
 	UPDATE resource_history
 	SET key_path = %s
 	WHERE guid IN (%s)
 	AND key_path = '';
-	`, setCases.String(), guids)
+	`, setCases.String(), placeholderList(len(updates)))
 
-	if _, err := sess.Exec(sql); err != nil {
+	if _, err := sess.Exec(append([]any{sql}, args...)...); err != nil {
 		return err
 	}
 
@@ -435,12 +451,12 @@ func getResourceHistoryRows(sess *xorm.Session, mg *migrator.Migrator, continueR
 	sql := fmt.Sprintf(`
 		SELECT %s
 		FROM resource_history
-		WHERE (resource_version > %d OR (resource_version = %d AND guid > '%s'))
+		WHERE (resource_version > ? OR (resource_version = ? AND guid > ?))
 		AND key_path = ''
 		ORDER BY resource_version ASC, guid ASC
 		LIMIT 1000;
-	`, cols, continueRow.ResourceVersion, continueRow.ResourceVersion, continueRow.GUID)
-	if err := sess.SQL(sql).Find(&rows); err != nil {
+	`, cols)
+	if err := sess.SQL(sql, continueRow.ResourceVersion, continueRow.ResourceVersion, continueRow.GUID).Find(&rows); err != nil {
 		return nil, err
 	}
 
