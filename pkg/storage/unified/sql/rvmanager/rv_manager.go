@@ -269,6 +269,16 @@ var readCommitted = &sql.TxOptions{
 	Isolation: sql.LevelReadCommitted,
 }
 
+// writeOpError marks a batch failure caused by one operation's WriteEventFunc,
+// as opposed to a failure of the shared transaction itself.
+type writeOpError struct {
+	index int
+	err   error
+}
+
+func (e *writeOpError) Error() string { return e.err.Error() }
+func (e *writeOpError) Unwrap() error { return e.err }
+
 func (m *ResourceVersionManager) execBatch(ctx context.Context, group, resource string, batch []writeOp) {
 	ctx, span := tracer.Start(ctx, "sql.resourceVersionManager.execBatch")
 	defer span.End()
@@ -280,7 +290,50 @@ func (m *ResourceVersionManager) execBatch(ctx context.Context, group, resource 
 		attribute.String("resource", resource),
 	)
 
-	var err error
+	batchTraceLink := trace.LinkFromContext(ctx)
+	notify := func(op writeOp, guid string, rv int64, err error) {
+		op.done <- writeOpResult{
+			guid:           guid,
+			rv:             rv,
+			err:            err,
+			batchTraceLink: batchTraceLink,
+		}
+	}
+
+	// Writes from unrelated callers share one transaction, so an error from one
+	// caller's write (a conflict, a duplicate name) must not fail the others.
+	// The failing write gets its error and is dropped; the remaining writes are
+	// retried in a fresh transaction, since the rollback discarded their work.
+	pending := batch
+	for len(pending) > 0 {
+		guids, rvs, err := m.execBatchTx(ctx, group, resource, pending)
+
+		var opErr *writeOpError
+		if err != nil && !sqlite.IsBusyOrLocked(err) && errors.As(err, &opErr) && opErr.index >= 0 && opErr.index < len(pending) {
+			span.AddEvent("batch_operation_isolated", trace.WithAttributes(
+				attribute.Int("operation_index", opErr.index),
+				attribute.Int("remaining", len(pending)-1),
+			))
+			notify(pending[opErr.index], "", 0, err)
+			remaining := make([]writeOp, 0, len(pending)-1)
+			remaining = append(remaining, pending[:opErr.index]...)
+			pending = append(remaining, pending[opErr.index+1:]...)
+			continue
+		}
+
+		for i := range pending {
+			notify(pending[i], guids[i], rvs[i], err)
+		}
+		return
+	}
+}
+
+// execBatchTx runs the given operations in one transaction and allocates their
+// resource versions. A failure of a single operation is returned as a
+// *writeOpError identifying that operation.
+func (m *ResourceVersionManager) execBatchTx(ctx context.Context, group, resource string, batch []writeOp) (guids []string, rvs []int64, err error) {
+	span := trace.SpanFromContext(ctx)
+
 	timer := prometheus.NewTimer(prometheus.ObserverFunc(func(v float64) {
 		status := "success"
 		if err != nil {
@@ -296,8 +349,6 @@ func (m *ResourceVersionManager) execBatch(ctx context.Context, group, resource 
 	var (
 		guidToRV          map[string]int64
 		guidToSnowflakeRV map[string]int64
-		guids             []string
-		rvs               []int64
 	)
 
 	runBatch := func() error {
@@ -321,7 +372,11 @@ func (m *ResourceVersionManager) execBatch(ctx context.Context, group, resource 
 						attribute.Int("operation_index", i),
 						attribute.String("error", err.Error()),
 					))
-					return err
+					// An expired batch deadline is not the operation's fault.
+					if ctx.Err() != nil {
+						return err
+					}
+					return &writeOpError{index: i, err: err}
 				}
 				guids[i] = guid
 			}
@@ -420,15 +475,7 @@ func (m *ResourceVersionManager) execBatch(ctx context.Context, group, resource 
 		span.AddEvent("batch_transaction_completed")
 	}
 
-	// notify the caller that the operations are done
-	for i := range batch {
-		batch[i].done <- writeOpResult{
-			guid:           guids[i],
-			rv:             rvs[i],
-			err:            err,
-			batchTraceLink: trace.LinkFromContext(ctx),
-		}
-	}
+	return guids, rvs, err
 }
 
 // takes a unix microsecond RV and transforms into a snowflake format. The timestamp is converted from microsecond to
