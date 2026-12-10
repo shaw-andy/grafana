@@ -8,6 +8,7 @@ import (
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/serverlock"
+	"github.com/grafana/grafana/pkg/services/loginattempt"
 	"github.com/grafana/grafana/pkg/setting"
 )
 
@@ -49,6 +50,10 @@ func (s *Service) Run(ctx context.Context) error {
 func (s *Service) Add(ctx context.Context, username, IPAddress string) error {
 	if s.cfg.DisableBruteForceLoginProtection || (s.cfg.DisableUsernameLoginProtection && s.cfg.DisableIPAddressLoginProtection) {
 		return nil
+	}
+
+	if loginattempt.UsernameTooLong(username) {
+		return loginattempt.ErrUsernameTooLong
 	}
 
 	_, err := s.store.CreateLoginAttempt(ctx, CreateLoginAttemptCommand{

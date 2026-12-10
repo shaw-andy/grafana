@@ -2,7 +2,24 @@ package loginattempt
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"unicode/utf8"
 )
+
+// MaxUsernameLength matches the width of login_attempt.username. SQLite does
+// not enforce the declared width, so it has to be checked before inserting.
+const MaxUsernameLength = 190
+
+var ErrUsernameTooLong = errors.New("username exceeds maximum length for login attempts")
+
+// UsernameTooLong reports whether username, as stored, exceeds MaxUsernameLength.
+func UsernameTooLong(username string) bool {
+	if len(username) <= MaxUsernameLength {
+		return false
+	}
+	return utf8.RuneCountInString(strings.ToLower(username)) > MaxUsernameLength
+}
 
 type Service interface {
 	// Add adds a new login attempt record for provided username
