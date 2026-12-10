@@ -160,6 +160,11 @@ type ParsedResource struct {
 	// The results from dry run
 	DryRunResponse *unstructured.Unstructured
 
+	// existingPinned makes Run write against Existing exactly as it was when
+	// the caller authorized it: no re-read, and no switching between create
+	// and update, so the write cannot land on an object that was not checked.
+	existingPinned bool
+
 	// When the value has been saved in the grafana database
 	Upsert *unstructured.Unstructured
 
@@ -412,6 +417,87 @@ func (f *ParsedResource) DryRun(ctx context.Context) error {
 	return err
 }
 
+// LoadExisting reads the live object with the same name, checks that this
+// repository may manage it, and sets Action to create or update accordingly.
+// It performs the existence check of DryRun without the dry-run write, so the
+// caller can authorize the correct verb even when the dry run is skipped.
+func (f *ParsedResource) LoadExisting(ctx context.Context) error {
+	if f.DryRunResponse != nil {
+		return nil // DryRun already loaded Existing and set Action
+	}
+	if f.Client == nil {
+		return fmt.Errorf("no client configured")
+	}
+
+	ctx, _, err := identity.WithProvisioningIdentity(ctx, f.Obj.GetNamespace())
+	if err != nil {
+		return err
+	}
+
+	existing, err := f.Client.Get(ctx, f.Obj.GetName(), metav1.GetOptions{})
+	switch {
+	case err == nil:
+		f.Existing = existing
+	case apierrors.IsNotFound(err):
+		f.Existing = nil
+	default:
+		return fmt.Errorf("get existing resource: %w", err)
+	}
+
+	requestingManager := utils.ManagerProperties{
+		Kind:     utils.ManagerKindRepo,
+		Identity: f.Repo.Name,
+	}
+	if err := CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), requestingManager); err != nil {
+		return err
+	}
+
+	if f.Existing == nil {
+		f.Action = provisioning.ResourceActionCreate
+		f.Obj.SetResourceVersion("")
+		return nil
+	}
+
+	f.Action = provisioning.ResourceActionUpdate
+	f.Meta.SetDeprecatedInternalID(0) // nolint:staticcheck
+	f.Obj.SetResourceVersion(f.Existing.GetResourceVersion())
+	return nil
+}
+
+// PinExisting is called right after authorization. It refuses when the stored
+// object is no longer the one that was authorized (different UID or
+// resourceVersion, or created/deleted since), and makes Run act only on that
+// object: it creates when Existing is nil and otherwise updates Existing with
+// its resourceVersion as a precondition, never falling back to the other action.
+func (f *ParsedResource) PinExisting(ctx context.Context) error {
+	if f.Client == nil {
+		return fmt.Errorf("no client configured")
+	}
+
+	ctx, _, err := identity.WithProvisioningIdentity(ctx, f.Obj.GetNamespace())
+	if err != nil {
+		return err
+	}
+
+	gr := f.GVR.GroupResource()
+	name := f.Obj.GetName()
+	current, err := f.Client.Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case err != nil && !apierrors.IsNotFound(err):
+		return fmt.Errorf("get existing resource: %w", err)
+	case f.Existing == nil && err == nil:
+		return apierrors.NewConflict(gr, name, errors.New("resource was created after it was authorized"))
+	case f.Existing != nil && err != nil:
+		return apierrors.NewConflict(gr, name, errors.New("resource was deleted after it was authorized"))
+	case f.Existing != nil && (current.GetUID() != f.Existing.GetUID() ||
+		current.GetResourceVersion() != f.Existing.GetResourceVersion()):
+		return apierrors.NewConflict(gr, name, errors.New("resource changed after it was authorized"))
+	}
+
+	f.existingPinned = true
+	return nil
+}
+
 func (f *ParsedResource) Run(ctx context.Context) error {
 	// FIXME: remove this check once we have better unit tests
 	if f.Client == nil {
@@ -489,7 +575,7 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 	}
 
 	// If we don't have existing resource from DryRun, fetch it now
-	if f.DryRunResponse == nil {
+	if f.DryRunResponse == nil && !f.existingPinned {
 		f.Existing, _ = f.Client.Get(actionsCtx, f.Obj.GetName(), metav1.GetOptions{})
 	}
 
@@ -499,7 +585,7 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 	}
 
 	// If we have already tried loading existing, start with create
-	if f.DryRunResponse != nil && f.Existing == nil {
+	if (f.DryRunResponse != nil || f.existingPinned) && f.Existing == nil {
 		f.Action = provisioning.ResourceActionCreate
 		createCtx, createSpan := tracing.Start(actionsCtx, "provisioning.resources.run_resource.create")
 		createSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
@@ -517,7 +603,7 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		// Only fall through to Update when the resource was already created.
 		// For validation, permission, or any other non-conflict errors, return immediately.
 		// Retrying with a different HTTP method won't help.
-		if !apierrors.IsAlreadyExists(err) {
+		if !apierrors.IsAlreadyExists(err) || f.existingPinned {
 			return err
 		}
 	}
@@ -559,7 +645,7 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 	}
 	updateSpan.End()
 
-	if apierrors.IsNotFound(err) {
+	if apierrors.IsNotFound(err) && !f.existingPinned {
 		f.Action = provisioning.ResourceActionCreate
 		// The resource was deleted between the read and the update. Clear the
 		// stale resourceVersion we carried for the update — create rejects it.

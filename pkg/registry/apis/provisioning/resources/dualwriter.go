@@ -376,6 +376,8 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 
 			return nil, fmt.Errorf("error running dryRun: %w", err)
 		}
+	} else if err := parsed.LoadExisting(ctx); err != nil {
+		return nil, fmt.Errorf("load existing resource: %w", err)
 	}
 
 	if len(parsed.Errors) > 0 {
@@ -384,12 +386,12 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 	}
 
 	// Verify that we can create (or update) the referenced resource
-	verb := utils.VerbUpdate
-	if parsed.Action == provisioning.ResourceActionCreate {
-		verb = utils.VerbCreate
-	}
+	verb := verbForAction(parsed.Action)
 	if err = r.authorizer.AuthorizeResource(ctx, parsed, verb); err != nil {
 		return nil, fmt.Errorf("authorize %s resource: %w", verb, err)
+	}
+	if err := parsed.PinExisting(ctx); err != nil {
+		return nil, fmt.Errorf("verify authorized resource: %w", err)
 	}
 
 	data, err := parsed.ToSaveBytes()
@@ -671,19 +673,20 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 			logger.Warn("failed to dry run resource on move", "error", err)
 			return nil, fmt.Errorf("error running dryRun on moved resource: %w", err)
 		}
+	} else if err := newParsed.LoadExisting(ctx); err != nil {
+		return nil, fmt.Errorf("load existing destination resource: %w", err)
 	}
 
 	if len(newParsed.Errors) > 0 {
 		return nil, fmt.Errorf("errors while parsing moved file [%v]", newParsed.Errors)
 	}
 
-	// Authorize create on the new path
-	verb := utils.VerbCreate
-	if newParsed.Action == provisioning.ResourceActionUpdate {
-		verb = utils.VerbUpdate
-	}
+	verb := verbForAction(newParsed.Action)
 	if err = r.authorizer.AuthorizeResource(ctx, newParsed, verb); err != nil {
 		return nil, fmt.Errorf("authorize %s new file: %w", verb, err)
+	}
+	if err := newParsed.PinExisting(ctx); err != nil {
+		return nil, fmt.Errorf("verify authorized destination resource: %w", err)
 	}
 
 	data, err := newParsed.ToSaveBytes()
@@ -787,6 +790,16 @@ func getFolderURLs(ctx context.Context, path, ref string, repo repository.Reposi
 		return urls, nil
 	}
 	return nil, nil
+}
+
+// verbForAction maps the create-or-update decision to the verb to authorize.
+// Anything other than a confirmed create requires update, so an unknown state
+// can never be authorized with the weaker create permission.
+func verbForAction(action provisioning.ResourceAction) string {
+	if action == provisioning.ResourceActionCreate {
+		return utils.VerbCreate
+	}
+	return utils.VerbUpdate
 }
 
 // getPathType returns a human-readable description of the path type
