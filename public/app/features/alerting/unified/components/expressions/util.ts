@@ -63,6 +63,9 @@ interface DecodedNamespace {
  *
  * Here we parse this to return the name of the last folder and the array of parent folders
  */
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string');
+
 const decodeGrafanaNamespace = (namespace: CombinedRuleNamespace): DecodedNamespace => {
   const namespaceName = namespace.name;
 
@@ -75,10 +78,12 @@ const decodeGrafanaNamespace = (namespace: CombinedRuleNamespace): DecodedNamesp
 
   // try to parse the folder as a nested folder, if it fails fall back to returning the folder name as-is.
   try {
-    const folderParts: string[] = JSON.parse(namespaceName);
-    if (!Array.isArray(folderParts)) {
+    const parsed: unknown = JSON.parse(namespaceName);
+    // folder titles are user-controlled, so a title can itself be a JSON array containing non-string values
+    if (!isStringArray(parsed)) {
       throw new Error('not a nested Grafana folder');
     }
+    const folderParts = parsed;
 
     const name = last(folderParts) ?? namespaceName;
     const parents = dropRight(folderParts, 1);
