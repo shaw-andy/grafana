@@ -4,6 +4,11 @@
 
 1. Make a copy of `oauth2-proxy.example.cfg` and rename it to `oauth2-proxy.cfg`
 1. Fill in the required information (`azure client id`, `azure client secret`, `azure tenant id`)
+1. Generate a new cookie secret and replace `<generated cookie secret>` with it:
+   ```
+   openssl rand -base64 32 | tr -- '+/' '-_'
+   ```
+   OAuth2-proxy signs session cookies with this secret, so anyone who knows it can log in without Azure. Never reuse a secret from this repository or share it, and do not start the proxy or a tunnel until it is set. OAuth2-proxy refuses to start while the placeholder is still there.
 1. Start the containers by executing `make devenv sources="prometheus,auth/prometheus_oauth2_proxy_azure"`
    > If you would like to test the login flow from the browser then you need to setup TLS or start a tunnel. I usually use a tunnel (`cloudflared tunnel --url http://localhost:4180`). Do not forget to set the Redirect URIs on Azure's App Registration page
 
