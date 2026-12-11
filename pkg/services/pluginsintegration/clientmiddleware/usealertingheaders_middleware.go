@@ -5,7 +5,6 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana/pkg/services/contexthandler"
-	ngalertmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 )
 
 func NewUseAlertHeadersMiddleware() backend.HandlerMiddleware {
@@ -20,6 +19,10 @@ type UseAlertHeadersMiddleware struct {
 	backend.BaseHandler
 }
 
+// The FromAlert marker is deliberately not copied from incoming HTTP requests:
+// datasources use it to switch to backend-only execution paths (for example
+// CloudWatch's synchronous Logs Insights polling), so only the alerting
+// service may set it, directly on the plugin request it builds.
 var alertHeaders = []string{
 	"X-Rule-Name",
 	"X-Rule-Uid",
@@ -28,7 +31,6 @@ var alertHeaders = []string{
 	"X-Rule-Type",
 	"X-Rule-Version",
 	"X-Rule-Origin",
-	ngalertmodels.FromAlertHeaderName,
 }
 
 func applyAlertHeaders(ctx context.Context, req backend.ForwardHTTPHeaders) {
@@ -43,19 +45,7 @@ func applyAlertHeaders(ctx context.Context, req backend.ForwardHTTPHeaders) {
 		if incomingValue == "" {
 			continue
 		}
-		// FromAlert must be set directly, because we need
-		// to keep the incorrect capitalization for backwards-compatibility
-		// reasons. otherwise Go would normalize it to "Fromalert"
-		if key == ngalertmodels.FromAlertHeaderName {
-			switch t := req.(type) {
-			case *backend.QueryDataRequest:
-				t.Headers[key] = incomingValue
-			case *backend.QueryChunkedDataRequest:
-				t.Headers[key] = incomingValue
-			}
-		} else {
-			req.SetHTTPHeader(key, incomingValue)
-		}
+		req.SetHTTPHeader(key, incomingValue)
 	}
 }
 

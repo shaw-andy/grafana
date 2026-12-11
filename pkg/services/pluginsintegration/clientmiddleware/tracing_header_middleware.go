@@ -38,12 +38,14 @@ func (m *TracingHeaderMiddleware) applyHeaders(ctx context.Context, req backend.
 		return
 	}
 
+	// query.HeaderFromExpression is not copied: datasources use it to switch to
+	// backend-only execution paths, so only the query service sets it, on the
+	// requests it sends for expression queries.
 	var headersList = []string{
 		query.HeaderQueryGroupID,
 		query.HeaderPanelID,
 		query.HeaderDashboardUID,
 		query.HeaderDatasourceUID,
-		query.HeaderFromExpression,
 		`X-Grafana-Org-Id`,
 		query.HeaderPanelPluginId,
 		query.HeaderDashboardTitle,
