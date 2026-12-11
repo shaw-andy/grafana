@@ -4,6 +4,7 @@ import { LineString } from 'ol/geom';
 import { Group as LayerGroup } from 'ol/layer';
 import VectorImage from 'ol/layer/VectorImage';
 import { Circle, Style } from 'ol/style';
+import { shared as iconImageCache } from 'ol/style/IconImageCache';
 
 import {
   createTheme,
@@ -25,15 +26,15 @@ import { routeLayer } from './routeLayer';
 
 // Spec for the crosshair: a saved route line width may be used as the circle
 // radius only when it is a finite pixel width in (0, 10]. Anything larger is
-// capped at 10. Non-finite and negative widths are ignored and use the same
-// radius as an omitted width (getStyleConfigState's default of 1).
+// capped at 10. Non-finite and negative widths are ignored and use the
+// crosshair's existing missing-width radius of 9 ((falsy width || 6) + 3).
 // OpenLayers sizes the circle canvas to ceil(2 * radius + strokeWidth) with a
 // 1px stroke, so the capped radius of 13 paints a 27px canvas.
 const MAX_ROUTE_CROSSHAIR_LINE_WIDTH = 10;
 const CAPPED_CROSSHAIR_RADIUS = MAX_ROUTE_CROSSHAIR_LINE_WIDTH + 3;
 const CAPPED_CROSSHAIR_CANVAS = 27;
-const DEFAULT_CROSSHAIR_RADIUS = 4;
-const DEFAULT_CROSSHAIR_CANVAS = 9;
+const IGNORED_CROSSHAIR_RADIUS = 9;
+const IGNORED_CROSSHAIR_CANVAS = 19;
 
 jest.mock('app/features/geo/gazetteer/gazetteer', () => ({
   ...jest.requireActual('app/features/geo/gazetteer/gazetteer'),
@@ -190,6 +191,7 @@ describe('routeLayer', () => {
         },
       });
       try {
+        iconImageCache.clear();
         try {
           circle.getImage(1);
         } catch (err) {
@@ -224,19 +226,29 @@ describe('routeLayer', () => {
       'caps a saved route line width of %s before the crosshair canvas is allocated',
       async (lineWidth) => {
         const circle = await hoverCrosshair(lineWidth);
+        expect(paintCircle(circle)).toEqual({ width: CAPPED_CROSSHAIR_CANVAS, height: CAPPED_CROSSHAIR_CANVAS });
         expect(circle.getRadius()).toBe(CAPPED_CROSSHAIR_RADIUS);
         expect(circle.getSize()).toEqual([CAPPED_CROSSHAIR_CANVAS, CAPPED_CROSSHAIR_CANVAS]);
-        expect(paintCircle(circle)).toEqual({ width: CAPPED_CROSSHAIR_CANVAS, height: CAPPED_CROSSHAIR_CANVAS });
       }
     );
 
-    it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -25, 0])(
-      'ignores a non-finite, negative, or zero route line width (%s)',
+    it.each([0, Number.NaN])(
+      'keeps a zero or NaN route line width on the 9px missing-width crosshair (%s)',
       async (lineWidth) => {
         const circle = await hoverCrosshair(lineWidth);
-        expect(circle.getRadius()).toBe(DEFAULT_CROSSHAIR_RADIUS);
-        expect(circle.getSize()).toEqual([DEFAULT_CROSSHAIR_CANVAS, DEFAULT_CROSSHAIR_CANVAS]);
-        expect(paintCircle(circle)).toEqual({ width: DEFAULT_CROSSHAIR_CANVAS, height: DEFAULT_CROSSHAIR_CANVAS });
+        expect(circle.getRadius()).toBe(IGNORED_CROSSHAIR_RADIUS);
+        expect(circle.getSize()).toEqual([IGNORED_CROSSHAIR_CANVAS, IGNORED_CROSSHAIR_CANVAS]);
+        expect(paintCircle(circle)).toEqual({ width: IGNORED_CROSSHAIR_CANVAS, height: IGNORED_CROSSHAIR_CANVAS });
+      }
+    );
+
+    it.each([Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -25])(
+      'ignores a non-finite or negative route line width (%s)',
+      async (lineWidth) => {
+        const circle = await hoverCrosshair(lineWidth);
+        expect(circle.getRadius()).toBe(IGNORED_CROSSHAIR_RADIUS);
+        expect(circle.getSize()).toEqual([IGNORED_CROSSHAIR_CANVAS, IGNORED_CROSSHAIR_CANVAS]);
+        expect(paintCircle(circle)).toEqual({ width: IGNORED_CROSSHAIR_CANVAS, height: IGNORED_CROSSHAIR_CANVAS });
       }
     );
   });
