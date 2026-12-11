@@ -315,6 +315,18 @@ func handleCheckRoute(
 				})
 			}
 
+			// The transport below authenticates with the datasource's stored credentials only,
+			// and the metrics cache is shared per org and datasource. Datasources that scope
+			// upstream results to the caller would leak what the shared credential can see.
+			if reason := callerScopedAuthReason(ds); reason != "" {
+				dsLogger.Warn("Datasource uses caller-scoped upstream authentication", "reason", reason)
+				w.WriteHeader(http.StatusBadRequest)
+				return json.NewEncoder(w).Encode(map[string]string{
+					"error": fmt.Sprintf("datasource %s uses %s, which is not supported by the compatibility check", dsMapping.UID, reason),
+					"code":  "datasource_unsupported_auth",
+				})
+			}
+
 			// Get authenticated HTTP transport for this datasource
 			transport, err := datasourceSvc.GetHTTPTransport(ctx, ds, httpClientProvider)
 			if err != nil {
@@ -426,6 +438,21 @@ func convertToCheckResponse(result *validator.DashboardCompatibilityResult) chec
 	}
 
 	return response
+}
+
+// callerScopedAuthReason returns a non-empty reason when the datasource's upstream
+// results depend on the signed-in caller rather than on its stored credentials.
+func callerScopedAuthReason(ds *datasources.DataSource) string {
+	if ds.JsonData == nil {
+		return ""
+	}
+	if oauthPassThru, _ := ds.JsonData.Get("oauthPassThru").Bool(); oauthPassThru {
+		return "Forward OAuth Identity"
+	}
+	if _, hasLBAC := ds.JsonData.CheckGet("teamHttpHeaders"); hasLBAC {
+		return "team-based access rules"
+	}
+	return ""
 }
 
 // getOrgIDFromNamespace extracts the org ID from a namespace using the standard authlib parser.
