@@ -3,6 +3,7 @@ import type OpenLayersMap from 'ol/Map';
 import { LineString } from 'ol/geom';
 import { Group as LayerGroup } from 'ol/layer';
 import VectorImage from 'ol/layer/VectorImage';
+import { Circle, Style } from 'ol/style';
 
 import {
   createTheme,
@@ -17,10 +18,22 @@ import {
   type PanelData,
 } from '@grafana/data';
 
-import { defaultStyleConfig } from '../../style/types';
+import { defaultStyleConfig, type StyleConfig } from '../../style/types';
 import { ensureInstanceOf } from '../test-utils';
 
 import { routeLayer } from './routeLayer';
+
+// Spec for the crosshair: a saved route line width may be used as the circle
+// radius only when it is a finite pixel width in (0, 10]. Anything larger is
+// capped at 10. Non-finite and negative widths are ignored and use the same
+// radius as an omitted width (getStyleConfigState's default of 1).
+// OpenLayers sizes the circle canvas to ceil(2 * radius + strokeWidth) with a
+// 1px stroke, so the capped radius of 13 paints a 27px canvas.
+const MAX_ROUTE_CROSSHAIR_LINE_WIDTH = 10;
+const CAPPED_CROSSHAIR_RADIUS = MAX_ROUTE_CROSSHAIR_LINE_WIDTH + 3;
+const CAPPED_CROSSHAIR_CANVAS = 27;
+const DEFAULT_CROSSHAIR_RADIUS = 4;
+const DEFAULT_CROSSHAIR_CANVAS = 9;
 
 jest.mock('app/features/geo/gazetteer/gazetteer', () => ({
   ...jest.requireActual('app/features/geo/gazetteer/gazetteer'),
@@ -44,7 +57,7 @@ const trackData = (lats: number[], lons: number[]): PanelData => ({
 });
 
 describe('routeLayer', () => {
-  async function setup() {
+  async function setup(style: StyleConfig = defaultStyleConfig) {
     const eventBus = new EventBusSrv();
     // The map is only used to size the crosshair lines to the visible extent.
     const map = {
@@ -57,7 +70,7 @@ describe('routeLayer', () => {
         type: 'route',
         name: 'Route',
         location: { mode: FrameGeometrySourceMode.Coords, latitude: 'lat', longitude: 'lon' },
-        config: { style: defaultStyleConfig },
+        config: { style },
       },
       eventBus,
       createTheme()
@@ -122,5 +135,109 @@ describe('routeLayer', () => {
 
     expect(crosshairFeature.getGeometry()).toBeUndefined();
     lineFeatures.forEach((f: Feature) => expect(f.getGeometry()).toBeUndefined());
+  });
+
+  describe('crosshair circle canvas', () => {
+    async function hoverCrosshair(lineWidth: number) {
+      const { eventBus, handler, crosshairFeature } = await setup({
+        ...defaultStyleConfig,
+        lineWidth,
+      });
+      handler.update!(trackData([46.0, 46.1, 46.2], [6.0, 6.1, 6.2]));
+      eventBus.publish(new DataHoverEvent({ point: { time: t0 } }));
+      const style = crosshairFeature.getStyle();
+      if (!(style instanceof Style)) {
+        throw new Error('hover did not apply a crosshair style');
+      }
+      const image = style.getImage();
+      if (!(image instanceof Circle)) {
+        throw new Error('crosshair image is not a circle');
+      }
+      return image;
+    }
+
+    // Records the canvas dimensions OpenLayers asks for in Circle.getImage.
+    // The real size calculation still runs; only the DOM assignment is capped
+    // so a failing (uncapped) case cannot allocate a canvas of tens of thousands of pixels.
+    function paintCircle(circle: Circle): { width: number; height: number } {
+      const widthDesc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
+      const heightDesc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height');
+      if (!widthDesc?.set || !widthDesc.get || !heightDesc?.set || !heightDesc.get) {
+        throw new Error('HTMLCanvasElement size accessors are missing');
+      }
+      let requestedWidth = 0;
+      let requestedHeight = 0;
+      Object.defineProperty(HTMLCanvasElement.prototype, 'width', {
+        configurable: true,
+        enumerable: widthDesc.enumerable,
+        get() {
+          return widthDesc.get!.call(this);
+        },
+        set(value: number) {
+          requestedWidth = value;
+          widthDesc.set!.call(this, Number.isFinite(value) ? Math.min(Math.max(value, 1), 64) : 1);
+        },
+      });
+      Object.defineProperty(HTMLCanvasElement.prototype, 'height', {
+        configurable: true,
+        enumerable: heightDesc.enumerable,
+        get() {
+          return heightDesc.get!.call(this);
+        },
+        set(value: number) {
+          requestedHeight = value;
+          heightDesc.set!.call(this, Number.isFinite(value) ? Math.min(Math.max(value, 1), 64) : 1);
+        },
+      });
+      try {
+        try {
+          circle.getImage(1);
+        } catch (err) {
+          // Drawing may fail when the test DOM has no 2d context. The size
+          // assignment in createCanvasContext2D has already run by then.
+          if (requestedWidth === 0 || requestedHeight === 0) {
+            throw err;
+          }
+        }
+        return { width: requestedWidth, height: requestedHeight };
+      } finally {
+        Object.defineProperty(HTMLCanvasElement.prototype, 'width', widthDesc);
+        Object.defineProperty(HTMLCanvasElement.prototype, 'height', heightDesc);
+      }
+    }
+
+    it('paints a 2px route line as an 11px crosshair canvas', async () => {
+      const circle = await hoverCrosshair(2);
+      expect(circle.getRadius()).toBe(5);
+      expect(circle.getSize()).toEqual([11, 11]);
+      expect(paintCircle(circle)).toEqual({ width: 11, height: 11 });
+    });
+
+    it('paints the maximum 10px route line as a 27px crosshair canvas', async () => {
+      const circle = await hoverCrosshair(10);
+      expect(circle.getRadius()).toBe(CAPPED_CROSSHAIR_RADIUS);
+      expect(circle.getSize()).toEqual([CAPPED_CROSSHAIR_CANVAS, CAPPED_CROSSHAIR_CANVAS]);
+      expect(paintCircle(circle)).toEqual({ width: CAPPED_CROSSHAIR_CANVAS, height: CAPPED_CROSSHAIR_CANVAS });
+    });
+
+    it.each([11, 80, 40_000])(
+      'caps a saved route line width of %s before the crosshair canvas is allocated',
+      async (lineWidth) => {
+        const circle = await hoverCrosshair(lineWidth);
+        expect(circle.getRadius()).toBe(CAPPED_CROSSHAIR_RADIUS);
+        expect(circle.getSize()).toEqual([CAPPED_CROSSHAIR_CANVAS, CAPPED_CROSSHAIR_CANVAS]);
+        expect(paintCircle(circle)).toEqual({ width: CAPPED_CROSSHAIR_CANVAS, height: CAPPED_CROSSHAIR_CANVAS });
+      }
+    );
+
+    it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -25, 0])(
+      'ignores a non-finite, negative, or zero route line width (%s)',
+      async (lineWidth) => {
+        const circle = await hoverCrosshair(lineWidth);
+        expect(circle.getRadius()).toBe(DEFAULT_CROSSHAIR_RADIUS);
+        expect(circle.getSize()).toEqual([DEFAULT_CROSSHAIR_CANVAS, DEFAULT_CROSSHAIR_CANVAS]);
+        expect(paintCircle(circle)).toEqual({ width: DEFAULT_CROSSHAIR_CANVAS, height: DEFAULT_CROSSHAIR_CANVAS });
+      }
+    );
   });
 });
