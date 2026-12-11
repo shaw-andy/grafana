@@ -295,7 +295,16 @@ func parseAnnotationID(name string) (int64, error) {
 	if len(name) < 3 || name[:2] != "a-" {
 		return 0, fmt.Errorf("invalid annotation name format: %s", name)
 	}
-	return strconv.ParseInt(name[2:], 10, 64)
+	id, err := strconv.ParseInt(name[2:], 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	// The legacy store treats id 0 as "no id filter", so only canonical positive
+	// ids may reach it; non-canonical forms like a-007 would alias another name.
+	if id <= 0 || strconv.FormatInt(id, 10) != name[2:] {
+		return 0, fmt.Errorf("invalid annotation name format: %s", name)
+	}
+	return id, nil
 }
 
 func namespaceToOrgID(ctx context.Context, namespace string) (int64, error) {

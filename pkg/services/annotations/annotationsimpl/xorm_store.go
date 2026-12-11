@@ -535,6 +535,9 @@ func (r *xormRepositoryImpl) Delete(ctx context.Context, params *annotations.Del
 		)
 
 		r.log.Info("delete", "orgId", params.OrgID)
+		if params.ID < 0 {
+			return fmt.Errorf("invalid annotation id: %d", params.ID)
+		}
 		if params.ID != 0 {
 			annoTagSQL = "DELETE FROM annotation_tag WHERE annotation_id IN (SELECT id FROM annotation WHERE id = ? AND org_id = ?)"
 			sql = "DELETE FROM annotation WHERE id = ? AND org_id = ?"

@@ -330,6 +330,9 @@ func (s *k8sRESTAdapter) Update(ctx context.Context,
 	if err != nil {
 		return nil, false, toAPIError(err, name)
 	}
+	if existing.Name != name {
+		return nil, false, apierrors.NewNotFound(annotationGR, name)
+	}
 
 	obj, err := objInfo.UpdatedObject(ctx, existing)
 	if err != nil {
@@ -411,6 +414,10 @@ func (s *k8sRESTAdapter) Delete(ctx context.Context, name string, deleteValidati
 	if err != nil {
 		return nil, false, toAPIError(err, name)
 	}
+	// The delete below must target exactly the annotation that was authorized.
+	if annotation.Name != name {
+		return nil, false, apierrors.NewNotFound(annotationGR, name)
+	}
 
 	allowedDelete, err := canAccessAnnotation(ctx, s.tracer, s.accessClient, s.folderResolver, namespace, annotation, utils.VerbDelete)
 	if err != nil {
@@ -433,7 +440,7 @@ func (s *k8sRESTAdapter) Delete(ctx context.Context, name string, deleteValidati
 		return nil, false, nil
 	}
 
-	if err := s.store.Delete(ctx, namespace, name); err != nil {
+	if err := s.store.Delete(ctx, namespace, annotation.Name); err != nil {
 		return nil, false, toAPIError(err, name)
 	}
 	return nil, false, nil
