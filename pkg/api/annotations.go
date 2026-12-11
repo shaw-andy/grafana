@@ -450,6 +450,10 @@ func (hs *HTTPServer) DeleteAnnotationByID(c *contextmodel.ReqContext) response.
 	if err != nil {
 		return response.Error(http.StatusBadRequest, "annotationId is invalid", err)
 	}
+	// The repository treats id 0 as "no id" and would delete by dashboard and panel instead.
+	if annotationID <= 0 {
+		return response.Error(http.StatusBadRequest, "annotationId is invalid", nil)
+	}
 
 	err = hs.annotationsRepo.Delete(c.Req.Context(), &annotations.DeleteParams{
 		OrgID: c.GetOrgID(),
@@ -463,6 +467,10 @@ func (hs *HTTPServer) DeleteAnnotationByID(c *contextmodel.ReqContext) response.
 }
 
 func findAnnotationByID(ctx context.Context, repo annotations.Repository, annotationID int64, user identity.Requester) (*annotations.ItemDTO, response.Response) {
+	// An id of 0 disables the id filter in the repository and would match an arbitrary annotation.
+	if annotationID <= 0 {
+		return nil, response.Error(http.StatusNotFound, "Annotation not found", nil)
+	}
 	query := &annotations.ItemQuery{
 		AnnotationID: annotationID,
 		OrgID:        user.GetOrgID(),
