@@ -81,8 +81,8 @@ func TestUserAlertingHeadersMiddleware(t *testing.T) {
 
 		outReq := testQueryDataReq(t, req)
 
-		// special marker
-		require.Equal(t, "true", outReq.Headers["FromAlert"])
+		// the FromAlert marker is never taken from the incoming request
+		require.Equal(t, "", outReq.Headers["FromAlert"])
 
 		// normal http headers
 		require.Equal(t, "n1", outReq.GetHTTPHeader("X-Rule-Name"))
@@ -93,8 +93,7 @@ func TestUserAlertingHeadersMiddleware(t *testing.T) {
 		require.Equal(t, "v1", outReq.GetHTTPHeader("X-Rule-Version"))
 
 		outChunkedReq := testQueryChunkedDataReq(t, req)
-		// special marker preserves the incorrect capitalization
-		require.Equal(t, "true", outChunkedReq.Headers["FromAlert"])
+		require.Equal(t, "", outChunkedReq.Headers["FromAlert"])
 		// normal http headers
 		require.Equal(t, "n1", outChunkedReq.GetHTTPHeader("X-Rule-Name"))
 		require.Equal(t, "u1", outChunkedReq.GetHTTPHeader("X-Rule-Uid"))

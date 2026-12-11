@@ -252,6 +252,15 @@ func (s *ServiceImpl) handleExpressions(ctx context.Context, user identity.Reque
 		Queries: []expr.Query{},
 	}
 
+	if parsedReq.hasExpression {
+		// Datasources that poll on the backend for expression queries (e.g.
+		// CloudWatch Logs) rely on this marker. It is set here rather than
+		// forwarded from the client so that callers cannot claim it.
+		marker := &backend.QueryDataRequest{Headers: map[string]string{}}
+		marker.SetHTTPHeader(HeaderFromExpression, "true")
+		exprReq.Headers = marker.Headers
+	}
+
 	if user != nil { // for passthrough authentication, SSE does not authenticate
 		exprReq.User = user
 		exprReq.OrgId = user.GetOrgID()
