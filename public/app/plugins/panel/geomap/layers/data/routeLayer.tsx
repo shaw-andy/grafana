@@ -44,6 +44,18 @@ const defaultOptions: RouteConfig = {
 
 const ROUTE_LAYER_ID = 'route';
 
+// The crosshair radius is derived from the saved line width, and OpenLayers
+// allocates a canvas about twice the radius, so the width must stay small.
+const MAX_CROSSHAIR_LINE_WIDTH = 10;
+const DEFAULT_CROSSHAIR_LINE_WIDTH = 6;
+
+function getCrosshairLineWidth(lineWidth: number | undefined): number {
+  if (lineWidth == null || !Number.isFinite(lineWidth) || lineWidth <= 0) {
+    return DEFAULT_CROSSHAIR_LINE_WIDTH;
+  }
+  return Math.min(lineWidth, MAX_CROSSHAIR_LINE_WIDTH);
+}
+
 enum mapIndex {
   x1 = 0,
   y1 = 1,
@@ -196,7 +208,7 @@ export const routeLayer: MapLayerRegistryItem<RouteConfig> = {
       });
     };
 
-    const crosshairRadius = (style.base.lineWidth || 6) + 3;
+    const crosshairRadius = getCrosshairLineWidth(style.base.lineWidth) + 3;
     const crosshairStyle = new Style({
       image: new Circle({
         radius: crosshairRadius,
