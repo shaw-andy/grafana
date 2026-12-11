@@ -274,6 +274,30 @@ func (s *Service) getDSInfo(ctx context.Context, pluginCtx backend.PluginContext
 	return instance, nil
 }
 
+// Health check routes can point at hosts configured by the data source owner,
+// and the HTTP client response limit is disabled by default, so every body read
+// here must be bounded.
+const (
+	healthCheckErrorBodyLimit = 64 * 1024
+	healthCheckBodyLimit      = 10 * 1024 * 1024
+)
+
+type limitedReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+func readHealthCheckErrorBody(body io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(body, healthCheckErrorBodyLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > healthCheckErrorBodyLimit {
+		return nil, fmt.Errorf("response body exceeds %d bytes", healthCheckErrorBodyLimit)
+	}
+	return b, nil
+}
+
 func queryMetricHealth(ctx context.Context, dsInfo types.DatasourceInfo) (*http.Response, error) {
 	url := fmt.Sprintf("%v/subscriptions?api-version=%v", dsInfo.Routes["Azure Monitor"].URL, utils.SubscriptionsApiVersion)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -299,10 +323,13 @@ func checkAzureLogAnalyticsHealth(ctx context.Context, dsInfo types.DatasourceIn
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", types.ErrorAzureHealthCheck, err)
 	}
+	defer func() {
+		_ = res.Body.Close()
+	}()
 	var target struct {
 		Value []types.LogAnalyticsWorkspaceResponse
 	}
-	err = json.NewDecoder(res.Body).Decode(&target)
+	err = json.NewDecoder(io.LimitReader(res.Body, healthCheckBodyLimit)).Decode(&target)
 	if err != nil {
 		return nil, err
 	}
@@ -374,12 +401,13 @@ func metricCheckHealth(ctx context.Context, dsInfo types.DatasourceInfo, logger 
 		}
 	}()
 	if metricsRes.StatusCode != 200 {
-		body, err := io.ReadAll(metricsRes.Body)
+		body, err := readHealthCheckErrorBody(metricsRes.Body)
 		if err != nil {
 			return err.Error(), defaultSubscription, backend.HealthStatusError
 		}
 		return fmt.Sprintf("Error connecting to Azure Monitor endpoint: %s", string(body)), defaultSubscription, backend.HealthStatusError
 	}
+	metricsRes.Body = limitedReadCloser{Reader: io.LimitReader(metricsRes.Body, healthCheckBodyLimit), Closer: metricsRes.Body}
 	subscriptions, err := utils.ParseSubscriptions(metricsRes, logger)
 	if err != nil {
 		return err.Error(), defaultSubscription, backend.HealthStatusError
@@ -410,7 +438,7 @@ func logAnalyticsCheckHealth(ctx context.Context, dsInfo types.DatasourceInfo, d
 		}
 	}()
 	if logsRes.StatusCode != 200 {
-		body, err := io.ReadAll(logsRes.Body)
+		body, err := readHealthCheckErrorBody(logsRes.Body)
 		if err != nil {
 			return err.Error(), backend.HealthStatusError
 		}
@@ -435,7 +463,7 @@ func graphLogHealthCheck(ctx context.Context, dsInfo types.DatasourceInfo, defau
 		}
 	}()
 	if resourceGraphRes.StatusCode != 200 {
-		body, err := io.ReadAll(resourceGraphRes.Body)
+		body, err := readHealthCheckErrorBody(resourceGraphRes.Body)
 		if err != nil {
 			return err.Error(), backend.HealthStatusError
 		}
