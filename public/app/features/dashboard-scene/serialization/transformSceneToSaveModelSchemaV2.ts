@@ -854,6 +854,11 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
       if ('refresh' in variable.spec) {
         variable.spec.refresh = 'never';
       }
+      if (variable.kind === 'AdhocVariable') {
+        variable.spec.filters = [];
+        variable.spec.baseFilters = [];
+        variable.spec.defaultKeys = [];
+      }
     });
   }
 

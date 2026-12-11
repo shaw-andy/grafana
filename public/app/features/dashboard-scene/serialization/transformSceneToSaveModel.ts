@@ -1059,6 +1059,9 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
       if ('refresh' in variable) {
         variable.refresh = VariableRefresh.never;
       }
+      if (variable.type === 'adhoc') {
+        Object.assign(variable, { filters: [], baseFilters: [], defaultKeys: [] });
+      }
     });
   }
 

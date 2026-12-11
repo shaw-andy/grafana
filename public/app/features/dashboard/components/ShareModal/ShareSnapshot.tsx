@@ -181,6 +181,11 @@ export class ShareSnapshot extends PureComponent<Props, State> {
       if ('refresh' in variable) {
         variable.refresh = VariableRefresh.never;
       }
+      if (variable.type === 'adhoc') {
+        variable.filters = [];
+        variable.baseFilters = [];
+        variable.defaultKeys = [];
+      }
     });
 
     // snapshot single panel
