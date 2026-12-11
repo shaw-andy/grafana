@@ -309,13 +309,12 @@ func (s *Service) ListWithRedactedSecrets(ctx context.Context) ([]*models.SSOSet
 
 	configurableSettings := make([]*models.SSOSettings, 0, len(s.configurableProviders))
 	for _, provider := range storeSettings {
-		if s.isProviderConfigurable(provider.Provider) {
-			configurableSettings = append(configurableSettings, provider)
+		if !s.isProviderConfigurable(provider.Provider) {
+			continue
 		}
-	}
-
-	for _, storeSetting := range configurableSettings {
-		storeSetting.Settings = removeSecrets(storeSetting.Settings)
+		redacted := *provider
+		redacted.Settings = removeSecrets(provider.Settings)
+		configurableSettings = append(configurableSettings, &redacted)
 	}
 
 	return configurableSettings, nil
@@ -876,14 +875,34 @@ func deepCopySlice(s []any) []any {
 	return newSlice
 }
 
+// cloneSSOSettings returns a copy whose settings map shares no state with the
+// original, so callers cannot mutate cached entries through returned values.
+func cloneSSOSettings(settings *models.SSOSettings) *models.SSOSettings {
+	if settings == nil {
+		return nil
+	}
+	clone := *settings
+	clone.Settings = deepCopyMap(settings.Settings)
+	return &clone
+}
+
 func (s *Service) setCachedSSOSettings(settings []*models.SSOSettings) {
+	cached := make([]*models.SSOSettings, 0, len(settings))
+	for _, setting := range settings {
+		if setting != nil {
+			cached = append(cached, cloneSSOSettings(setting))
+		}
+	}
+
 	s.cacheMutex.Lock()
 	defer s.cacheMutex.Unlock()
 
-	s.cachedSSOSettings = settings
+	s.cachedSSOSettings = cached
 }
 
 func (s *Service) updateCachedSSOSettings(provider string, settings *models.SSOSettings) {
+	settings = cloneSSOSettings(settings)
+
 	s.cacheMutex.Lock()
 	defer s.cacheMutex.Unlock()
 
