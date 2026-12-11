@@ -173,6 +173,10 @@ func (s *frontendService) addMiddlewares(m *web.Mux) {
 	m.Use(middleware.RequestTracing(s.tracer, middleware.ShouldTraceAllPaths))
 	m.Use(middleware.RequestMetrics(s.features, s.cfg, s.promRegister))
 
+	// Registered before any middleware that can write a response so that every
+	// response, including errors, gets X-Frame-Options and the other security headers.
+	m.Use(middleware.AddDefaultResponseHeaders(s.cfg))
+
 	m.UseMiddleware(s.contextMiddleware())
 	m.UseMiddleware(loggermiddleware.Middleware())
 
