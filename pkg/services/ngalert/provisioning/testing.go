@@ -9,6 +9,7 @@ import (
 	mock "github.com/stretchr/testify/mock"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
+	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/notifier"
 	"github.com/grafana/grafana/pkg/services/ngalert/notifier/legacy_storage"
@@ -117,6 +118,7 @@ type fakeRuleAccessControlService struct {
 	CanReadAllRulesFunc            func(ctx context.Context, user identity.Requester) (bool, error)
 	CanWriteAllRulesFunc           func(ctx context.Context, user identity.Requester) (bool, error)
 	HasAccessInFolderFunc          func(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
+	AuthorizeManagedRuleWriteFunc  func(ctx context.Context, user identity.Requester, stored, incoming utils.ManagerProperties) error
 }
 
 func (s *fakeRuleAccessControlService) RecordCall(method string, args ...interface{}) {
@@ -177,6 +179,13 @@ func (s *fakeRuleAccessControlService) HasAccessInFolder(ctx context.Context, us
 		return s.HasAccessInFolderFunc(ctx, user, folder)
 	}
 	return true, nil
+}
+
+func (s *fakeRuleAccessControlService) AuthorizeManagedRuleWrite(ctx context.Context, user identity.Requester, stored, incoming utils.ManagerProperties) error {
+	if s.AuthorizeManagedRuleWriteFunc != nil {
+		return s.AuthorizeManagedRuleWriteFunc(ctx, user, stored, incoming)
+	}
+	return nil
 }
 
 type fakeAlertRuleNotificationStore struct {

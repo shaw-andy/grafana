@@ -2396,7 +2396,11 @@ func createTestEnv(t *testing.T, testConfig string) testEnvironment {
 		*/
 	}
 
-	ruleAuthz := &fakes.FakeRuleService{}
+	ruleAuthz := &fakes.FakeRuleService{
+		HasAccessFunc: func(_ context.Context, user identity.Requester, evaluator accesscontrol.Evaluator) (bool, error) {
+			return evaluator.Evaluate(user.GetPermissions()), nil
+		},
+	}
 
 	features := featuremgmt.WithFeatures()
 
@@ -2486,7 +2490,12 @@ func createTestRequestCtx() contextmodel.ReqContext {
 		SignedInUser: &user.SignedInUser{
 			OrgID: 1,
 			Permissions: map[int64]map[string][]string{
-				1: {folder.ActionFoldersRead: {folder.ScopeFoldersAll}},
+				1: {
+					folder.ActionFoldersRead:                          {folder.ScopeFoldersAll},
+					accesscontrol.ActionAlertingProvisioningSetStatus: {},
+				},
+				2: {accesscontrol.ActionAlertingProvisioningSetStatus: {}},
+				3: {accesscontrol.ActionAlertingProvisioningSetStatus: {}},
 			},
 		},
 		Logger: &logtest.Fake{},

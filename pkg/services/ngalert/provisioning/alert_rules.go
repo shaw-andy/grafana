@@ -31,6 +31,8 @@ type ruleAccessControlService interface {
 	// CanWriteAllRules returns true if the user has full access to write rules via provisioning API and bypass regular checks
 	CanWriteAllRules(ctx context.Context, user identity.Requester) (bool, error)
 	HasAccessInFolder(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
+	// AuthorizeManagedRuleWrite requires provisioning permissions when either manager is not unmanaged
+	AuthorizeManagedRuleWrite(ctx context.Context, user identity.Requester, stored, incoming utils.ManagerProperties) error
 }
 
 var errProvenanceMismatch = errutil.NewBase(errutil.StatusConflict, "alerting.provenanceMismatch").MustTemplate(
@@ -476,6 +478,9 @@ func (service *AlertRuleService) CreateAlertRule(ctx context.Context, user ident
 	}
 	var interval = service.defaultIntervalSeconds
 	if err := service.ensureNamespace(ctx, user, rule.OrgID, rule.NamespaceUID); err != nil {
+		return models.AlertRule{}, err
+	}
+	if err := service.authz.AuthorizeManagedRuleWrite(ctx, user, utils.ManagerProperties{}, manager); err != nil {
 		return models.AlertRule{}, err
 	}
 	// check if user can bypass fine-grained rule authorization checks. If it cannot, verfiy that the user can add rules to the group
@@ -987,19 +992,6 @@ func (service *AlertRuleService) UpdateAlertRule(ctx context.Context, user ident
 			return models.AlertRule{}, fmt.Errorf("cannot find rule in the delta")
 		}
 	}
-	storedManager, err := service.provenanceStore.GetManagerProperties(ctx, storedRule, storedRule.OrgID)
-	if err != nil {
-		return models.AlertRule{}, err
-	}
-	if storedManager.Kind != manager.Kind && storedManager.Kind != utils.ManagerKindUnknown {
-		return models.AlertRule{}, errProvenanceMismatch.Build(errutil.TemplateData{
-			Public: map[string]any{
-				"ProvidedProvenance": models.ManagerPropertiesToProvenance(manager),
-				"StoredProvenance":   models.ManagerPropertiesToProvenance(storedManager),
-				"Operation":          "update",
-			},
-		})
-	}
 	if rule.NotificationSettings != nil {
 		validator, err := service.nsValidatorProvider.Validator(ctx, rule.OrgID)
 		if err != nil {
@@ -1032,7 +1024,23 @@ func (service *AlertRuleService) UpdateAlertRule(ctx context.Context, user ident
 		return models.AlertRule{}, err
 	}
 	err = service.xact.InTransaction(ctx, func(ctx context.Context) error {
-		err := service.ruleStore.UpdateAlertRules(ctx, userUidOrFallback(user), []models.UpdateRule{
+		storedManager, err := service.provenanceStore.GetManagerProperties(ctx, storedRule, storedRule.OrgID)
+		if err != nil {
+			return err
+		}
+		if storedManager.Kind != manager.Kind && storedManager.Kind != utils.ManagerKindUnknown {
+			return errProvenanceMismatch.Build(errutil.TemplateData{
+				Public: map[string]any{
+					"ProvidedProvenance": models.ManagerPropertiesToProvenance(manager),
+					"StoredProvenance":   models.ManagerPropertiesToProvenance(storedManager),
+					"Operation":          "update",
+				},
+			})
+		}
+		if err := service.authz.AuthorizeManagedRuleWrite(ctx, user, storedManager, manager); err != nil {
+			return err
+		}
+		err = service.ruleStore.UpdateAlertRules(ctx, userUidOrFallback(user), []models.UpdateRule{
 			{
 				Existing: storedRule,
 				New:      rule,
@@ -1054,20 +1062,6 @@ func (service *AlertRuleService) DeleteAlertRule(ctx context.Context, user ident
 		OrgID: user.GetOrgID(),
 		UID:   ruleUID,
 	}
-	storedManager, err := service.provenanceStore.GetManagerProperties(ctx, rule, rule.OrgID)
-	if err != nil {
-		return err
-	}
-	if !validation.CanUpdateManagerInRuleGroup(storedManager, manager) {
-		return errProvenanceMismatch.Build(errutil.TemplateData{
-			Public: map[string]any{
-				"ProvidedProvenance": manager.Kind,
-				"StoredProvenance":   storedManager.Kind,
-				"Operation":          "delete",
-			},
-		})
-	}
-
 	can, err := service.authz.CanWriteAllRules(ctx, user)
 	if err != nil {
 		return err
@@ -1091,6 +1085,22 @@ func (service *AlertRuleService) DeleteAlertRule(ctx context.Context, user ident
 	// This is different from deleting groups. We delete the rules directly rather than persisting a delta here to keep the semantics the same.
 	// TODO: Either persist a delta here as a breaking change, or deprecate this endpoint in favor of the group endpoint.
 	return service.xact.InTransaction(ctx, func(ctx context.Context) error {
+		storedManager, err := service.provenanceStore.GetManagerProperties(ctx, rule, rule.OrgID)
+		if err != nil {
+			return err
+		}
+		if !validation.CanUpdateManagerInRuleGroup(storedManager, manager) {
+			return errProvenanceMismatch.Build(errutil.TemplateData{
+				Public: map[string]any{
+					"ProvidedProvenance": manager.Kind,
+					"StoredProvenance":   storedManager.Kind,
+					"Operation":          "delete",
+				},
+			})
+		}
+		if err := service.authz.AuthorizeManagedRuleWrite(ctx, user, storedManager, manager); err != nil {
+			return err
+		}
 		return service.deleteRules(ctx, user, rule)
 	})
 }
