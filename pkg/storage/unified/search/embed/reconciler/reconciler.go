@@ -935,6 +935,14 @@ func (s *Reconciler) processEvent(ctx context.Context, builder embed.Builder, pa
 	// A folder move refreshes the stored folder (search authz) without
 	// changing content, so force a re-embed when it differs.
 	folderMoved := len(stored) > 0 && storedFolder != items[0].Folder
+	if folderMoved {
+		// Move the stored folder before embedding so a slow or failed
+		// re-embed cannot keep the previous folder on the rows.
+		if err := s.vectorBackend.UpdateFolder(ctx, ev.namespace, model, partition, uid, items[0].Folder); err != nil {
+			statusLabel = "update_folder_error"
+			return fmt.Errorf("update moved resource folder: %w", err)
+		}
+	}
 
 	desired := make([]string, 0, len(items))
 	toEmbed := make([]embed.Item, 0, len(items))
