@@ -264,6 +264,7 @@ describe('getStyleDimension', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(getScaledDimension).mockReturnValue({ fixed: 5, value: () => 5, get: () => 5 });
   });
 
   it('builds color, size and rotation (but not text) from a custom style config', () => {

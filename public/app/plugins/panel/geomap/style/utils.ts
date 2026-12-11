@@ -13,6 +13,20 @@ import {
   type ColorValue,
 } from './types';
 
+/** Largest marker size the style editor offers; saved dashboards may hold larger values */
+export const MAX_MARKER_SIZE = 100;
+
+/**
+ * Marker sizes become pixel radii and widths, and OpenLayers allocates a canvas proportional
+ * to the radius, so saved values must stay within what the editor allows.
+ */
+export function clampMarkerSize(size: number | undefined): number {
+  if (size == null || !Number.isFinite(size)) {
+    return defaultStyleConfig.size.fixed;
+  }
+  return Math.min(Math.max(size, 0), MAX_MARKER_SIZE);
+}
+
 /** Indicate if the style wants to show text values */
 export function styleUsesText(config: StyleConfig): boolean {
   const text = config?.text;
@@ -44,7 +58,7 @@ export async function getStyleConfigState(cfg?: StyleConfig): Promise<StyleConfi
       color: config.theme2.visualization.getColorByName(cfg.color?.fixed ?? defaultStyleConfig.color.fixed),
       opacity: cfg.opacity ?? defaultStyleConfig.opacity,
       lineWidth: cfg.lineWidth ?? 1,
-      size: cfg.size?.fixed ?? defaultStyleConfig.size.fixed,
+      size: clampMarkerSize(cfg.size?.fixed ?? defaultStyleConfig.size.fixed),
       rotation: cfg.rotation?.fixed ?? defaultStyleConfig.rotation.fixed, // add ability follow path later
       symbolAlign: cfg.symbolAlign ?? defaultStyleConfig.symbolAlign,
     },

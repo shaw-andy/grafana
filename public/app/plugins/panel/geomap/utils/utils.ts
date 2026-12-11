@@ -17,16 +17,29 @@ import type VectorSource from 'ol/source/Vector';
 import { type DataFrame, type GrafanaTheme2, type SelectableValue } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { getTemplateSrv } from '@grafana/runtime';
+import { type ScaleDimensionConfig } from '@grafana/schema';
 import { getColorDimension } from 'app/features/dimensions/color';
 import { getScalarDimension } from 'app/features/dimensions/scalar';
 import { getScaledDimension } from 'app/features/dimensions/scale';
 import { getTextDimension } from 'app/features/dimensions/text';
+import { type DimensionSupplier } from 'app/features/dimensions/types';
 import { getGrafanaDatasource } from 'app/plugins/datasource/grafana/datasource';
 
 import { type GeomapPanel } from '../GeomapPanel';
 import { type Options } from '../panelcfg.gen';
 import { defaultStyleConfig, type StyleConfig, type StyleConfigState, type StyleDimensions } from '../style/types';
+import { clampMarkerSize } from '../style/utils';
 import { type MapLayerState } from '../types';
+
+function getMarkerSizeDimension(frame: DataFrame | undefined, config: ScaleDimensionConfig): DimensionSupplier<number> {
+  const dim = getScaledDimension(frame, config);
+  return {
+    ...dim,
+    fixed: dim.fixed == null ? dim.fixed : clampMarkerSize(dim.fixed),
+    get: (i: number) => clampMarkerSize(dim.get(i)),
+    value: () => clampMarkerSize(dim.value()),
+  };
+}
 
 export function getStyleDimension(
   frame: DataFrame | undefined,
@@ -37,7 +50,7 @@ export function getStyleDimension(
   const dims: StyleDimensions = {};
   if (customStyleConfig && Object.keys(customStyleConfig).length) {
     dims.color = getColorDimension(frame, customStyleConfig.color ?? defaultStyleConfig.color, theme);
-    dims.size = getScaledDimension(frame, customStyleConfig.size ?? defaultStyleConfig.size);
+    dims.size = getMarkerSizeDimension(frame, customStyleConfig.size ?? defaultStyleConfig.size);
     dims.rotation = getScalarDimension(frame, customStyleConfig.rotation ?? defaultStyleConfig.rotation);
     if (customStyleConfig.text && (customStyleConfig.text.field || customStyleConfig.text.fixed)) {
       dims.text = getTextDimension(frame, customStyleConfig.text!);
@@ -48,7 +61,7 @@ export function getStyleDimension(
         dims.color = getColorDimension(frame, style.config.color ?? defaultStyleConfig.color, theme);
       }
       if (style.fields.size) {
-        dims.size = getScaledDimension(frame, style.config.size ?? defaultStyleConfig.size);
+        dims.size = getMarkerSizeDimension(frame, style.config.size ?? defaultStyleConfig.size);
       }
       if (style.fields.text) {
         dims.text = getTextDimension(frame, style.config.text!);
