@@ -185,8 +185,13 @@ func newTestSearchServer(emb *embedder.Embedder, backend vector.VectorBackend, a
 	if len(access) > 0 && access[0] != nil {
 		ac = access[0]
 	}
+	var storage StorageBackend
+	if fb, ok := backend.(*fakeVectorBackend); ok {
+		storage = indexAgreeingStore{backend: fb}
+	}
 	return &searchServer{
 		log:           log.New("test"),
+		storage:       storage,
 		vectorBackend: backend,
 		embedder:      emb,
 		access:        ac,
@@ -194,6 +199,22 @@ func newTestSearchServer(emb *embedder.Embedder, backend vector.VectorBackend, a
 		// validKey()'s pair, allowed on both lists so tests exercise paths past the allowlist.
 		collectionAllowlist: vector.NewCollectionAllowlist([]string{"g/r"}, []string{"g/r"}),
 	}
+}
+
+// indexAgreeingStore is a resource store whose current folders match the
+// fake vector backend's rows, i.e. no resource has moved since indexing.
+type indexAgreeingStore struct {
+	UnimplementedStorageBackend
+	backend *fakeVectorBackend
+}
+
+func (s indexAgreeingStore) ReadResource(_ context.Context, req *resourcepb.ReadRequest) *BackendReadResponse {
+	for _, r := range s.backend.results {
+		if r.UID == req.GetKey().GetName() {
+			return &BackendReadResponse{Key: req.GetKey(), Folder: r.Folder}
+		}
+	}
+	return &BackendReadResponse{Key: req.GetKey(), Error: NewNotFoundError(req.GetKey())}
 }
 
 // authedCtx returns a context with a static user in namespace "ns" —

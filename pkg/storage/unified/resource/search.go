@@ -911,7 +911,7 @@ func (s *searchServer) VectorSearch(ctx context.Context, req *resourcepb.VectorS
 		return nil, status.Error(codes.Unauthenticated, "no user in context")
 	}
 
-	allowed, err := s.batchCheckVectorSearchResults(ctx, user, req.Key, results)
+	allowed, err := s.batchCheckVectorSearchResults(ctx, user, req.Key, coll, results)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, status.FromContextError(ctx.Err()).Err()
@@ -924,7 +924,8 @@ func (s *searchServer) VectorSearch(ctx context.Context, req *resourcepb.VectorS
 		Results: make([]*resourcepb.VectorSearchResult, 0, len(results)),
 	}
 	for _, r := range results {
-		if !allowed[vectorAuthzKey{r.UID, r.Folder}] {
+		folder, ok := allowed[r.UID]
+		if !ok {
 			continue
 		}
 		resp.Results = append(resp.Results, &resourcepb.VectorSearchResult{
@@ -933,7 +934,7 @@ func (s *searchServer) VectorSearch(ctx context.Context, req *resourcepb.VectorS
 			Subresource: r.Subresource,
 			Content:     r.Content,
 			Score:       r.Score, // raw cosine distance — pass-through
-			Folder:      r.Folder,
+			Folder:      folder,
 			Metadata:    r.Metadata,
 		})
 	}
@@ -1072,43 +1073,53 @@ func (s *searchServer) storeCachedQueryEmbedding(ctx context.Context, namespace,
 	}
 }
 
-// vectorAuthzKey de-dupes (UID, Folder) so sub-resources of the same
-// parent (e.g. dashboard panels) share a single batch-check entry.
-type vectorAuthzKey struct{ uid, folder string }
-
-// batchCheckVectorSearchResults runs authz checks in chunks of
-// batchCheckChunkSize over the unique (UID, Folder) pairs in `results`
-// and returns the set of pairs the user is allowed to read.
+// batchCheckVectorSearchResults authorizes the unique UIDs in `results`
+// against each resource's current folder and returns, for every UID the user
+// may read, the folder that check was made against. The folder stored on a
+// vector row lags moves until it is re-embedded, so it must not decide access.
 func (s *searchServer) batchCheckVectorSearchResults(
 	ctx context.Context,
 	user types.AuthInfo,
 	key *resourcepb.ResourceKey,
+	coll vector.Collection,
 	results []vector.VectorSearchResult,
-) (map[vectorAuthzKey]bool, error) {
-	// seen de-dupes per (UID, Folder) so sub-resources share one entry.
-	// correlation maps the batch-check correlation ID back to its pair.
-	seen := make(map[vectorAuthzKey]struct{}, len(results))
-	correlation := make(map[string]vectorAuthzKey, len(results))
-	checks := make([]types.BatchCheckItem, 0, len(results))
+) (map[string]string, error) {
+	uids := make([]string, 0, len(results))
+	indexed := make(map[string]string, len(results))
 	for _, r := range results {
-		k := vectorAuthzKey{r.UID, r.Folder}
-		if _, dup := seen[k]; dup {
+		if _, dup := indexed[r.UID]; dup {
 			continue
 		}
-		seen[k] = struct{}{}
+		indexed[r.UID] = r.Folder
+		uids = append(uids, r.UID)
+	}
+
+	folders, err := s.currentResourceFolders(ctx, key, coll, uids, indexed)
+	if err != nil {
+		return nil, err
+	}
+
+	// correlation maps the batch-check correlation ID back to its UID.
+	correlation := make(map[string]string, len(uids))
+	checks := make([]types.BatchCheckItem, 0, len(uids))
+	for _, uid := range uids {
+		folder, ok := folders[uid]
+		if !ok {
+			continue
+		}
 		id := fmt.Sprintf("%d", len(checks))
-		correlation[id] = k
+		correlation[id] = uid
 		checks = append(checks, types.BatchCheckItem{
 			CorrelationID: id,
 			Verb:          utils.VerbGet,
 			Group:         key.Group,
 			Resource:      key.Resource,
-			Name:          r.UID,
-			Folder:        r.Folder,
+			Name:          uid,
+			Folder:        folder,
 		})
 	}
 
-	allowed := make(map[vectorAuthzKey]bool, len(checks))
+	allowed := make(map[string]string, len(checks))
 	for start := 0; start < len(checks); start += batchCheckChunkSize {
 		end := min(start+batchCheckChunkSize, len(checks))
 		batchResp, err := s.access.BatchCheck(ctx, user, types.BatchCheckRequest{
@@ -1119,12 +1130,77 @@ func (s *searchServer) batchCheckVectorSearchResults(
 			return nil, err
 		}
 		for id, result := range batchResp.Results {
-			if result.Allowed {
-				allowed[correlation[id]] = true
+			uid, ok := correlation[id]
+			if result.Allowed && ok {
+				allowed[uid] = folders[uid]
 			}
 		}
 	}
 	return allowed, nil
+}
+
+// currentResourceFolders reads each UID's folder from the resource store.
+// UIDs the store cannot resolve are left out, so they are never authorized.
+// External collections are pushed straight into the vector store and have no
+// resource-store copy; for those, a store miss falls back to the row's folder.
+func (s *searchServer) currentResourceFolders(
+	ctx context.Context,
+	key *resourcepb.ResourceKey,
+	coll vector.Collection,
+	uids []string,
+	indexed map[string]string,
+) (map[string]string, error) {
+	folders := make(map[string]string, len(uids))
+	if s.storage == nil {
+		if coll.IsExternal {
+			for _, uid := range uids {
+				folders[uid] = indexed[uid]
+			}
+		}
+		return folders, nil
+	}
+
+	for start := 0; start < len(uids); start += batchCheckChunkSize {
+		chunk := uids[start:min(start+batchCheckChunkSize, len(uids))]
+		reqs := make([]*resourcepb.ReadRequest, len(chunk))
+		for i, uid := range chunk {
+			reqs[i] = &resourcepb.ReadRequest{Key: &resourcepb.ResourceKey{
+				Namespace: key.Namespace,
+				Group:     key.Group,
+				Resource:  key.Resource,
+				Name:      uid,
+			}}
+		}
+
+		responses := make([]*BackendReadResponse, 0, len(reqs))
+		seq, err := s.storage.BatchReadResource(ctx, reqs)
+		switch {
+		case errors.Is(err, ErrBatchReadUnsupported):
+			for _, req := range reqs {
+				responses = append(responses, s.storage.ReadResource(ctx, req))
+			}
+		case err != nil:
+			return nil, fmt.Errorf("read current folders: %w", err)
+		default:
+			for rsp := range seq {
+				responses = append(responses, rsp)
+			}
+		}
+
+		for i, uid := range chunk {
+			if i >= len(responses) || responses[i] == nil {
+				continue
+			}
+			rsp := responses[i]
+			switch {
+			case rsp.Error == nil:
+				folders[uid] = rsp.Folder
+			case coll.IsExternal && rsp.Error.Code == http.StatusNotFound:
+				folders[uid] = indexed[uid]
+			}
+		}
+	}
+	return folders, nil
 }
 
 // translateVectorSearchFilters maps the proto Requirement shape into the

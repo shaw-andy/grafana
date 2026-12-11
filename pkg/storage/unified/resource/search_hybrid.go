@@ -206,19 +206,20 @@ func (s *searchServer) hybridLexicalLeg(ctx context.Context, user types.AuthInfo
 	for i, h := range hits {
 		items[i] = vector.VectorSearchResult{UID: h.UID, Folder: h.Folder}
 	}
-	allowed, err := s.batchCheckVectorSearchResults(ctx, user, req.Key, items)
+	allowed, err := s.batchCheckVectorSearchResults(ctx, user, req.Key, coll, items)
 	if err != nil {
 		return nil, fmt.Errorf("authz batch check: %w", err)
 	}
 	lex := make([]lexicalHit, 0, len(hits))
 	for _, h := range hits {
-		if !allowed[vectorAuthzKey{h.UID, h.Folder}] {
+		folder, ok := allowed[h.UID]
+		if !ok {
 			continue
 		}
 		lex = append(lex, lexicalHit{
 			uid:              h.UID,
 			title:            h.Title,
-			folder:           h.Folder,
+			folder:           folder,
 			chunkSubresource: h.Subresource,
 			chunkContent:     h.Content,
 			chunkMetadata:    h.Metadata,
@@ -240,13 +241,14 @@ func (s *searchServer) hybridSemanticLeg(ctx context.Context, user types.AuthInf
 	if err != nil {
 		return nil, fmt.Errorf("vector backend: %w", err)
 	}
-	allowed, err := s.batchCheckVectorSearchResults(ctx, user, req.Key, results)
+	allowed, err := s.batchCheckVectorSearchResults(ctx, user, req.Key, coll, results)
 	if err != nil {
 		return nil, fmt.Errorf("authz batch check: %w", err)
 	}
 	kept := results[:0]
 	for _, r := range results {
-		if allowed[vectorAuthzKey{r.UID, r.Folder}] {
+		if folder, ok := allowed[r.UID]; ok {
+			r.Folder = folder
 			kept = append(kept, r)
 		}
 	}
