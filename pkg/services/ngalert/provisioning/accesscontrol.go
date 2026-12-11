@@ -4,7 +4,9 @@ import (
 	"context"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
+	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
+	ngac "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/store"
 )
@@ -94,4 +96,26 @@ func (p *provisioningRuleAccessControl) CanWriteAllRules(ctx context.Context, us
 		ac.EvalPermission(ac.ActionAlertingProvisioningWrite),
 		ac.EvalPermission(ac.ActionAlertingRulesProvisioningWrite),
 	))
+}
+
+// AuthorizeManagedRuleWrite authorizes writing a rule whose stored manager, or the manager the
+// caller asks for, is not unmanaged. The manager presented by the caller is not proof that the
+// caller may act as that manager, so rule write permissions alone are not enough here.
+func (p *provisioningRuleAccessControl) AuthorizeManagedRuleWrite(ctx context.Context, user identity.Requester, stored, incoming utils.ManagerProperties) error {
+	if stored.Kind == utils.ManagerKindUnknown && incoming.Kind == utils.ManagerKindUnknown {
+		return nil
+	}
+	eval := ac.EvalAny(
+		ac.EvalPermission(ac.ActionAlertingProvisioningWrite),
+		ac.EvalPermission(ac.ActionAlertingRulesProvisioningWrite),
+		ac.EvalPermission(ac.ActionAlertingProvisioningSetStatus),
+	)
+	can, err := p.HasAccess(ctx, user, eval)
+	if err != nil {
+		return err
+	}
+	if !can {
+		return ngac.NewAuthorizationErrorWithPermissions("write rules managed by provisioning", eval)
+	}
+	return nil
 }
