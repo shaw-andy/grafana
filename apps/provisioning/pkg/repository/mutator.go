@@ -93,6 +93,9 @@ func CopySecureValues(new, old *provisioning.Repository) {
 	}
 }
 
+// RequiresNewTokenForURLChange reports whether the URL changed without a newly supplied token.
+// A reference to an already stored secure value does not count: it would let the caller send
+// that stored secret to a URL of their choosing.
 func RequiresNewTokenForURLChange(new, old *provisioning.Repository) bool {
-	return old != nil && new.URL() != old.URL() && new.Secure.Token.IsZero()
+	return old != nil && new.URL() != old.URL() && new.Secure.Token.Create.IsZero()
 }

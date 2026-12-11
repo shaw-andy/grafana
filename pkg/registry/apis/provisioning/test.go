@@ -19,6 +19,7 @@ import (
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	appcontroller "github.com/grafana/grafana/apps/provisioning/pkg/controller"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
+	common "github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/controller"
 )
 
@@ -120,6 +121,12 @@ func (s *testConnector) Connect(ctx context.Context, name string, _ runtime.Obje
 
 			// In case the body is an empty object
 			if !reflect.ValueOf(cfg).IsZero() {
+				// The temporary repository is built with the provisioning service identity, which may decrypt
+				// any provisioning secret. Only values supplied in this request, or the stored values of the
+				// repository being tested, may be used; never a stored secret named by the caller.
+				dropSecureValueReferences(&cfg.Secure)
+
+				var oldCfg *provisioning.Repository
 				// HACK: Set the name and namespace if not set so that the temporary repository can be created
 				// This can be removed once we deprecate legacy secrets is deprecated or we use InLineSecureValues as we
 				// use the same field and repository name to detect which one to use.
@@ -127,31 +134,21 @@ func (s *testConnector) Connect(ctx context.Context, name string, _ runtime.Obje
 					// HACK: frontend is passing a "new" we need to remove the hack there as well
 					// Otherwise creation will fail as `new` is a reserved word. Not relevant here as we only "test"
 					name = "hack-on-hack-for-new"
-				} else {
-					// Copy previous secure values if they exist
-					// FIXME: I think this will need decryption on the old object secrets. That shouldn't be necessary as we only need the spec.
-					old, _ := s.repoGetter.GetRepository(ctx, name)
-					if old != nil {
-						oldCfg := old.Config()
-						if repository.RequiresNewTokenForURLChange(&cfg, oldCfg) {
-							responder.Error(k8serrors.NewBadRequest(
-								"a new token is required when changing the repository URL",
-							))
-							return
-						}
+				} else if old, _ := s.repoGetter.GetRepository(ctx, name); old != nil {
+					oldCfg = old.Config()
+					// Stored secrets are only reused against the URL they were saved for.
+					if cfg.URL() == oldCfg.URL() {
 						repository.CopySecureValues(&cfg, oldCfg)
+					}
 
-						// Copying previous finalizers
-						if len(cfg.GetFinalizers()) == 0 {
-							cfg.SetFinalizers(oldCfg.GetFinalizers())
-						}
+					// Copying previous finalizers
+					if len(cfg.GetFinalizers()) == 0 {
+						cfg.SetFinalizers(oldCfg.GetFinalizers())
 					}
 				}
 
 				cfg.SetName(name)
-				if cfg.GetNamespace() == "" {
-					cfg.SetNamespace(ns)
-				}
+				cfg.SetNamespace(ns)
 
 				// In case the given repo has no finalizers, set the default ones.
 				// This is because we now enforce their existence at validation time.
@@ -235,6 +232,13 @@ func (s *testConnector) Connect(ctx context.Context, name string, _ runtime.Obje
 					cfg.Secure.Token.Create = token.Token
 				}
 
+				if repository.RequiresNewTokenForURLChange(&cfg, oldCfg) {
+					responder.Error(k8serrors.NewBadRequest(
+						"a new token is required when changing the repository URL",
+					))
+					return
+				}
+
 				// Create a temporary repository
 				tmp, err := s.repoFactory.Build(ctx, &cfg)
 				if err != nil {
@@ -313,6 +317,13 @@ func (s *testConnector) Connect(ctx context.Context, name string, _ runtime.Obje
 
 		responder.Object(rsp.Code, rsp)
 	}), nil
+}
+
+// dropSecureValueReferences keeps only values supplied inline, discarding references to stored secrets.
+func dropSecureValueReferences(secure *provisioning.SecureValues) {
+	for _, sv := range []*common.InlineSecureValue{&secure.Token, &secure.WebhookSecret, &secure.CommitSigningKey} {
+		*sv = common.InlineSecureValue{Create: sv.Create, Description: sv.Description}
+	}
 }
 
 var (
