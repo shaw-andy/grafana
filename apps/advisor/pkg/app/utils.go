@@ -40,6 +40,8 @@ func getCheck(obj resource.Object, checkMap map[string]checks.Check) (checks.Che
 }
 
 func processCheck(ctx context.Context, log logging.Logger, client resource.Client, typesClient resource.Client, obj resource.Object, check checks.Check) error {
+	wctx, wcancel := checkWriteContext(ctx)
+	defer wcancel()
 	status := checks.GetStatusAnnotation(obj)
 	if status != "" {
 		// Check already processed
@@ -63,8 +65,9 @@ func processCheck(ctx context.Context, log logging.Logger, client resource.Clien
 		return fmt.Errorf("error initializing check: %w", err)
 	}
 	items, err := check.Items(ctx)
+	markCheckProgress(ctx)
 	if err != nil {
-		setErr := checks.SetStatusAnnotation(ctx, client, obj, checks.StatusAnnotationError)
+		setErr := checks.SetStatusAnnotation(wctx, client, obj, checks.StatusAnnotationError)
 		if setErr != nil {
 			return setErr
 		}
@@ -86,7 +89,7 @@ func processCheck(ctx context.Context, log logging.Logger, client resource.Clien
 	}
 	failures, err := runStepsInParallel(ctx, log, &c.Spec, steps, items)
 	if err != nil {
-		setErr := checks.SetStatusAnnotation(ctx, client, obj, checks.StatusAnnotationError)
+		setErr := checks.SetStatusAnnotation(wctx, client, obj, checks.StatusAnnotationError)
 		if setErr != nil {
 			return setErr
 		}
@@ -97,19 +100,21 @@ func processCheck(ctx context.Context, log logging.Logger, client resource.Clien
 		Count:    int64(len(items)),
 	}
 	c.Status.Report = *report
-	err = checks.SetStatus(ctx, client, obj, c.Status)
+	err = checks.SetStatus(wctx, client, obj, c.Status)
 	if err != nil {
 		return err
 	}
 	// Set the status annotation to processed and annotate the steps ignored
-	annotations := checks.AddAnnotations(ctx, obj, map[string]string{
+	annotations := checks.AddAnnotations(wctx, obj, map[string]string{
 		checks.StatusAnnotation:          checks.StatusAnnotationProcessed,
 		checks.IgnoreStepsAnnotationList: checkType.GetAnnotations()[checks.IgnoreStepsAnnotationList],
 	})
-	return checks.SetAnnotations(ctx, client, obj, annotations)
+	return checks.SetAnnotations(wctx, client, obj, annotations)
 }
 
 func processCheckRetry(ctx context.Context, log logging.Logger, client resource.Client, typesClient resource.Client, obj resource.Object, check checks.Check) error {
+	wctx, wcancel := checkWriteContext(ctx)
+	defer wcancel()
 	status := checks.GetStatusAnnotation(obj)
 	if status == "" || status == checks.StatusAnnotationError {
 		// Check not processed yet or errored
@@ -140,8 +145,9 @@ func processCheckRetry(ctx context.Context, log logging.Logger, client resource.
 	}
 	failures := []advisorv0alpha1.CheckReportFailure{}
 	item, err := check.Item(ctx, itemToRetry)
+	markCheckProgress(ctx)
 	if err != nil {
-		setErr := checks.SetStatusAnnotation(ctx, client, obj, checks.StatusAnnotationError)
+		setErr := checks.SetStatusAnnotation(wctx, client, obj, checks.StatusAnnotationError)
 		if setErr != nil {
 			return setErr
 		}
@@ -164,7 +170,7 @@ func processCheckRetry(ctx context.Context, log logging.Logger, client resource.
 		}
 		failures, err = runStepsInParallel(ctx, log, &c.Spec, steps, []any{item})
 		if err != nil {
-			setErr := checks.SetStatusAnnotation(ctx, client, obj, checks.StatusAnnotationError)
+			setErr := checks.SetStatusAnnotation(wctx, client, obj, checks.StatusAnnotationError)
 			if setErr != nil {
 				return setErr
 			}
@@ -177,14 +183,14 @@ func processCheckRetry(ctx context.Context, log logging.Logger, client resource.
 	})
 	c.Status.Report.Failures = append(currentFailures, failures...)
 	// Set the status
-	err = checks.SetStatus(ctx, client, obj, c.Status)
+	err = checks.SetStatus(wctx, client, obj, c.Status)
 	log.Debug("Status set", "check", obj.GetName(), "status.count", c.Status.Report.Count)
 	if err != nil {
 		return err
 	}
 	// Delete the retry annotation to mark the check as processed
-	annotations := checks.DeleteAnnotations(ctx, obj, []string{checks.RetryAnnotation})
-	err = checks.SetAnnotations(ctx, client, obj, annotations)
+	annotations := checks.DeleteAnnotations(wctx, obj, []string{checks.RetryAnnotation})
+	err = checks.SetAnnotations(wctx, client, obj, annotations)
 	log.Debug("Annotations set", "check", obj.GetName(), "annotations", annotations)
 
 	return err
@@ -198,13 +204,22 @@ func runStepsInParallel(ctx context.Context, log logging.Logger, spec *advisorv0
 	// Avoid too many concurrent requests
 	limit := make(chan struct{}, 10)
 
+steps:
 	for _, step := range steps {
 		for _, item := range items {
+			select {
+			case limit <- struct{}{}:
+			case <-ctx.Done():
+				mu.Lock()
+				internalErr = fmt.Errorf("check stopped before all steps ran: %w", ctx.Err())
+				mu.Unlock()
+				break steps
+			}
 			wg.Add(1)
-			limit <- struct{}{}
 			go func(step checks.Step, item any) {
 				defer wg.Done()
 				defer func() { <-limit }()
+				defer markCheckProgress(ctx)
 				var stepErr []advisorv0alpha1.CheckReportFailure
 				var err error
 				func() {

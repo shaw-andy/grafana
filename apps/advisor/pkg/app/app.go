@@ -75,6 +75,8 @@ func New(cfg app.Config) (app.App, error) {
 		return nil, err
 	}
 
+	runner := newCheckRunner(maxConcurrentChecks, maxQueuedChecks)
+
 	simpleConfig := simple.AppConfig{
 		Name:       "advisor",
 		KubeConfig: cfg.KubeConfig,
@@ -96,50 +98,18 @@ func New(cfg app.Config) (app.App, error) {
 								return err
 							}
 							if req.Action == resource.AdmissionActionCreate {
-								go func() {
-									logger := log.WithContext(ctx).With("check", check.ID())
-									logger.Debug("Processing check", "namespace", req.Object.GetNamespace())
-									start := time.Now()
-									checkType := check.ID()
-									orgID, err := getOrgIDFromNamespace(req.Object.GetNamespace())
-									if err != nil {
-										logger.Error("Error getting org ID from namespace", "error", err)
-										metrics.OrgIDErrorsTotal.Inc()
-										return
-									}
-									ctx = identity.WithServiceIdentityContext(context.WithoutCancel(ctx), orgID)
-									err = processCheck(ctx, logger, client, typesClient, req.Object, check)
-									if err != nil {
-										logger.Error("Error processing check", "error", err)
-										metrics.CheckProcessingTotal.WithLabelValues("process", "error", checkType).Inc()
-									} else {
-										metrics.CheckProcessingTotal.WithLabelValues("process", "success", checkType).Inc()
-									}
-									metrics.CheckProcessingDurationSeconds.WithLabelValues("process", checkType).Observe(time.Since(start).Seconds())
-								}()
+								return runner.submit(func() {
+									runCheck(ctx, log, "process", "Error processing check", req.Object, check, func(ctx context.Context, logger logging.Logger) error {
+										return processCheck(ctx, logger, client, typesClient, req.Object, check)
+									})
+								})
 							}
 							if req.Action == resource.AdmissionActionUpdate && retryAnnotationChanged(req.OldObject, req.Object) {
-								go func() {
-									logger := log.WithContext(ctx).With("check", check.ID())
-									logger.Debug("Updating check", "namespace", req.Object.GetNamespace(), "name", req.Object.GetName())
-									start := time.Now()
-									checkType := check.ID()
-									orgID, err := getOrgIDFromNamespace(req.Object.GetNamespace())
-									if err != nil {
-										logger.Error("Error getting org ID from namespace", "error", err)
-										metrics.OrgIDErrorsTotal.Inc()
-										return
-									}
-									ctx = identity.WithServiceIdentityContext(context.WithoutCancel(ctx), orgID)
-									err = processCheckRetry(ctx, logger, client, typesClient, req.Object, check)
-									if err != nil {
-										logger.Error("Error processing check retry", "error", err)
-										metrics.CheckProcessingTotal.WithLabelValues("retry", "error", checkType).Inc()
-									} else {
-										metrics.CheckProcessingTotal.WithLabelValues("retry", "success", checkType).Inc()
-									}
-									metrics.CheckProcessingDurationSeconds.WithLabelValues("retry", checkType).Observe(time.Since(start).Seconds())
-								}()
+								return runner.submit(func() {
+									runCheck(ctx, log, "retry", "Error processing check retry", req.Object, check, func(ctx context.Context, logger logging.Logger) error {
+										return processCheckRetry(ctx, logger, client, typesClient, req.Object, check)
+									})
+								})
 							}
 						}
 						return nil
@@ -236,6 +206,32 @@ func New(cfg app.Config) (app.App, error) {
 	a.AddRunnable(csch)
 
 	return a, nil
+}
+
+// runCheck runs one accepted check as the organization of its namespace,
+// detached from the admission request but bounded by withCheckDeadline.
+func runCheck(reqCtx context.Context, log logging.Logger, action, errMsg string, obj resource.Object, check checks.Check, process func(context.Context, logging.Logger) error) {
+	logger := log.WithContext(reqCtx).With("check", check.ID())
+	logger.Debug("Processing check", "action", action, "namespace", obj.GetNamespace(), "name", obj.GetName())
+	start := time.Now()
+	checkType := check.ID()
+	orgID, err := getOrgIDFromNamespace(obj.GetNamespace())
+	if err != nil {
+		logger.Error("Error getting org ID from namespace", "error", err)
+		metrics.OrgIDErrorsTotal.Inc()
+		return
+	}
+	ctx := identity.WithServiceIdentityContext(context.WithoutCancel(reqCtx), orgID)
+	ctx, cancel := withCheckDeadline(ctx, checkIdleTimeout, checkMaxDuration)
+	defer cancel()
+	err = process(ctx, logger)
+	if err != nil {
+		logger.Error(errMsg, "error", err)
+		metrics.CheckProcessingTotal.WithLabelValues(action, "error", checkType).Inc()
+	} else {
+		metrics.CheckProcessingTotal.WithLabelValues(action, "success", checkType).Inc()
+	}
+	metrics.CheckProcessingDurationSeconds.WithLabelValues(action, checkType).Observe(time.Since(start).Seconds())
 }
 
 func GetKinds() map[schema.GroupVersion][]resource.Kind {
