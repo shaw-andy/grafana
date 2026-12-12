@@ -10,6 +10,7 @@ import (
 
 	"github.com/grafana/grafana/pkg/plugins"
 	"github.com/grafana/grafana/pkg/util"
+	"github.com/grafana/grafana/pkg/util/proxyutil"
 )
 
 type DSInfo struct {
@@ -44,10 +45,16 @@ func ApplyRoute(ctx context.Context, req *http.Request, proxyPath string, route 
 			return
 		}
 
+		routePath, err := proxyutil.CleanProxyPath(proxyPath)
+		if err != nil {
+			ctxLogger.Error("Rejected plugin route proxy path", "error", err)
+			return
+		}
+
 		req.URL.Scheme = routeURL.Scheme
 		req.URL.Host = routeURL.Host
 		req.Host = routeURL.Host
-		req.URL.RawPath = util.JoinURLFragments(routeURL.Path, proxyPath)
+		req.URL.RawPath = util.JoinURLFragments(routeURL.Path, routePath)
 		unescapedPath, err := url.PathUnescape(req.URL.RawPath)
 		if err != nil {
 			ctxLogger.Error("Failed to unescape raw path", "rawPath", req.URL.RawPath, "error", err)

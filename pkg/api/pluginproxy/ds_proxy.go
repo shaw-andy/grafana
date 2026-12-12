@@ -333,6 +333,14 @@ func (proxy *DataSourceProxy) validateRequest() error {
 		return errors.New("target URL is not a valid target")
 	}
 
+	// Route authorization and the outbound URL must both use this cleaned path.
+	requestedPath := proxy.proxyPath
+	cleanPath, err := proxyutil.CleanProxyPath(requestedPath)
+	if err != nil {
+		return err
+	}
+	proxy.proxyPath = cleanPath
+
 	if proxy.dataSource.PluginType() == datasources.DS_ES {
 		if proxy.ctx.Req.Method == "DELETE" {
 			return errors.New("deletes not allowed on proxied Elasticsearch datasource")
@@ -364,7 +372,7 @@ func (proxy *DataSourceProxy) validateRequest() error {
 		// issues/116273: When we have an empty input route (or input that becomes relative to "."), we do not want it
 		//   to be ".". This is because the `CleanRelativePath` function will never return "./" prefixes, and as such,
 		//   the common prefix we need is an empty string.
-		if r1 == "." && proxy.proxyPath != "." {
+		if r1 == "." && requestedPath != "." {
 			r1 = ""
 		}
 		if r2 == "." && route.Path != "." {
@@ -376,6 +384,12 @@ func (proxy *DataSourceProxy) validateRequest() error {
 
 		if !proxy.hasAccessToRoute(route) {
 			return errPluginProxyRouteAccessDenied
+		}
+
+		// Route paths match as plain string prefixes, so the remainder ApplyRoute appends
+		// to the route URL can start with a dot segment even when the full path cannot.
+		if _, err := proxyutil.CleanProxyPath(strings.TrimPrefix(proxy.proxyPath, route.Path)); err != nil {
+			return err
 		}
 
 		proxy.matchedRoute = route
