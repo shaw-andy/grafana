@@ -1385,6 +1385,7 @@ func (cfg *Cfg) loadConfiguration(args CommandLineArgs) (*ini.File, error) {
 		os.Exit(1)
 		return nil, err
 	}
+	shippedKeys := shippedSecretKeys(parsedFile)
 
 	// command line props
 	cfg.commandLineProps = cfg.getCommandLineProperties(args.Args)
@@ -1427,6 +1428,10 @@ func (cfg *Cfg) loadConfiguration(args CommandLineArgs) (*ini.File, error) {
 	}
 
 	cfg.Logger.Info(fmt.Sprintf("Starting %s", ApplicationName), "version", BuildVersion, "commit", BuildCommit, "branch", BuildBranch, "compiled", time.Unix(BuildStamp, 0))
+
+	if err := cfg.replaceShippedSecretKeys(parsedFile, shippedKeys); err != nil {
+		return nil, err
+	}
 
 	return parsedFile, err
 }
