@@ -220,7 +220,7 @@ func (srv *ConvertPrometheusSrv) RouteConvertPrometheusGetRules(c *contextmodel.
 		return errorToResponse(err)
 	}
 
-	namespaces, err := grafanaNamespacesToPrometheus(groups)
+	namespaces, err := grafanaNamespacesToPrometheus(logger, groups)
 	if err != nil {
 		logger.Error("Failed to convert Grafana rules to Prometheus format", "error", err)
 		return errorToResponse(err)
@@ -332,7 +332,7 @@ func (srv *ConvertPrometheusSrv) RouteConvertPrometheusGetNamespace(c *contextmo
 		return errorToResponse(err)
 	}
 
-	ns, err := grafanaNamespacesToPrometheus(groups)
+	ns, err := grafanaNamespacesToPrometheus(logger, groups)
 	if err != nil {
 		logger.Error("Failed to convert Grafana rules to Prometheus format", "error", err)
 		return errorToResponse(err)
@@ -378,10 +378,13 @@ func (srv *ConvertPrometheusSrv) RouteConvertPrometheusGetRuleGroup(c *contextmo
 		return response.Error(http.StatusInternalServerError, "Multiple rule groups found", nil)
 	}
 
-	promGroup, err := grafanaRuleGroupToPrometheus(groupsWithFolders[0].Title, groupsWithFolders[0].Rules)
+	promGroup, err := grafanaRuleGroupToPrometheus(logger, groupsWithFolders[0].Title, groupsWithFolders[0].Rules)
 	if err != nil {
 		logger.Error("Failed to convert Grafana rule to Prometheus format", "error", err)
 		return errorToResponse(err)
+	}
+	if len(groupsWithFolders[0].Rules) > 0 && len(promGroup.Rules) == 0 {
+		return response.Error(http.StatusNotFound, "Rule group not found", nil)
 	}
 
 	return convertPrometheusResponse(c, http.StatusOK, promGroup)
@@ -796,7 +799,7 @@ func parseBooleanHeader(header string, headerName string) (bool, error) {
 	return val, nil
 }
 
-func grafanaNamespacesToPrometheus(groups []models.AlertRuleGroupWithFolderFullpath) (map[string][]apimodels.PrometheusRuleGroup, error) {
+func grafanaNamespacesToPrometheus(logger log.Logger, groups []models.AlertRuleGroupWithFolderFullpath) (map[string][]apimodels.PrometheusRuleGroup, error) {
 	result := map[string][]apimodels.PrometheusRuleGroup{}
 
 	for _, group := range groups {
@@ -813,9 +816,12 @@ func grafanaNamespacesToPrometheus(groups []models.AlertRuleGroupWithFolderFullp
 			folder = titles[len(titles)-1]
 		}
 
-		promGroup, err := grafanaRuleGroupToPrometheus(group.Title, group.Rules)
+		promGroup, err := grafanaRuleGroupToPrometheus(logger, group.Title, group.Rules)
 		if err != nil {
 			return nil, err
+		}
+		if len(group.Rules) > 0 && len(promGroup.Rules) == 0 {
+			continue
 		}
 		result[folder] = append(result[folder], promGroup)
 	}
@@ -823,7 +829,9 @@ func grafanaNamespacesToPrometheus(groups []models.AlertRuleGroupWithFolderFullp
 	return result, nil
 }
 
-func grafanaRuleGroupToPrometheus(group string, rules []models.AlertRule) (apimodels.PrometheusRuleGroup, error) {
+// grafanaRuleGroupToPrometheus omits rules whose stored definition cannot be parsed,
+// so that one corrupt rule does not prevent exporting the others.
+func grafanaRuleGroupToPrometheus(logger log.Logger, group string, rules []models.AlertRule) (apimodels.PrometheusRuleGroup, error) {
 	if len(rules) == 0 {
 		return apimodels.PrometheusRuleGroup{}, nil
 	}
@@ -832,19 +840,21 @@ func grafanaRuleGroupToPrometheus(group string, rules []models.AlertRule) (apimo
 	promGroup := apimodels.PrometheusRuleGroup{
 		Name:     group,
 		Interval: prommodel.Duration(interval),
-		Rules:    make([]apimodels.PrometheusRule, len(rules)),
+		Rules:    make([]apimodels.PrometheusRule, 0, len(rules)),
 	}
 
-	for i, rule := range rules {
+	for _, rule := range rules {
 		promDefinition, err := rule.PrometheusRuleDefinition()
 		if err != nil {
-			return apimodels.PrometheusRuleGroup{}, fmt.Errorf("failed to get the Prometheus definition of the rule with UID %s: %w", rule.UID, err)
+			logger.Warn("Skipping rule without a Prometheus definition", "rule_uid", rule.UID, "error", err)
+			continue
 		}
 		var r apimodels.PrometheusRule
 		if err := yaml.Unmarshal([]byte(promDefinition), &r); err != nil {
-			return apimodels.PrometheusRuleGroup{}, fmt.Errorf("failed to unmarshal Prometheus rule definition of the rule with UID %s: %w", rule.UID, err)
+			logger.Warn("Skipping rule with an invalid Prometheus definition", "rule_uid", rule.UID, "error", err)
+			continue
 		}
-		promGroup.Rules[i] = r
+		promGroup.Rules = append(promGroup.Rules, r)
 	}
 
 	return promGroup, nil

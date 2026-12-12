@@ -2806,7 +2806,7 @@ func TestGrafanaNamespacesToPrometheus(t *testing.T) {
 				},
 			}
 
-			result, err := grafanaNamespacesToPrometheus(groups)
+			result, err := grafanaNamespacesToPrometheus(log.NewNopLogger(), groups)
 			require.NoError(t, err)
 			require.Len(t, result, 1)
 			require.Contains(t, result, tt.wantNamespace)
