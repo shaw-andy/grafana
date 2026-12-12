@@ -338,11 +338,9 @@ func convertToBaseDomainModel(orgID int64, k8sRule *model.RecordingRule) (*ngmod
 		return nil, fmt.Errorf("no query marked as source")
 	}
 
-	if def := k8sRule.Annotations[model.PrometheusRuleDefinitionAnnotationKey]; def != "" {
-		domainRule.Metadata.PrometheusStyleRule = &ngmodels.PrometheusStyleRule{
-			OriginalRuleDefinition: def,
-		}
-	}
+	// The Prometheus rule definition annotation is output only. The stored definition is
+	// exported as the rule by the Prometheus conversion API, so it may only be set by the
+	// import path; on update the stored value is preserved by the rule service.
 
 	return domainRule, nil
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	model "github.com/grafana/grafana/apps/alerting/rules/pkg/apis/alerting/v0alpha1"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
 	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
@@ -103,7 +104,7 @@ func TestPrometheusRuleDefinitionRoundTrip(t *testing.T) {
 	gen := ngmodels.RuleGen
 	const def = "record: job:errors:rate5m\nexpr: rate(errors[5m])\n"
 
-	t.Run("original definition survives a k8s round-trip", func(t *testing.T) {
+	t.Run("original definition is exposed on read but not accepted on write", func(t *testing.T) {
 		rule := gen.With(gen.WithOrgID(1), gen.WithAllRecordingRules()).GenerateRef()
 		rule.Record.From = rule.Data[0].RefID // mark the single query as the source so the round-trip is valid
 		rule.Metadata.PrometheusStyleRule = &ngmodels.PrometheusStyleRule{OriginalRuleDefinition: def}
@@ -111,10 +112,11 @@ func TestPrometheusRuleDefinitionRoundTrip(t *testing.T) {
 		k8sRule, err := convertToK8sResource(1, rule, ngmodels.ProvenanceToManagerProperties(ngmodels.ProvenanceConvertedPrometheus), mapper)
 		require.NoError(t, err)
 
+		assert.Equal(t, def, k8sRule.Annotations[model.PrometheusRuleDefinitionAnnotationKey])
+
 		domainRule, _, err := convertToDomainModel(1, k8sRule)
 		require.NoError(t, err)
-		require.NotNil(t, domainRule.Metadata.PrometheusStyleRule)
-		assert.Equal(t, def, domainRule.Metadata.PrometheusStyleRule.OriginalRuleDefinition)
+		assert.Nil(t, domainRule.Metadata.PrometheusStyleRule)
 	})
 
 	t.Run("rule without an original definition stays without one", func(t *testing.T) {
