@@ -155,6 +155,30 @@ describe('Rows to fields', () => {
     expect(result.fields[0].values[0]).toEqual(20);
   });
 
+  it('keeps row values when a column name is inherited', () => {
+    const input = toDataFrame({
+      fields: [
+        { name: 'Name', type: FieldType.string, values: ['Temperature'] },
+        { name: 'Value', type: FieldType.number, values: [10] },
+        { name: 'Unit', type: FieldType.string, values: ['degree'] },
+        { name: 'max', type: FieldType.number, values: [15] },
+        { name: 'Constructor', type: FieldType.number, values: [1] },
+        { name: '__proto__', type: FieldType.string, values: ['owned'] },
+        { name: 'toString', type: FieldType.number, values: [2] },
+      ],
+      refId: 'A',
+    });
+
+    const result = rowsToFields({ mappings: [] }, input);
+
+    expect(result.fields).toHaveLength(1);
+    expect(result.fields[0].name).toBe('Temperature');
+    expect(result.fields[0].values).toEqual([10]);
+    expect(result.fields[0].config).toEqual({ max: 15, unit: 'degree' });
+    expect(result.fields[0].labels?.Constructor).toBe(1);
+    expect(result.fields[0].labels?.toString).toBe(2);
+  });
+
   it('Can handle number fields as name field', () => {
     const input = toDataFrame({
       fields: [

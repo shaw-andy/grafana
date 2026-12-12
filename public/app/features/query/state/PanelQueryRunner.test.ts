@@ -6,6 +6,7 @@ import { Subject } from 'rxjs';
 
 import * as grafanaData from '@grafana/data';
 import { type DataSourceApi, DataTransformerID, dateTime, type TypedVariableModel } from '@grafana/data';
+import { getConfigFromDataTransformer } from 'app/features/transformers/configFromQuery/configFromQuery';
 import { convertFrameTypeTransformer, FrameType, mockTransformationsRegistry } from '@grafana/data/internal';
 import { type DataSourceSrv, setDataSourceSrv, setEchoSrv } from '@grafana/runtime';
 import { TemplateSrvMock } from 'app/features/templating/template_srv.mock';
@@ -84,6 +85,7 @@ interface ScenarioContext {
   events?: grafanaData.PanelData[];
   res?: grafanaData.PanelData;
   queryCalledWith?: grafanaData.DataQueryRequest;
+  queryResponse?: { data: unknown[] };
   runner: PanelQueryRunner;
 }
 
@@ -112,7 +114,7 @@ function describeQueryRunnerScenario(
       },
     };
 
-    const response = {
+    const defaultResponse = {
       data: [
         {
           target: 'hello',
@@ -137,6 +139,8 @@ function describeQueryRunnerScenario(
     beforeEach(async () => {
       setEchoSrv(new Echo());
       setupFn();
+
+      const response = ctx.queryResponse ?? defaultResponse;
 
       const datasource = {
         name: 'TestDB',
@@ -183,7 +187,7 @@ function describeQueryRunnerScenario(
 
 describe('PanelQueryRunner', () => {
   beforeAll(() => {
-    mockTransformationsRegistry([convertFrameTypeTransformer]);
+    mockTransformationsRegistry([convertFrameTypeTransformer, getConfigFromDataTransformer()]);
   });
 
   beforeEach(() => {
@@ -450,6 +454,67 @@ describe('PanelQueryRunner', () => {
       }),
       // @ts-ignore
       getTransformations: () => [{}],
+      getDataSupport: () => ({ annotations: false, alertStates: false }),
+    }
+  );
+
+  describeQueryRunnerScenario(
+    'config from query with an inherited field name',
+    (ctx) => {
+      ctx.setup(() => {
+        const config = grafanaData.toDataFrame({
+          fields: [
+            { name: 'Max', type: grafanaData.FieldType.number, values: [50] },
+            { name: 'Min', type: grafanaData.FieldType.number, values: [5] },
+            { name: 'constructor', type: grafanaData.FieldType.number, values: [1] },
+            { name: '__proto__', type: grafanaData.FieldType.string, values: ['owned'] },
+          ],
+          refId: 'config',
+        });
+        const series = grafanaData.toDataFrame({
+          fields: [
+            { name: 'Time', type: grafanaData.FieldType.time, values: [1, 2, 3] },
+            { name: 'Value', type: grafanaData.FieldType.number, values: [10, 20, 30] },
+          ],
+          refId: 'A',
+        });
+        ctx.queryResponse = { data: [config, series] };
+      });
+
+      it('leaves the panel in a done state with the registered config applied', async () => {
+        const seen: grafanaData.PanelData[] = [];
+        const subscription = ctx.runner.getData({ withTransforms: true, withFieldConfig: false }).subscribe({
+          next: (data) => seen.push(data),
+        });
+
+        const deadline = Date.now() + 3000;
+        let settled: grafanaData.PanelData | undefined;
+        while (Date.now() < deadline) {
+          settled = [...seen].reverse().find((data) => data.state !== grafanaData.LoadingState.Loading);
+          if (settled) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        subscription.unsubscribe();
+
+        expect(settled?.state).toBe(grafanaData.LoadingState.Done);
+        expect(settled?.errors).toBeUndefined();
+        const valueField = settled?.series[0]?.fields.find((field) => field.name === 'Value');
+        expect(valueField?.config).toEqual({ max: 50, min: 5 });
+      });
+    },
+    {
+      getFieldOverrideOptions: () => undefined,
+      getTransformations: () => [
+        {
+          id: DataTransformerID.configFromData,
+          options: {
+            configRefId: 'config',
+            mappings: [],
+          },
+        },
+      ],
       getDataSupport: () => ({ annotations: false, alertStates: false }),
     }
   );
