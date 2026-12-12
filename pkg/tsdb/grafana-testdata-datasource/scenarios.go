@@ -513,6 +513,7 @@ func (s *Service) handleRandomWalkWithErrorScenario(ctx context.Context, req *ba
 
 func (s *Service) handleRandomWalkSlowScenario(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	resp := backend.NewQueryDataResponse()
+	budget := queryMaxDelay
 
 	for _, q := range req.Queries {
 		model, err := GetJSONModel(q.JSON)
@@ -520,9 +521,19 @@ func (s *Service) handleRandomWalkSlowScenario(ctx context.Context, req *backend
 			continue
 		}
 
-		stringInput := model.StringInput
-		parsedInterval, _ := time.ParseDuration(stringInput)
-		time.Sleep(parsedInterval)
+		delay, err := parseQueryDelay(model.StringInput)
+		if err != nil {
+			resp.Responses[q.RefID] = backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+			continue
+		}
+		if delay > budget {
+			resp.Responses[q.RefID] = backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("total query delay must be at most %s", queryMaxDelay))
+			continue
+		}
+		budget -= delay
+		if err := sleepWithContext(ctx, delay); err != nil {
+			return nil, err
+		}
 
 		respD := resp.Responses[q.RefID]
 		respD.Frames = append(respD.Frames, RandomWalk(q, model, 0))
@@ -544,14 +555,27 @@ func (s *Service) handleFlakyQueryScenario(ctx context.Context, req *backend.Que
 		}
 	}
 
+	budget := queryMaxDelay
 	for _, q := range req.Queries {
 		model, err := GetJSONModel(q.JSON)
 		if err != nil {
 			continue
 		}
 
-		baseDelay, _ := time.ParseDuration(model.QueryDelay)
-		time.Sleep(flakyQueryDelay(baseDelay, model.QueryDelayVariability))
+		baseDelay, err := parseQueryDelay(model.QueryDelay)
+		if err != nil {
+			resp.Responses[q.RefID] = backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+			continue
+		}
+		delay := min(flakyQueryDelay(baseDelay, model.QueryDelayVariability), queryMaxDelay)
+		if delay > budget {
+			resp.Responses[q.RefID] = backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("total query delay must be at most %s", queryMaxDelay))
+			continue
+		}
+		budget -= delay
+		if err := sleepWithContext(ctx, delay); err != nil {
+			return nil, err
+		}
 
 		if shouldError {
 			status := backend.Status(model.ErrorStatusCode)
@@ -572,6 +596,36 @@ func (s *Service) handleFlakyQueryScenario(ctx context.Context, req *backend.Que
 	}
 
 	return resp, nil
+}
+
+// queryMaxDelay caps the delay a single request can ask the slow and flaky
+// scenarios to wait, summed over all of its queries.
+const queryMaxDelay = 30 * time.Second
+
+// parseQueryDelay treats an empty or unparsable value as no delay, matching
+// how these scenarios have always handled missing input.
+func parseQueryDelay(value string) (time.Duration, error) {
+	if delay, err := time.ParseDuration(value); err == nil {
+		if delay < 0 || delay > queryMaxDelay {
+			return 0, fmt.Errorf("query delay must be between 0 and %s", queryMaxDelay)
+		}
+		return delay, nil
+	}
+	return 0, nil
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // flakyQueryDelay applies a symmetric jitter to base, where variability is a
