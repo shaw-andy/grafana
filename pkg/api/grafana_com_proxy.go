@@ -6,6 +6,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/grafana/grafana/pkg/infra/log"
@@ -30,12 +31,40 @@ var ssoTokenAllowedPaths = []*regexp.Regexp{
 }
 
 func ssoTokenAllowedPath(proxyPath string) bool {
+	if proxyPathHasDotSegment(proxyPath) {
+		return false
+	}
 	for _, re := range ssoTokenAllowedPaths {
 		if re.MatchString(proxyPath) {
 			return true
 		}
 	}
 	return false
+}
+
+// maxProxyPathUnescapes bounds how many layers of percent-encoding are inspected;
+// paths encoded more deeply than this are treated as containing a dot segment.
+const maxProxyPathUnescapes = 3
+
+// proxyPathHasDotSegment reports whether proxyPath contains a "." or ".." segment,
+// including percent-encoded and backslash-separated forms. Upstream gateways may
+// resolve such segments, so a path that passes the allowlist could reach a
+// different GCOM endpoint.
+func proxyPathHasDotSegment(proxyPath string) bool {
+	p := proxyPath
+	for range maxProxyPathUnescapes {
+		for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == "." || seg == ".." {
+				return true
+			}
+		}
+		unescaped, err := url.PathUnescape(p)
+		if err != nil || unescaped == p {
+			return false
+		}
+		p = unescaped
+	}
+	return true
 }
 
 var grafanaComProxyTransport = &http.Transport{
@@ -75,6 +104,10 @@ func ReverseProxyGnetReq(logger log.Logger, proxyPath, version, grafanaComAPIUrl
 
 func (hs *HTTPServer) ProxyGnetRequest(c *contextmodel.ReqContext) {
 	proxyPath := web.Params(c.Req)["*"]
+	if proxyPathHasDotSegment(proxyPath) {
+		c.JsonApiErr(http.StatusBadRequest, "Invalid proxy path", nil)
+		return
+	}
 	proxy := ReverseProxyGnetReq(c.Logger, proxyPath, hs.Cfg.BuildVersion, hs.Cfg.GrafanaComAPIURL, hs.Cfg.GrafanaComProxyAPIToken)
 	proxy.Transport = grafanaComProxyTransport
 	proxy.ServeHTTP(c.Resp, c.Req)
