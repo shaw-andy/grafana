@@ -45,6 +45,9 @@ type RepositoryConfig struct {
 	SMIMECertificate string
 	Path             string
 	SkipGitSuffix    bool
+	// HTTPClient, when set, performs every request to the remote. Callers that build
+	// repositories from user-provided URLs should pass repository.NewGuardedHTTPClient.
+	HTTPClient *http.Client
 }
 
 // Make sure all public functions of this struct call the (*gitRepository).logger function, to ensure the Git repo details are included.
@@ -68,6 +71,9 @@ func NewRepository(
 	clientMetrics *ClientMetrics,
 ) (GitRepository, error) {
 	opts := []options.Option{options.WithCapabilityNegotiation()}
+	if gitConfig.HTTPClient != nil {
+		opts = append(opts, options.WithHTTPClient(gitConfig.HTTPClient))
+	}
 	if gitConfig.SkipGitSuffix {
 		opts = append(opts, options.WithoutGitSuffix())
 	}
