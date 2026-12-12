@@ -493,6 +493,9 @@ func (a *alertRule) evaluate(ctx context.Context, e *Evaluation, span trace.Span
 		a.metrics.EvaluationMissed.WithLabelValues(fmt.Sprint(a.key.OrgID), e.rule.Title, "state_not_warmed").Inc()
 		return nil
 	}
+	if procErr != nil {
+		logger.Error("Failed to process evaluation results", "error", procErr)
+	}
 	processDuration.Observe(a.clock.Now().Sub(start).Seconds())
 
 	return nil

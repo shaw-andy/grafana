@@ -31,6 +31,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/ngalert/eval"
 	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/state"
+	alertingTemplate "github.com/grafana/grafana/pkg/services/ngalert/state/template"
 	"github.com/grafana/grafana/pkg/services/ngalert/store"
 	"github.com/grafana/grafana/pkg/setting"
 )
@@ -116,6 +117,9 @@ func (srv TestingApiSrv) RouteTestGrafanaRuleConfig(c *contextmodel.ReqContext, 
 		nil,
 	)
 	if err != nil {
+		if errors.Is(err, alertingTemplate.ErrTemplateTooLarge) || errors.Is(err, alertingTemplate.ErrTemplateNestingTooDeep) {
+			return ErrResp(http.StatusBadRequest, err, "Invalid template")
+		}
 		return ErrResp(http.StatusInternalServerError, err, "Failed to process evaluation results")
 	}
 

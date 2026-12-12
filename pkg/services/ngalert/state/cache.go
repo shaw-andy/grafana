@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/url"
 	"strings"
@@ -240,6 +241,22 @@ func clampExpandedValues(log log.Logger, vals map[string]string, kind string, ma
 		return clamped
 	}
 	return vals
+}
+
+// validateRuleTemplates rejects a rule whose label or annotation templates are too large or
+// too deeply nested to parse safely.
+func validateRuleTemplates(alertRule *ngModels.AlertRule) error {
+	for kind, vals := range map[string]map[string]string{"label": alertRule.Labels, "annotation": alertRule.Annotations} {
+		for k, v := range vals {
+			if !strings.Contains(v, "{{") {
+				continue
+			}
+			if err := template.ValidateLimits(v); err != nil {
+				return fmt.Errorf("invalid template in %s %q: %w", kind, k, err)
+			}
+		}
+	}
+	return nil
 }
 
 // expand returns the expanded templates of all annotations or labels for the template data.

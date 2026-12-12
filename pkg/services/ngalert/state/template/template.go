@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/prometheus/template"
 
 	"github.com/grafana/grafana/pkg/services/ngalert/eval"
+	"github.com/grafana/grafana/pkg/util"
 )
 
 type Labels map[string]string
@@ -129,6 +130,9 @@ func (e ExpandError) Error() string {
 func Expand(ctx context.Context, name, tmpl string, data Data, externalURL *url.URL, evaluatedAt time.Time) (string, error) {
 	if !strings.Contains(tmpl, "{{") { // If it is not a template, skip expanding it.
 		return tmpl, nil
+	}
+	if err := ValidateLimits(tmpl); err != nil {
+		return "", ExpandError{Tmpl: util.TruncateUTF8(tmpl, 1024), Err: err}
 	}
 
 	// add __alert_ to avoid possible conflicts with other templates

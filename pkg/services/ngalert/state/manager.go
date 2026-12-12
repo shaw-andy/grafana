@@ -384,6 +384,10 @@ func (st *Manager) ProcessEvalResults(
 		logger.Warn("Processing evaluation results before the state cache is ready; readiness grace period elapsed")
 	}
 
+	if err := validateRuleTemplates(alertRule); err != nil {
+		return nil, err
+	}
+
 	utcTick := evaluatedAt.UTC().Format(time.RFC3339Nano)
 	ctx, span := st.tracer.Start(ctx, "alert rule state calculation", trace.WithAttributes(
 		attribute.String("rule_uid", alertRule.UID),
