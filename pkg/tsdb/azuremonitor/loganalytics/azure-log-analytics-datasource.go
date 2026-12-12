@@ -811,16 +811,71 @@ func getTracesQueryUrl(azurePortalUrl string) (string, error) {
 	return portalUrl, nil
 }
 
+func isValidCorrelationPathSegment(segment string) bool {
+	if segment == "" || segment == "." || segment == ".." {
+		return false
+	}
+	for _, r := range segment {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// buildCorrelationURL joins the Azure Monitor base URL with a resource ID and
+// operation ID taken from the query. Both come from the user, so they are only
+// ever placed in the URL path and the result must keep the base URL's host.
+func buildCorrelationURL(baseURL string, resource string, operationId string) (*url.URL, error) {
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Azure Monitor URL: %w", err)
+	}
+	if base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
+		return nil, fmt.Errorf("invalid Azure Monitor URL")
+	}
+
+	if !strings.HasPrefix(resource, "/") || strings.HasPrefix(resource, "//") {
+		return nil, fmt.Errorf("invalid resource ID %q: must be an absolute resource path", resource)
+	}
+	segments := strings.Split(strings.TrimPrefix(resource, "/"), "/")
+	for _, segment := range segments {
+		if !isValidCorrelationPathSegment(segment) {
+			return nil, fmt.Errorf("invalid resource ID %q", resource)
+		}
+	}
+	if !isValidCorrelationPathSegment(operationId) {
+		return nil, fmt.Errorf("invalid operation ID %q", operationId)
+	}
+
+	segments = append(segments, "providers", "microsoft.insights", "transactions", operationId)
+	correlationURL := &url.URL{
+		Scheme: base.Scheme,
+		Host:   base.Host,
+		Path:   strings.TrimSuffix(base.Path, "/") + "/" + strings.Join(segments, "/"),
+	}
+
+	if correlationURL.Host != base.Host || correlationURL.User != nil {
+		return nil, fmt.Errorf("correlation URL does not target the Azure Monitor host")
+	}
+	return correlationURL, nil
+}
+
 func getCorrelationWorkspaces(ctx context.Context, baseResource string, resourcesMap map[string]bool, dsInfo types.DatasourceInfo, operationId string) (map[string]bool, error) {
 	azMonService := dsInfo.Services["Azure Monitor"]
-	correlationUrl := azMonService.URL + fmt.Sprintf("%s/providers/microsoft.insights/transactions/%s", baseResource, operationId)
+	correlationUrl, err := buildCorrelationURL(azMonService.URL, baseResource, operationId)
+	if err != nil {
+		return nil, backend.DownstreamError(err)
+	}
 
-	callCorrelationAPI := func(url string) (AzureCorrelationAPIResponse, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBuffer([]byte{}))
+	callCorrelationAPI := func(correlationUrl *url.URL) (AzureCorrelationAPIResponse, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, correlationUrl.String(), bytes.NewBuffer([]byte{}))
 		if err != nil {
 			return AzureCorrelationAPIResponse{}, fmt.Errorf("%v: %w", "failed to create request", err)
 		}
-		req.URL.Path = url
+		if req.URL.Host != correlationUrl.Host {
+			return AzureCorrelationAPIResponse{}, fmt.Errorf("correlation request does not target the Azure Monitor host")
+		}
 		req.Header.Set("Content-Type", "application/json")
 		values := req.URL.Query()
 		values.Add("api-version", "2019-10-17-preview")
@@ -875,7 +930,7 @@ func getCorrelationWorkspaces(ctx context.Context, baseResource string, resource
 	var nextLink *string
 	var correlationResponse AzureCorrelationAPIResponse
 
-	correlationResponse, err := callCorrelationAPI(correlationUrl)
+	correlationResponse, err = callCorrelationAPI(correlationUrl)
 	if err != nil {
 		return nil, err
 	}
