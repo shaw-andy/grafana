@@ -229,7 +229,7 @@ func (r *RuleService) AuthorizeRuleChanges(ctx context.Context, user identity.Re
 				return err
 			}
 
-			if err := r.authorizeNotificationSettings(ctx, user, rule); err != nil {
+			if err := r.AuthorizeNotificationSettings(ctx, user, rule); err != nil {
 				return err
 			}
 		}
@@ -277,7 +277,7 @@ func (r *RuleService) AuthorizeRuleChanges(ctx context.Context, user identity.Re
 		}
 
 		if !rule.Existing.NotificationSettings.Equals(rule.New.NotificationSettings) {
-			if err := r.authorizeNotificationSettings(ctx, user, rule.New); err != nil {
+			if err := r.AuthorizeNotificationSettings(ctx, user, rule.New); err != nil {
 				return err
 			}
 		}
@@ -285,8 +285,8 @@ func (r *RuleService) AuthorizeRuleChanges(ctx context.Context, user identity.Re
 	return nil
 }
 
-// authorizeNotificationSettings checks if the user has access to all receivers that are used by the rule's notification settings.
-func (r *RuleService) authorizeNotificationSettings(ctx context.Context, user identity.Requester, rule *models.AlertRule) error {
+// AuthorizeNotificationSettings checks if the user has access to all receivers that are used by the rule's notification settings.
+func (r *RuleService) AuthorizeNotificationSettings(ctx context.Context, user identity.Requester, rule *models.AlertRule) error {
 	if rule.NotificationSettings == nil || rule.NotificationSettings.ContactPointRouting == nil {
 		return nil
 	}

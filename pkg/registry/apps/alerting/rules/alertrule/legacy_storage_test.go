@@ -78,6 +78,9 @@ func (fakeRuleAccessControl) AuthorizeAccessInFolder(context.Context, identity.R
 func (fakeRuleAccessControl) AuthorizeRuleChanges(context.Context, identity.Requester, *store.GroupDelta) error {
 	return nil
 }
+func (fakeRuleAccessControl) AuthorizeNotificationSettings(context.Context, identity.Requester, *ngmodels.AlertRule) error {
+	return nil
+}
 func (fakeRuleAccessControl) HasAccessInFolder(context.Context, identity.Requester, ngmodels.Namespaced) (bool, error) {
 	return true, nil
 }

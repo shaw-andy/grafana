@@ -927,8 +927,9 @@ func TestIntegrationCreateAlertRule(t *testing.T) {
 			actualRule, err := service.CreateAlertRule(context.Background(), u, rule, models.ProvenanceToManagerProperties(models.ProvenanceFile))
 			require.NoError(t, err)
 
-			require.Len(t, ac.Calls, 1)
+			require.Len(t, ac.Calls, 2)
 			assert.Equal(t, "CanWriteAllRules", ac.Calls[0].Method)
+			assert.Equal(t, "AuthorizeNotificationSettings", ac.Calls[1].Method)
 
 			t.Run("it should assign default interval", func(t *testing.T) {
 				require.Equal(t, service.defaultIntervalSeconds, actualRule.IntervalSeconds)
@@ -961,8 +962,9 @@ func TestIntegrationCreateAlertRule(t *testing.T) {
 			actualRule, err := service.CreateAlertRule(context.Background(), u, rule, models.ProvenanceToManagerProperties(models.ProvenanceNone))
 			require.NoError(t, err)
 
-			require.Len(t, ac.Calls, 1)
+			require.Len(t, ac.Calls, 2)
 			assert.Equal(t, "CanWriteAllRules", ac.Calls[0].Method)
+			assert.Equal(t, "AuthorizeNotificationSettings", ac.Calls[1].Method)
 
 			t.Run("it should assign group interval", func(t *testing.T) {
 				require.Equal(t, groupIntervalSeconds, actualRule.IntervalSeconds)
@@ -2766,8 +2768,9 @@ func TestReplaceGroup(t *testing.T) {
 		err := service.ReplaceRuleGroup(context.Background(), u, group, models.ProvenanceToManagerProperties(models.ProvenanceAPI), "")
 		require.NoError(t, err)
 
-		require.Len(t, ac.Calls, 1)
+		require.Len(t, ac.Calls, 2)
 		assert.Equal(t, "CanWriteAllRules", ac.Calls[0].Method)
+		assert.Equal(t, "AuthorizeNotificationSettingsChanges", ac.Calls[1].Method)
 
 		updates := ruleStore.GetRecordedCommands(func(cmd any) (any, bool) {
 			a, ok := cmd.([]models.UpdateRule)
