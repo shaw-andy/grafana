@@ -44,6 +44,7 @@ import {
   type GroupByVariableKind,
   type AdhocVariableKind,
   type AnnotationQueryKind,
+  type AnnotationQuerySpec,
   type DataLink,
   type LibraryPanelKind,
   type Element,
@@ -761,7 +762,23 @@ export function getDefaultDataSourceRef(): DataSourceRef {
   return { type: ds.type, uid: ds.uid };
 }
 
-export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: DashboardV2Spec, panel?: VizPanel) {
+// Snapshots are readable without a session, so annotations keep only display fields: the query,
+// its datasource and the panel filter must never be published.
+interface SnapshotAnnotationQueryKind {
+  kind: 'AnnotationQuery';
+  spec: Pick<AnnotationQuerySpec, 'name' | 'enable' | 'iconColor' | 'builtIn' | 'hide'>;
+}
+
+export type DashboardV2SnapshotSpec = Omit<DashboardV2Spec, 'annotations'> & {
+  annotations: SnapshotAnnotationQueryKind[];
+};
+
+export function trimDashboardForSnapshot(
+  title: string,
+  time: TimeRange,
+  dash: DashboardV2Spec,
+  panel?: VizPanel
+): DashboardV2SnapshotSpec {
   let spec: DashboardV2Spec = {
     ...dash,
     title,
@@ -823,24 +840,6 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
     })
   );
 
-  if (spec.annotations) {
-    const annotations = spec.annotations.filter((annotation) => annotation.spec.enable) || [];
-    const trimedAnnotations = annotations.map((annotation): AnnotationQueryKind => {
-      return {
-        kind: 'AnnotationQuery',
-        spec: {
-          name: annotation.spec.name,
-          enable: annotation.spec.enable,
-          iconColor: annotation.spec.iconColor,
-          builtIn: annotation.spec.builtIn,
-          hide: annotation.spec.hide,
-          query: annotation.spec.query,
-        },
-      };
-    });
-    spec.annotations = trimedAnnotations;
-  }
-
   if (spec.variables) {
     spec.variables.forEach((variable) => {
       if ('query' in variable.spec) {
@@ -857,7 +856,25 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
     });
   }
 
-  return spec;
+  const { annotations = [], ...rest } = spec;
+
+  return {
+    ...rest,
+    annotations: annotations
+      .filter((annotation) => annotation.spec.enable)
+      .map(
+        ({ spec: annotationSpec }): SnapshotAnnotationQueryKind => ({
+          kind: 'AnnotationQuery',
+          spec: {
+            name: annotationSpec.name,
+            enable: annotationSpec.enable,
+            iconColor: annotationSpec.iconColor,
+            builtIn: annotationSpec.builtIn,
+            hide: annotationSpec.hide,
+          },
+        })
+      ),
+  };
 }
 
 // Function to know if the dashboard transformed is a valid DashboardV2Spec
