@@ -138,7 +138,7 @@ func (s *cascadeDeleteStorage) Delete(ctx context.Context, name string, deleteVa
 	// user authorized to force-delete the folder but not to see every contained resource would
 	// otherwise enumerate (and thus delete) only the visible subset, orphaning the rest.
 	cascadeCtx := identity.WithServiceIdentityContext(ctx, ns.OrgID)
-	return s.cascadeDelete(cascadeCtx, user, ns.Value, rootParent, name, cascadeDeleteOptions(options), true)
+	return s.cascadeDelete(cascadeCtx, user, ns.Value, rootParent, name, obj, cascadeDeleteOptions(options), true)
 }
 
 // cascadeDeleteOptions returns the options reused for descendant deletes, carrying only the
@@ -179,19 +179,35 @@ func checkDeletePreconditions(obj runtime.Object, options *metav1.DeleteOptions)
 // requested param marks whether we are deleting the requested folder or not. We suppress
 // NotFound errors for children, since they might be already deleted or a stale search-index entry,
 // but we keep the error for the user-requested folder.
-func (s *cascadeDeleteStorage) cascadeDelete(ctx context.Context, user identity.Requester, namespace, parentUID, name string, options *metav1.DeleteOptions, requested bool) (runtime.Object, bool, error) {
-	if err := s.markTerminating(ctx, name, options); err != nil {
-		if apierrors.IsNotFound(err) && !requested {
-			return nil, false, nil
+//
+// obj is the already-read folder for the requested folder; nil for descendants, which are read here.
+func (s *cascadeDeleteStorage) cascadeDelete(ctx context.Context, user identity.Requester, namespace, parentUID, name string, obj runtime.Object, options *metav1.DeleteOptions, requested bool) (runtime.Object, bool, error) {
+	if obj == nil {
+		var err error
+		obj, err = s.Get(ctx, name, &metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) && !requested {
+				return nil, false, nil
+			}
+			return nil, false, err
 		}
-		return nil, false, err
 	}
 
 	// Authorize the requester to delete this folder's contained resources, mirroring the per-folder
-	// permissions legacy enforced (plus variables:delete when global variables are enabled). Runs
-	// after the NotFound skip so a stale or already-deleted child folder is skipped idempotently
-	// instead of 403-ing on an un-walkable inheritance chain.
+	// permissions legacy enforced (plus variables:delete when global variables are enabled). This
+	// must run before any write: the label write below runs as the service identity, which may write
+	// every folder. Runs after the NotFound skip so a stale or already-deleted child folder is
+	// skipped idempotently instead of 403-ing on an un-walkable inheritance chain.
 	if err := s.checkFolderContentsAccess(ctx, user, namespace, name, parentUID); err != nil {
+		return nil, false, err
+	}
+
+	// The label write is bound to the uid and resourceVersion of the folder that was authorized, so a
+	// folder replaced or modified after the check is rejected as a conflict instead of written.
+	if err := s.markTerminating(ctx, obj, options); err != nil {
+		if apierrors.IsNotFound(err) && !requested {
+			return nil, false, nil
+		}
 		return nil, false, err
 	}
 
@@ -201,7 +217,7 @@ func (s *cascadeDeleteStorage) cascadeDelete(ctx context.Context, user identity.
 	}
 
 	for _, child := range children {
-		if _, _, err := s.cascadeDelete(ctx, user, namespace, name, child, options, false); err != nil {
+		if _, _, err := s.cascadeDelete(ctx, user, namespace, name, child, nil, options, false); err != nil {
 			return nil, false, err
 		}
 	}
@@ -408,8 +424,30 @@ func (s *cascadeDeleteStorage) variablesInFolder(ctx context.Context, namespace,
 // markTerminating stamps the terminating label on the folder so the in-progress subtree deletion is
 // observable before its leaves are removed. It honors the delete dry-run so a dry-run folder delete
 // does not actually mutate folders.
-func (s *cascadeDeleteStorage) markTerminating(ctx context.Context, name string, options *metav1.DeleteOptions) error {
-	objInfo := rest.DefaultUpdatedObjectInfo(nil, func(_ context.Context, newObj, oldObj runtime.Object) (runtime.Object, error) {
+//
+// authorized is the folder version the requester was authorized against; the update is refused with
+// a conflict unless the stored folder still has the same uid and resourceVersion.
+func (s *cascadeDeleteStorage) markTerminating(ctx context.Context, authorized runtime.Object, options *metav1.DeleteOptions) error {
+	authMeta, err := utils.MetaAccessor(authorized)
+	if err != nil {
+		return err
+	}
+	name := authMeta.GetName()
+	uid := authMeta.GetUID()
+	rv := authMeta.GetResourceVersion()
+	gr := foldersv1.FolderResourceInfo.GroupResource()
+
+	update := rest.DefaultUpdatedObjectInfo(nil, func(_ context.Context, newObj, oldObj runtime.Object) (runtime.Object, error) {
+		if oldObj == nil {
+			return nil, apierrors.NewNotFound(gr, name)
+		}
+		oldMeta, err := utils.MetaAccessor(oldObj)
+		if err != nil {
+			return nil, err
+		}
+		if oldMeta.GetUID() != uid || oldMeta.GetResourceVersion() != rv {
+			return nil, apierrors.NewConflict(gr, name, fmt.Errorf("folder changed after authorization (uid %q resourceVersion %q, authorized uid %q resourceVersion %q)", oldMeta.GetUID(), oldMeta.GetResourceVersion(), uid, rv))
+		}
 		// With a nil base object, DefaultUpdatedObjectInfo passes a nil newObj; mutate a copy of the
 		// existing folder instead.
 		obj := newObj
@@ -433,8 +471,20 @@ func (s *cascadeDeleteStorage) markTerminating(ctx context.Context, name string,
 	if options != nil {
 		updateOpts.DryRun = options.DryRun
 	}
-	_, _, err := s.Update(ctx, name, objInfo, nil, nil, false, updateOpts)
+	objInfo := boundUpdatedObjectInfo{UpdatedObjectInfo: update, preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}}
+	_, _, err = s.Update(ctx, name, objInfo, nil, nil, false, updateOpts)
 	return err
+}
+
+// boundUpdatedObjectInfo adds uid/resourceVersion preconditions, which stores that honor them enforce
+// atomically with the write.
+type boundUpdatedObjectInfo struct {
+	rest.UpdatedObjectInfo
+	preconditions *metav1.Preconditions
+}
+
+func (b boundUpdatedObjectInfo) Preconditions() *metav1.Preconditions {
+	return b.preconditions
 }
 
 // childFolders returns the UIDs of all direct child folders of parentUID, paging through the search
