@@ -2,6 +2,7 @@ package loginattemptimpl
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/grafana/grafana/pkg/infra/db"
@@ -19,6 +20,31 @@ type store interface {
 	DeleteLoginAttempts(ctx context.Context, cmd DeleteLoginAttemptsCommand) error
 	GetUserLoginAttemptCount(ctx context.Context, query GetUserLoginAttemptCountQuery) (int64, error)
 	GetIPLoginAttemptCount(ctx context.Context, query GetIPLoginAttemptCountQuery) (int64, error)
+	GetUserLogin(ctx context.Context, loginOrEmail string) (string, bool, error)
+}
+
+// GetUserLogin resolves a login or email the same way password login does:
+// an identifier containing "@" is matched against email first, then login.
+func (xs *xormStore) GetUserLogin(ctx context.Context, loginOrEmail string) (string, bool, error) {
+	var (
+		login string
+		has   bool
+	)
+	err := xs.db.WithDbSession(ctx, func(sess *db.Session) error {
+		userTable := xs.db.GetDialect().Quote("user")
+		var err error
+		if strings.Contains(loginOrEmail, "@") {
+			has, err = sess.SQL("SELECT login FROM "+userTable+" WHERE is_service_account = ? AND email = ?", false, loginOrEmail).Get(&login)
+			if err != nil {
+				return err
+			}
+		}
+		if !has {
+			has, err = sess.SQL("SELECT login FROM "+userTable+" WHERE is_service_account = ? AND login = ?", false, loginOrEmail).Get(&login)
+		}
+		return err
+	})
+	return login, has, err
 }
 
 func (xs *xormStore) CreateLoginAttempt(ctx context.Context, cmd CreateLoginAttemptCommand) (result loginattempt.LoginAttempt, err error) {

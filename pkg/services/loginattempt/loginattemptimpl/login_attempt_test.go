@@ -399,3 +399,7 @@ func (f fakeStore) DeleteOldLoginAttempts(ctx context.Context, command DeleteOld
 func (f fakeStore) DeleteLoginAttempts(ctx context.Context, command DeleteLoginAttemptsCommand) error {
 	return f.ExpectedErr
 }
+
+func (f fakeStore) GetUserLogin(ctx context.Context, loginOrEmail string) (string, bool, error) {
+	return "", false, f.ExpectedErr
+}
