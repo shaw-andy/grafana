@@ -14,6 +14,12 @@ import (
 	"github.com/grafana/grafana/pkg/tsdb/grafana-testdata-datasource/kinds"
 )
 
+const (
+	streamMaxCount    = 1000
+	streamMaxSpeed    = time.Second
+	streamMaxDuration = 10 * time.Second
+)
+
 func (s *Service) registerRoutes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.testGetHandler)
@@ -135,6 +141,23 @@ func (s *Service) testStreamHandler(rw http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	if count < 0 || count > streamMaxCount {
+		writeError(http.StatusBadRequest, fmt.Sprintf("expecting count between 0-%d", streamMaxCount))
+		return
+	}
+	if start < 1 {
+		writeError(http.StatusBadRequest, "expecting start of at least 1")
+		return
+	}
+	if speed <= 0 || speed > streamMaxSpeed {
+		writeError(http.StatusBadRequest, fmt.Sprintf("expecting speed greater than 0 and at most %s", streamMaxSpeed))
+		return
+	}
+	if lines := count - start + 1; lines > 0 && time.Duration(lines)*speed > streamMaxDuration {
+		writeError(http.StatusBadRequest, fmt.Sprintf("expecting count * speed of at most %s", streamMaxDuration))
+		return
+	}
+
 	line := func(i int) string {
 		return fmt.Sprintf("Message #%d", i)
 	}
@@ -160,7 +183,9 @@ func (s *Service) testStreamHandler(rw http.ResponseWriter, req *http.Request) {
 		if flush > rand.Intn(100) {
 			rw.(http.Flusher).Flush()
 		}
-		time.Sleep(speed)
+		if err := sleepWithContext(req.Context(), speed); err != nil {
+			return
+		}
 	}
 }
 
