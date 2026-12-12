@@ -652,7 +652,16 @@ func (r *xormRepositoryImpl) validateItem(item *annotations.Item) error {
 	if err := r.validateTagsLength(item); err != nil {
 		return err
 	}
-	return nil
+
+	dataLength := 0
+	if item.Data != nil {
+		data, err := item.Data.Encode()
+		if err != nil {
+			return err
+		}
+		dataLength = len(data)
+	}
+	return annotations.ValidatePayloadLength(item.Text, dataLength)
 }
 
 func (r *xormRepositoryImpl) validateTagsLength(item *annotations.Item) error {
