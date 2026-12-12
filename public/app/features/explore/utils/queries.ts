@@ -1,4 +1,4 @@
-import { getNextRefId } from '@grafana/data';
+import { createRefIdGenerator } from '@grafana/data';
 import { type DataQuery } from '@grafana/schema';
 
 /**
@@ -11,6 +11,7 @@ export function withUniqueRefIds(queries: DataQuery[]): DataQuery[] {
     return queries;
   }
 
+  const nextRefId = createRefIdGenerator(refIds);
   refIds.clear();
 
   return queries.map((query) => {
@@ -19,14 +20,9 @@ export function withUniqueRefIds(queries: DataQuery[]): DataQuery[] {
       return query;
     }
 
-    const refId = getNextRefId(queries);
-    refIds.add(refId);
-
-    const newQuery = {
+    return {
       ...query,
-      refId,
+      refId: nextRefId(),
     };
-
-    return newQuery;
   });
 }

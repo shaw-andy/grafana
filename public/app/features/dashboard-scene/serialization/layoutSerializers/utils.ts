@@ -1,4 +1,4 @@
-import { getNextRefId } from '@grafana/data';
+import { createRefIdGenerator } from '@grafana/data';
 import { config } from '@grafana/runtime';
 import { getPanelPluginMetasMapSync, type PanelPluginMetas } from '@grafana/runtime/internal';
 import {
@@ -451,14 +451,12 @@ export function getDataSourceForQuery(querySpecDS: DataSourceRef | undefined | n
 }
 
 export function ensureUniqueRefIds(queries: PanelQueryKind[]): PanelQueryKind[] {
-  // Adapter to make PanelQueryKind[] work with getNextRefId (which expects { refId }[])
-  const refIdAdapter = queries.map((q) => ({ refId: q.spec.refId }));
+  let nextRefId: (() => string) | undefined;
 
   for (let i = 0; i < queries.length; i++) {
     if (!queries[i].spec.refId) {
-      const newRefId = getNextRefId(refIdAdapter);
-      queries[i] = { ...queries[i], spec: { ...queries[i].spec, refId: newRefId } };
-      refIdAdapter[i] = { refId: newRefId };
+      nextRefId ??= createRefIdGenerator(queries.map((q) => q.spec.refId));
+      queries[i] = { ...queries[i], spec: { ...queries[i].spec, refId: nextRefId() } };
     }
   }
 
