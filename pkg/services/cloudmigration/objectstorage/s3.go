@@ -11,6 +11,7 @@ import (
 	"net/url"
 
 	"github.com/grafana/grafana/pkg/infra/tracing"
+	"github.com/grafana/grafana/pkg/services/cloudmigration"
 
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -21,7 +22,7 @@ type S3 struct {
 }
 
 func NewS3(httpClient *http.Client, tracer tracing.Tracer) *S3 {
-	return &S3{httpClient: httpClient, tracer: tracer}
+	return &S3{httpClient: cloudmigration.SameHostRedirectsOnly(httpClient), tracer: tracer}
 }
 
 func (s3 *S3) PresignedURLUpload(ctx context.Context, presignedURL, key string, reader io.Reader) (err error) {

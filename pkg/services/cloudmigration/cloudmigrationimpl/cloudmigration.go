@@ -438,6 +438,10 @@ func (s *Service) CreateSession(ctx context.Context, signedInUser *user.SignedIn
 	}
 
 	migration := token.ToMigration(cmd.OrgID)
+	if err := cloudmigration.ValidateClusterSlug(migration.ClusterSlug); err != nil {
+		return nil, cloudmigration.ErrTokenInvalid.Errorf("token contains an invalid cluster slug")
+	}
+
 	// validate token against GMS before saving
 	if err := s.ValidateToken(ctx, migration); err != nil {
 		return nil, err

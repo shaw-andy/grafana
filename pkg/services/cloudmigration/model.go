@@ -1,6 +1,8 @@
 package cloudmigration
 
 import (
+	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/grafana/grafana/pkg/apimachinery/errutil"
@@ -272,6 +274,18 @@ func (p Base64EncodedTokenPayload) ToMigration(orgID int64) CloudMigrationSessio
 		ClusterSlug: p.Instance.ClusterSlug,
 		OrgID:       orgID,
 	}
+}
+
+var clusterSlugPattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+// ValidateClusterSlug reports whether slug is a single DNS label. The slug is
+// placed in the migration service hostname, so any other character could move
+// requests carrying the migration token and snapshot to a different host.
+func ValidateClusterSlug(slug string) error {
+	if !clusterSlugPattern.MatchString(slug) {
+		return fmt.Errorf("invalid cluster slug")
+	}
+	return nil
 }
 
 type Base64HGInstance struct {
