@@ -212,6 +212,27 @@ func TestDataKeyQueries(t *testing.T) {
 					},
 				},
 			},
+			sqlDataKeyListAll: {
+				{
+					Name: "list_all",
+					Data: &listAllDataKeys{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
+					},
+				},
+			},
+			sqlDataKeyUpdateEncryptedData: {
+				{
+					Name: "update_encrypted_data",
+					Data: &updateDataKeyEncryptedData{
+						SQLTemplate:           mocks.NewTestingSQLTemplate(),
+						Namespace:             "ns",
+						UID:                   "abc123",
+						PreviousEncryptedData: []byte("old"),
+						EncryptedData:         []byte("new"),
+						Updated:               time.Unix(1735689600, 0).UTC(),
+					},
+				},
+			},
 			sqlDataKeyDisable: {
 				{
 					Name: "disable",

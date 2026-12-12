@@ -81,8 +81,65 @@ func ProvideEncryptionManager(
 	}
 
 	s.registerUsageMetrics()
+	s.rewrapLegacyDataKeys(context.Background())
 
 	return s, nil
+}
+
+type legacyKeyRewrapper interface {
+	HasLegacyKeys() bool
+	Rewrap(ctx context.Context, blob []byte) ([]byte, bool, error)
+}
+
+// rewrapLegacyDataKeys re-encrypts data keys that are still wrapped with a provider's legacy key
+// (such as the publicly known key shipped in defaults.ini) with that provider's current key.
+func (s *EncryptionManager) rewrapLegacyDataKeys(ctx context.Context) {
+	needsRewrap := false
+	for _, provider := range s.providerConfig.AvailableProviders {
+		if rw, ok := provider.(legacyKeyRewrapper); ok && rw.HasLegacyKeys() {
+			needsRewrap = true
+			break
+		}
+	}
+	if !needsRewrap {
+		return
+	}
+
+	store, ok := s.store.(contracts.DataKeyRewrapStorage)
+	if !ok {
+		s.log.Error("Data key storage cannot re-encrypt data keys; data keys wrapped with a legacy key were not re-encrypted")
+		return
+	}
+
+	dataKeys, err := store.ListAllDataKeys(ctx)
+	if err != nil {
+		s.log.Error("Failed to list data keys for re-encryption", "error", err)
+		return
+	}
+
+	rewrapped := 0
+	for _, dataKey := range dataKeys {
+		rw, ok := s.providerConfig.AvailableProviders[dataKey.Provider].(legacyKeyRewrapper)
+		if !ok || !rw.HasLegacyKeys() {
+			continue
+		}
+		encrypted, changed, err := rw.Rewrap(ctx, dataKey.EncryptedData)
+		if err != nil {
+			s.log.Error("Failed to re-encrypt data key", "namespace", dataKey.Namespace, "uid", dataKey.UID, "error", err)
+			continue
+		}
+		if !changed {
+			continue
+		}
+		if err := store.UpdateDataKeyEncryptedData(ctx, dataKey.Namespace, dataKey.UID, dataKey.EncryptedData, encrypted); err != nil {
+			s.log.Error("Failed to store re-encrypted data key", "namespace", dataKey.Namespace, "uid", dataKey.UID, "error", err)
+			continue
+		}
+		rewrapped++
+	}
+	if rewrapped > 0 {
+		s.log.Info("Re-encrypted data keys that were wrapped with a legacy key", "count", rewrapped)
+	}
 }
 
 func (s *EncryptionManager) registerUsageMetrics() {

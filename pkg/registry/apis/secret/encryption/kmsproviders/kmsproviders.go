@@ -29,7 +29,11 @@ func ProvideOSSKMSProviders(cfg *setting.Cfg, cipher cipher.Cipher) (encryption.
 		if strings.HasPrefix(providerName, OSSProviderType) {
 			secretKey := properties[SecretKeyKey]
 			if secretKey != "" {
-				pCfg.AvailableProviders[encryption.ProviderID(providerName)] = newSecretKeyProvider(secretKey, cipher)
+				if cfg.Env == setting.Prod && setting.IsShippedSecretsManagerKey(secretKey) {
+					return pCfg, fmt.Errorf("secret_key for provider %s is the publicly known value shipped in defaults.ini; set a unique secret_key", providerName)
+				}
+				legacyKeys := cfg.SecretsManagement.LegacyKMSProviderKeys[providerName]
+				pCfg.AvailableProviders[encryption.ProviderID(providerName)] = newSecretKeyProvider(secretKey, legacyKeys, cipher)
 			} else {
 				return pCfg, fmt.Errorf("missing secret_key for provider %s", providerName)
 			}
