@@ -30,6 +30,10 @@ type ruleAccessControlService interface {
 	CanReadAllRules(ctx context.Context, user identity.Requester) (bool, error)
 	// CanWriteAllRules returns true if the user has full access to write rules via provisioning API and bypass regular checks
 	CanWriteAllRules(ctx context.Context, user identity.Requester) (bool, error)
+	// AuthorizeNotificationSettings checks that the user can read the receiver the rule routes to. It must be called
+	// even when CanWriteAllRules returns true, because rule write permissions do not grant access to receivers.
+	AuthorizeNotificationSettings(ctx context.Context, user identity.Requester, rule *models.AlertRule) error
+	AuthorizeNotificationSettingsChanges(ctx context.Context, user identity.Requester, change *store.GroupDelta) error
 	HasAccessInFolder(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
 }
 
@@ -484,6 +488,9 @@ func (service *AlertRuleService) CreateAlertRule(ctx context.Context, user ident
 		return models.AlertRule{}, err
 	}
 	if canWriteAllRules {
+		if err := service.authz.AuthorizeNotificationSettings(ctx, user, &rule); err != nil {
+			return models.AlertRule{}, err
+		}
 		groupInterval, err := service.ruleStore.GetRuleGroupInterval(ctx, rule.OrgID, rule.NamespaceUID, rule.RuleGroup)
 		// if the alert group does not exist we just use the default interval
 		if err == nil {
@@ -734,6 +741,8 @@ func (service *AlertRuleService) ReplaceRuleGroup(ctx context.Context, user iden
 		if err := service.authz.AuthorizeRuleGroupWrite(ctx, user, delta); err != nil {
 			return err
 		}
+	} else if err := service.authz.AuthorizeNotificationSettingsChanges(ctx, user, delta); err != nil {
+		return err
 	}
 
 	newOrUpdatedNotificationSettings := delta.NewOrUpdatedNotificationSettings()
@@ -960,6 +969,11 @@ func (service *AlertRuleService) UpdateAlertRule(ctx context.Context, user ident
 		existing, err := service.ruleStore.GetAlertRuleByUID(ctx, query)
 		if err != nil {
 			return models.AlertRule{}, err
+		}
+		if !existing.NotificationSettings.Equals(rule.NotificationSettings) {
+			if err := service.authz.AuthorizeNotificationSettings(ctx, user, &rule); err != nil {
+				return models.AlertRule{}, err
+			}
 		}
 		storedRule = existing
 	} else {

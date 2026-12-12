@@ -11,6 +11,8 @@ import (
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
+	"github.com/grafana/grafana/pkg/services/accesscontrol/acimpl"
+	ngaccess "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/ngalert/accesscontrol/fakes"
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/store"
@@ -313,4 +315,79 @@ func TestAuthorizeRuleChanges(t *testing.T) {
 		err = provisioner.AuthorizeRuleGroupWrite(context.Background(), testUser, change)
 		require.ErrorIs(t, err, expected)
 	})
+
+	t.Run("should authorize receivers of new and changed rules when user has provisioning permissions", func(t *testing.T) {
+		rs := &fakes.FakeRuleService{}
+		provisioner := provisioningRuleAccessControl{
+			RuleAccessControlService: rs,
+		}
+		rs.HasAccessFunc = func(ctx context.Context, user identity.Requester, evaluator accesscontrol.Evaluator) (bool, error) {
+			return true, nil
+		}
+
+		withReceiver := func(uid, receiver string) *models.AlertRule {
+			r := &models.AlertRule{UID: uid}
+			if receiver != "" {
+				r.NotificationSettings = &models.NotificationSettings{ContactPointRouting: &models.ContactPointRouting{Receiver: receiver}}
+			}
+			return r
+		}
+		newRule := withReceiver("new", "receiver-new")
+		changed := withReceiver("changed", "receiver-changed")
+		change := &store.GroupDelta{
+			New: []*models.AlertRule{newRule},
+			Update: []store.RuleDelta{
+				{Existing: withReceiver("unchanged", "receiver-kept"), New: withReceiver("unchanged", "receiver-kept")},
+				{Existing: withReceiver("changed", ""), New: changed},
+			},
+		}
+
+		var authorized []*models.AlertRule
+		rs.AuthorizeNotificationSettingsFunc = func(ctx context.Context, user identity.Requester, rule *models.AlertRule) error {
+			authorized = append(authorized, rule)
+			return nil
+		}
+		require.NoError(t, provisioner.AuthorizeRuleGroupWrite(context.Background(), testUser, change))
+		require.Equal(t, []*models.AlertRule{newRule, changed}, authorized)
+
+		expected := errors.New("receiver denied")
+		rs.AuthorizeNotificationSettingsFunc = func(ctx context.Context, user identity.Requester, rule *models.AlertRule) error {
+			return expected
+		}
+		require.ErrorIs(t, provisioner.AuthorizeRuleGroupWrite(context.Background(), testUser, change), expected)
+	})
+}
+
+func TestAuthorizeNotificationSettingsWithProvisioningWrite(t *testing.T) {
+	ruleWithReceiver := func(receiver string) *models.AlertRule {
+		return &models.AlertRule{
+			UID:                  "rule",
+			NotificationSettings: &models.NotificationSettings{ContactPointRouting: &models.ContactPointRouting{Receiver: receiver}},
+		}
+	}
+	provisioner := newRuleAccessControlService(ngaccess.NewRuleService(acimpl.ProvideAccessControlTest()))
+
+	for _, action := range []string{accesscontrol.ActionAlertingProvisioningWrite, accesscontrol.ActionAlertingRulesProvisioningWrite} {
+		t.Run(action, func(t *testing.T) {
+			caller := &user.SignedInUser{OrgID: 1, Permissions: map[int64]map[string][]string{1: {
+				action: {},
+				accesscontrol.ActionAlertingReceiversRead: {models.ScopeReceiversProvider.GetResourceScopeUID(models.NameToUid("readable"))},
+			}}}
+			ctx := context.Background()
+
+			can, err := provisioner.CanWriteAllRules(ctx, caller)
+			require.NoError(t, err)
+			require.True(t, can)
+
+			require.NoError(t, provisioner.AuthorizeNotificationSettings(ctx, caller, ruleWithReceiver("readable")))
+			require.NoError(t, provisioner.AuthorizeRuleGroupWrite(ctx, caller, &store.GroupDelta{New: []*models.AlertRule{ruleWithReceiver("readable")}}))
+
+			// Existing-but-unreadable and unknown receivers must fail identically so names cannot be enumerated.
+			hiddenErr := provisioner.AuthorizeRuleGroupWrite(ctx, caller, &store.GroupDelta{New: []*models.AlertRule{ruleWithReceiver("hidden")}})
+			require.ErrorIs(t, hiddenErr, ngaccess.ErrAuthorizationBase)
+			unknownErr := provisioner.AuthorizeRuleGroupWrite(ctx, caller, &store.GroupDelta{New: []*models.AlertRule{ruleWithReceiver("missing")}})
+			require.ErrorIs(t, unknownErr, ngaccess.ErrAuthorizationBase)
+			require.Equal(t, hiddenErr.Error(), unknownErr.Error())
+		})
+	}
 }

@@ -14,6 +14,7 @@ type RuleAccessControlService interface {
 	AuthorizeAccessToRuleGroup(ctx context.Context, user identity.Requester, rules models.RulesGroup) error
 	AuthorizeAccessInFolder(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error
 	AuthorizeRuleChanges(ctx context.Context, user identity.Requester, change *store.GroupDelta) error
+	AuthorizeNotificationSettings(ctx context.Context, user identity.Requester, rule *models.AlertRule) error
 	HasAccessInFolder(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
 }
 
@@ -70,6 +71,26 @@ func (p *provisioningRuleAccessControl) AuthorizeRuleGroupWrite(ctx context.Cont
 	}
 	if !can {
 		return p.AuthorizeRuleChanges(ctx, user, change)
+	}
+	return p.AuthorizeNotificationSettingsChanges(ctx, user, change)
+}
+
+// AuthorizeNotificationSettingsChanges checks that the user can read every receiver that new or updated rules
+// in the change route to. Provisioning write permissions grant access to all rules but not to all receivers,
+// so this check applies even when the rule-level checks are bypassed.
+func (p *provisioningRuleAccessControl) AuthorizeNotificationSettingsChanges(ctx context.Context, user identity.Requester, change *store.GroupDelta) error {
+	for _, rule := range change.New {
+		if err := p.AuthorizeNotificationSettings(ctx, user, rule); err != nil {
+			return err
+		}
+	}
+	for _, upd := range change.Update {
+		if upd.Existing.NotificationSettings.Equals(upd.New.NotificationSettings) {
+			continue
+		}
+		if err := p.AuthorizeNotificationSettings(ctx, user, upd.New); err != nil {
+			return err
+		}
 	}
 	return nil
 }

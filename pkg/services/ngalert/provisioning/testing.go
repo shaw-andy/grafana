@@ -109,14 +109,15 @@ type call struct {
 }
 
 type fakeRuleAccessControlService struct {
-	mu                             sync.Mutex
-	Calls                          []call
-	AuthorizeAccessToRuleGroupFunc func(ctx context.Context, user identity.Requester, rules models.RulesGroup) error
-	AuthorizeAccessInFolderFunc    func(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error
-	AuthorizeRuleChangesFunc       func(ctx context.Context, user identity.Requester, change *store.GroupDelta) error
-	CanReadAllRulesFunc            func(ctx context.Context, user identity.Requester) (bool, error)
-	CanWriteAllRulesFunc           func(ctx context.Context, user identity.Requester) (bool, error)
-	HasAccessInFolderFunc          func(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
+	mu                                sync.Mutex
+	Calls                             []call
+	AuthorizeAccessToRuleGroupFunc    func(ctx context.Context, user identity.Requester, rules models.RulesGroup) error
+	AuthorizeAccessInFolderFunc       func(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error
+	AuthorizeRuleChangesFunc          func(ctx context.Context, user identity.Requester, change *store.GroupDelta) error
+	CanReadAllRulesFunc               func(ctx context.Context, user identity.Requester) (bool, error)
+	CanWriteAllRulesFunc              func(ctx context.Context, user identity.Requester) (bool, error)
+	HasAccessInFolderFunc             func(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
+	AuthorizeNotificationSettingsFunc func(ctx context.Context, user identity.Requester, rule *models.AlertRule) error
 }
 
 func (s *fakeRuleAccessControlService) RecordCall(method string, args ...interface{}) {
@@ -169,6 +170,19 @@ func (s *fakeRuleAccessControlService) CanWriteAllRules(ctx context.Context, use
 		return s.CanWriteAllRulesFunc(ctx, user)
 	}
 	return false, nil
+}
+
+func (s *fakeRuleAccessControlService) AuthorizeNotificationSettings(ctx context.Context, user identity.Requester, rule *models.AlertRule) error {
+	s.RecordCall("AuthorizeNotificationSettings", ctx, user, rule)
+	if s.AuthorizeNotificationSettingsFunc != nil {
+		return s.AuthorizeNotificationSettingsFunc(ctx, user, rule)
+	}
+	return nil
+}
+
+func (s *fakeRuleAccessControlService) AuthorizeNotificationSettingsChanges(ctx context.Context, user identity.Requester, change *store.GroupDelta) error {
+	s.RecordCall("AuthorizeNotificationSettingsChanges", ctx, user, change)
+	return nil
 }
 
 func (s *fakeRuleAccessControlService) HasAccessInFolder(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error) {
