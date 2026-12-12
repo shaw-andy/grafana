@@ -1,6 +1,14 @@
 package setting
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -32,6 +40,9 @@ type SecretsManagerSettings struct {
 	// ConfiguredKMSProviders is a map of KMS providers found in the config file. The keys are in the format of <provider>.<keyName>, and the values are a map of the properties in that section
 	// In OSS, the provider type can only be "secret_key". In Enterprise, it can additionally be one of: "aws_kms", "azure_keyvault", "google_kms", "hashicorp_vault"
 	ConfiguredKMSProviders map[string]map[string]string
+	// LegacyKMSProviderKeys maps a provider name to keys that may only be used to decrypt existing data keys,
+	// never to encrypt new ones.
+	LegacyKMSProviderKeys map[string][]string
 
 	GrpcClientEnable        bool   // Whether to enable the gRPC client. If disabled, it will use the in-process services implementations.
 	GrpcClientLoadBalancing bool   // Whether to enable gRPC client-side load balancing
@@ -118,4 +129,101 @@ func (cfg *Cfg) readSecretsManagerSettings() {
 		}
 	}
 	cfg.SecretsManagement.ConfiguredKMSProviders = providers
+	cfg.SecretsManagement.LegacyKMSProviderKeys = make(map[string][]string)
+
+	for providerName, properties := range providers {
+		if !strings.HasPrefix(providerName, secretKeyProviderType) {
+			continue
+		}
+		shipped := properties[secretKeyProperty]
+		if !IsShippedSecretsManagerKey(shipped) {
+			continue
+		}
+
+		// The shipped value is public, so it may only be used to read data keys that were
+		// wrapped with it before an instance key existed.
+		cfg.SecretsManagement.LegacyKMSProviderKeys[providerName] = []string{shipped}
+		instanceKey, err := loadOrCreateInstanceSecretKey(cfg.DataPath, providerName)
+		if err != nil {
+			cfg.Logger.Error("Failed to load or create the instance secrets manager key; refusing to use the shipped key", "provider", providerName, "error", err)
+			instanceKey = ""
+		} else {
+			cfg.Logger.Info("Replaced the shipped secrets manager key with an instance key stored in the data directory. All Grafana instances sharing a database must use the same key.", "provider", providerName)
+		}
+		properties[secretKeyProperty] = instanceKey
+	}
+}
+
+const (
+	secretKeyProviderType = "secret_key"
+	secretKeyProperty     = "secret_key"
+
+	// SHA-256 of the secret_key value that conf/defaults.ini ships for the secret_key.v1 provider.
+	shippedSecretsManagerKeySHA256 = "f3c3964ca854e172366f81d8bdb327da487c2f8a15f954b116e28961dd6585c0"
+)
+
+// IsShippedSecretsManagerKey reports whether key is the publicly known secret_key value shipped in conf/defaults.ini.
+func IsShippedSecretsManagerKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(key))
+	want, err := hex.DecodeString(shippedSecretsManagerKeySHA256)
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(sum[:], want) == 1
+}
+
+func loadOrCreateInstanceSecretKey(dataPath, providerName string) (string, error) {
+	if dataPath == "" {
+		return "", errors.New("data path is not configured")
+	}
+	if err := os.MkdirAll(dataPath, 0o750); err != nil {
+		return "", fmt.Errorf("creating data directory: %w", err)
+	}
+	keyPath := filepath.Join(dataPath, "secrets_manager_"+providerName+".key")
+
+	if key, err := readInstanceSecretKey(keyPath); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return key, err
+	}
+
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("generating key: %w", err)
+	}
+	key := hex.EncodeToString(raw)
+
+	// O_EXCL so that concurrent first startups sharing a data directory agree on one key.
+	// nolint:gosec
+	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return readInstanceSecretKey(keyPath)
+		}
+		return "", fmt.Errorf("creating key file: %w", err)
+	}
+	if _, err := f.WriteString(key); err != nil {
+		_ = f.Close()
+		_ = os.Remove(keyPath)
+		return "", fmt.Errorf("writing key file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(keyPath)
+		return "", fmt.Errorf("closing key file: %w", err)
+	}
+	return key, nil
+}
+
+func readInstanceSecretKey(keyPath string) (string, error) {
+	// nolint:gosec
+	raw, err := os.ReadFile(keyPath)
+	if err != nil {
+		return "", err
+	}
+	key := strings.TrimSpace(string(raw))
+	if key == "" {
+		return "", fmt.Errorf("key file %s is empty", keyPath)
+	}
+	return key, nil
 }

@@ -32,6 +32,9 @@ var (
 	sqlDataKeyDisable     = mustTemplate("data_key_disable.sql")
 	sqlDataKeyDelete      = mustTemplate("data_key_delete.sql")
 	sqlDataKeyDisableAll  = mustTemplate("data_key_disable_all.sql")
+
+	sqlDataKeyListAll             = mustTemplate("data_key_list_all.sql")
+	sqlDataKeyUpdateEncryptedData = mustTemplate("data_key_update_encrypted_data.sql")
 )
 
 // TODO: Move this to a common place so that all stores can use
@@ -191,3 +194,20 @@ type disableAllDataKeys struct {
 }
 
 func (r disableAllDataKeys) Validate() error { return nil }
+
+type listAllDataKeys struct {
+	sqltemplate.SQLTemplate
+}
+
+func (r listAllDataKeys) Validate() error { return nil }
+
+type updateDataKeyEncryptedData struct {
+	sqltemplate.SQLTemplate
+	Namespace             string
+	UID                   string
+	PreviousEncryptedData []byte
+	EncryptedData         []byte
+	Updated               time.Time
+}
+
+func (r updateDataKeyEncryptedData) Validate() error { return nil }

@@ -188,10 +188,75 @@ func (ss *encryptionStoreImpl) ListDataKeys(ctx context.Context, namespace strin
 	}
 	defer func() { _ = rows.Close() }()
 
+	return scanDataKeys(rows)
+}
+
+// ListAllDataKeys returns the data keys of every namespace.
+func (ss *encryptionStoreImpl) ListAllDataKeys(ctx context.Context) ([]*contracts.SecretDataKey, error) {
+	ctx, span := ss.tracer.Start(ctx, "DataKeyStorage.ListAllDataKeys")
+	defer span.End()
+
+	req := listAllDataKeys{SQLTemplate: sqltemplate.New(ss.dialect)}
+	query, err := sqltemplate.Execute(sqlDataKeyListAll, req)
+	if err != nil {
+		return nil, fmt.Errorf("execute template %q: %w", sqlDataKeyListAll.Name(), err)
+	}
+
+	rows, err := ss.db.QueryContext(ctx, query, req.GetArgs()...)
+	if err != nil {
+		return nil, fmt.Errorf("listing all data keys %q: %w", sqlDataKeyListAll.Name(), err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	return scanDataKeys(rows)
+}
+
+// UpdateDataKeyEncryptedData replaces the encrypted data of a data key, only if it still holds previousEncryptedData.
+func (ss *encryptionStoreImpl) UpdateDataKeyEncryptedData(ctx context.Context, namespace, uid string, previousEncryptedData, encryptedData []byte) error {
+	ctx, span := ss.tracer.Start(ctx, "DataKeyStorage.UpdateDataKeyEncryptedData", trace.WithAttributes(
+		attribute.String("namespace", namespace),
+		attribute.String("uid", uid),
+	))
+	defer span.End()
+
+	req := updateDataKeyEncryptedData{
+		SQLTemplate:           sqltemplate.New(ss.dialect),
+		Namespace:             namespace,
+		UID:                   uid,
+		PreviousEncryptedData: previousEncryptedData,
+		EncryptedData:         encryptedData,
+		Updated:               time.Now(),
+	}
+	query, err := sqltemplate.Execute(sqlDataKeyUpdateEncryptedData, req)
+	if err != nil {
+		return fmt.Errorf("execute template %q: %w", sqlDataKeyUpdateEncryptedData.Name(), err)
+	}
+
+	result, err := ss.db.ExecContext(ctx, query, req.GetArgs()...)
+	if err != nil {
+		return fmt.Errorf("updating data key row: %w", err)
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if rowsAffected != 1 {
+		return fmt.Errorf("data key %s changed or was removed before it could be updated", uid)
+	}
+	return nil
+}
+
+type dataKeyRows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}
+
+func scanDataKeys(rows dataKeyRows) ([]*contracts.SecretDataKey, error) {
 	dataKeys := make([]*contracts.SecretDataKey, 0)
 	for rows.Next() {
 		var row SecretDataKey
-		err = rows.Scan(
+		err := rows.Scan(
 			&row.UID,
 			&row.Namespace,
 			&row.Label,

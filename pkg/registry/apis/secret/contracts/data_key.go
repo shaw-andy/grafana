@@ -38,3 +38,9 @@ type DataKeyStorage interface {
 type GlobalDataKeyStorage interface {
 	DisableAllDataKeys(ctx context.Context) error
 }
+
+// DataKeyRewrapStorage is implemented by data key storages that can re-encrypt data keys in place.
+type DataKeyRewrapStorage interface {
+	ListAllDataKeys(ctx context.Context) ([]*SecretDataKey, error)
+	UpdateDataKeyEncryptedData(ctx context.Context, namespace, uid string, previousEncryptedData, encryptedData []byte) error
+}
