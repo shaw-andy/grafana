@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/infra/log"
+	"github.com/grafana/grafana/pkg/services/annotations"
 	"github.com/grafana/grafana/pkg/util"
 )
 
@@ -353,6 +354,10 @@ func (s *k8sRESTAdapter) Update(ctx context.Context,
 		return nil, false, err
 	}
 
+	if err := validatePayloadLength(resource); err != nil {
+		return nil, false, err
+	}
+
 	// Check authz on both existing and new body: prevents privilege escalation via scope changes.
 	allowed, err := canAccessAnnotation(ctx, s.tracer, s.accessClient, s.folderResolver, namespace, existing, utils.VerbUpdate)
 	if err != nil {
@@ -528,7 +533,19 @@ func (s *k8sRESTAdapter) validateAnnotation(anno *annotationV0.Annotation) error
 		return err
 	}
 
+	if err := validatePayloadLength(anno); err != nil {
+		return err
+	}
+
 	return validateMetadata(anno)
+}
+
+func validatePayloadLength(a *annotationV0.Annotation) error {
+	data, _ := GetLegacyData(a)
+	if err := annotations.ValidatePayloadLength(a.Spec.Text, len(data)); err != nil {
+		return apierrors.NewBadRequest(fmt.Sprintf("%v: %v", ErrInvalidInput, err))
+	}
+	return nil
 }
 
 func (s *k8sRESTAdapter) validateScopeCount(a *annotationV0.Annotation) error {
