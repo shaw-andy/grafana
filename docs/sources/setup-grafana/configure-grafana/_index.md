@@ -777,6 +777,14 @@ Set to `true` to disable [brute force login protection by username](https://chea
 
 Set to `true` to disable [brute force login protection by IP address](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#account-lockout). Default is `true`. Anyone from the IP address will be unable to login for 5 minutes if all login attempts are spent within a 5 minute window.
 
+#### `ip_address_login_protection_trusted_proxies`
+
+Comma or space separated list of IP addresses or CIDR ranges of reverse proxies in front of Grafana. Default is empty.
+Brute force login protection by IP address counts failed logins against the address of the TCP connection.
+When that address is a listed proxy, Grafana uses the client address that the trusted proxies appended to the `X-Forwarded-For` header instead.
+Grafana never uses the `X-Real-IP` header for this purpose.
+If Grafana runs behind a reverse proxy that isn't listed, all clients share the proxy's address and count against the same limit.
+
 #### `cookie_secure`
 
 Set to `true` if you host Grafana behind HTTPS. Default is `false`.

@@ -75,7 +75,8 @@ func ProvideRegistration(
 
 	// if we have password clients configure check if basic auth or form auth is enabled
 	if len(passwordClients) > 0 {
-		passwordClient := clients.ProvidePassword(loginAttempts, tracer, passwordClients...)
+		passwordClient := clients.ProvidePassword(loginAttempts, tracer, passwordClients...).
+			WithTrustedProxies(cfg.LoginProtectionTrustedProxies)
 		if cfg.BasicAuthEnabled {
 			authnSvc.RegisterClient(clients.ProvideBasic(passwordClient))
 		}

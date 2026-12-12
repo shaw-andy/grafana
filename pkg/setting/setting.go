@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -253,6 +254,7 @@ type Cfg struct {
 	BruteForceLoginProtectionMaxAttempts int64
 	DisableUsernameLoginProtection       bool
 	DisableIPAddressLoginProtection      bool
+	LoginProtectionTrustedProxies        []*net.IPNet
 	CookieSecure                         bool
 	CookieSameSiteDisabled               bool
 	CookieSameSiteMode                   http.SameSite
@@ -2063,6 +2065,12 @@ func readSecuritySettings(iniFile *ini.File, cfg *Cfg) error {
 		cfg.BruteForceLoginProtectionMaxAttempts = 1
 	}
 
+	trustedProxies, err := parseIPNets(security.Key("ip_address_login_protection_trusted_proxies").MustString(""))
+	if err != nil {
+		return fmt.Errorf("invalid ip_address_login_protection_trusted_proxies: %w", err)
+	}
+	cfg.LoginProtectionTrustedProxies = trustedProxies
+
 	readCookieSecuritySettings(iniFile, cfg)
 	copyCookieSecuritySettingsToGlobals(cfg)
 
@@ -2111,6 +2119,31 @@ func readSecuritySettings(iniFile *ini.File, cfg *Cfg) error {
 	cfg.AdminEmail = valueAsString(security, "admin_email", fmt.Sprintf("%s@localhost", cfg.AdminUser))
 
 	return nil
+}
+
+// parseIPNets parses a comma or space separated list of IP addresses and CIDR ranges.
+func parseIPNets(value string) ([]*net.IPNet, error) {
+	var nets []*net.IPNet
+	for _, entry := range util.SplitString(value) {
+		if strings.Contains(entry, "/") {
+			_, ipNet, err := net.ParseCIDR(entry)
+			if err != nil {
+				return nil, err
+			}
+			nets = append(nets, ipNet)
+			continue
+		}
+		ip := net.ParseIP(entry)
+		if ip == nil {
+			return nil, fmt.Errorf("%q is not an IP address or CIDR range", entry)
+		}
+		bits := net.IPv6len * 8
+		if ip4 := ip.To4(); ip4 != nil {
+			ip, bits = ip4, net.IPv4len*8
+		}
+		nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+	}
+	return nets, nil
 }
 
 func copyCookieSecuritySettingsToGlobals(cfg *Cfg) {
