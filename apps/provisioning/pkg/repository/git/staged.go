@@ -49,6 +49,14 @@ func NewStagedGitRepository(ctx context.Context, repo *gitRepository, opts repos
 	}, nil
 }
 
+// stagingBranch is the branch the staged writer was opened on.
+func (r *stagedGitRepository) stagingBranch() string {
+	if r.opts.Ref != "" {
+		return r.opts.Ref
+	}
+	return r.gitConfig.Branch
+}
+
 // isRefSupported checks if the given ref is supported for staged operations.
 // It returns true if ref is empty, equals the git config branch, or equals the staged options ref.
 func (r *stagedGitRepository) isRefSupported(ref string) bool {
@@ -58,12 +66,7 @@ func (r *stagedGitRepository) isRefSupported(ref string) bool {
 	if ref == r.gitConfig.Branch {
 		return true
 	}
-	// Allow ref if it matches the staged options ref (the branch we're staging to)
-	stagingBranch := r.opts.Ref
-	if stagingBranch == "" {
-		stagingBranch = r.gitConfig.Branch
-	}
-	return ref == stagingBranch
+	return ref == r.stagingBranch()
 }
 
 // Read and ReadTree are deliberately not instrumented here: they delegate to
@@ -75,7 +78,7 @@ func (r *stagedGitRepository) Read(ctx context.Context, path, ref string) (*repo
 
 	// TODO: the read in the cloned is simplied used to check if a folder exists,
 	// We should fix the usage and the interface so that it's not needed to load the entire blob
-	return r.gitRepository.Read(ctx, path, ref)
+	return r.gitRepository.Read(ctx, path, r.stagingBranch())
 }
 
 func (r *stagedGitRepository) ReadTree(ctx context.Context, ref string) ([]repository.FileTreeEntry, error) {
@@ -83,11 +86,10 @@ func (r *stagedGitRepository) ReadTree(ctx context.Context, ref string) ([]repos
 		return nil, errors.New("ref is not supported for staged repository")
 	}
 
-	ref = ""
-	// TODO: I think we don't need this for cloned repository currently.
-	// we should probably remove it from the interface or construct this tree from the writer itself
-
-	return r.gitRepository.ReadTree(ctx, ref)
+	// Callers decide what to write and delete from this listing, so it must
+	// come from the branch the writer commits to, never from the configured
+	// branch.
+	return r.gitRepository.ReadTree(ctx, r.stagingBranch())
 }
 
 // handleCommitAndPush handles the commit and push logic based on the StageMode and PushOnWrites flag
