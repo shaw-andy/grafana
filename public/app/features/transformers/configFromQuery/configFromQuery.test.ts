@@ -236,6 +236,59 @@ describe('preserves frame properties', () => {
   });
 });
 
+describe('inherited field names from the query', () => {
+  const seriesA = toDataFrame({
+    fields: [
+      { name: 'Time', type: FieldType.time, values: [1, 2, 3] },
+      { name: 'Value', type: FieldType.number, values: [2, 3, 4] },
+    ],
+  });
+
+  it('applies real config columns and ignores inherited field names', () => {
+    const config = toDataFrame({
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [1, 2] },
+        { name: 'Max', type: FieldType.number, values: [10, 50] },
+        { name: 'Min', type: FieldType.number, values: [1, 5] },
+        { name: 'Constructor', type: FieldType.number, values: [1, 1] },
+        { name: '__proto__', type: FieldType.string, values: ['owned', 'owned'] },
+        { name: 'toString', type: FieldType.number, values: [2, 2] },
+      ],
+      refId: 'A',
+    });
+
+    const options: ConfigFromQueryTransformOptions = {
+      configRefId: 'A',
+      mappings: [{ fieldName: 'Max', handlerKey: 'max' }],
+    };
+
+    const results = extractConfigFromQuery(options, [config, seriesA]);
+
+    expect(results).toHaveLength(1);
+    expect(results[0].fields[1].config).toEqual({ max: 50, min: 5 });
+  });
+
+  it('ignores a datasource display name that collides with an inherited key', () => {
+    const config = toDataFrame({
+      fields: [
+        { name: 'Max', type: FieldType.number, values: [50] },
+        {
+          name: 'metric',
+          type: FieldType.number,
+          values: [7],
+          config: { displayNameFromDS: 'constructor' },
+        },
+      ],
+      refId: 'config',
+    });
+
+    const results = extractConfigFromQuery({ configRefId: 'config', mappings: [] }, [config, seriesA]);
+
+    expect(results).toHaveLength(1);
+    expect(results[0].fields[1].config).toEqual({ max: 50 });
+  });
+});
+
 describe('transformer operator pipeline', () => {
   beforeAll(() => {
     mockTransformationsRegistry([getConfigFromDataTransformer()]);
@@ -269,6 +322,39 @@ describe('transformer operator pipeline', () => {
       expect(result.length).toBe(1);
       expect(result[0].name).toBe('throughput');
       expect(result[0].fields[1].config.max).toBe(200);
+    });
+  });
+
+  it('keeps the series when a config column uses an inherited name', async () => {
+    const config = toDataFrame({
+      fields: [
+        { name: 'Max', type: FieldType.number, values: [200] },
+        { name: 'constructor', type: FieldType.number, values: [1] },
+        { name: '__proto__', type: FieldType.string, values: ['owned'] },
+      ],
+      refId: 'config',
+    });
+
+    const series = toDataFrame({
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [1, 2, 3] },
+        { name: 'Value', type: FieldType.number, values: [10, 20, 30] },
+      ],
+    });
+    series.refId = 'A';
+
+    const cfg = {
+      id: DataTransformerID.configFromData,
+      options: {
+        configRefId: 'config',
+        mappings: [],
+      },
+    };
+
+    await expect(transformDataFrame([cfg], [config, series])).toEmitValuesWith((received) => {
+      const result = received[0];
+      expect(result).toHaveLength(1);
+      expect(result[0].fields[1].config).toEqual({ max: 200 });
     });
   });
 });
