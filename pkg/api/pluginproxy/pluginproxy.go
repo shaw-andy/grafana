@@ -64,6 +64,13 @@ func NewPluginProxy(ps *pluginsettings.DTO, routes []*plugins.Route,
 }
 
 func (proxy *PluginProxy) HandleRequest() {
+	cleanPath, err := proxyutil.CleanProxyPath(proxy.proxyPath)
+	if err != nil {
+		writeJSONErr(proxy.resp, proxy.req, http.StatusForbidden, err.Error(), nil)
+		return
+	}
+	proxy.proxyPath = cleanPath
+
 	// found route if there are any
 	for _, route := range proxy.pluginRoutes {
 		// method match
@@ -95,6 +102,13 @@ func (proxy *PluginProxy) HandleRequest() {
 		} else {
 			proxy.proxyPath = ""
 		}
+
+		routePath, err := proxyutil.CleanProxyPath(proxy.proxyPath)
+		if err != nil {
+			writeJSONErr(proxy.resp, proxy.req, http.StatusForbidden, err.Error(), nil)
+			return
+		}
+		proxy.proxyPath = routePath
 
 		proxy.matchedRoute = route
 		break
