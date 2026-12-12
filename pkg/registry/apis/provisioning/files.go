@@ -221,6 +221,13 @@ func (c *filesConnector) parseRequestOptions(r *http.Request, name string, repo 
 		if err := resources.IsPathSupported(opts.Path); err != nil {
 			return opts, err
 		}
+		// The move source is read from the repository before the resource is
+		// parsed and authorized, so it needs the same checks as the destination.
+		if opts.OriginalPath != "" {
+			if err := resources.IsPathSupported(opts.OriginalPath); err != nil {
+				return opts, apierrors.NewBadRequest(fmt.Sprintf("invalid originalPath: %v", err))
+			}
+		}
 	}
 
 	return opts, nil

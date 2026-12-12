@@ -1,6 +1,7 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"path"
 
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -181,11 +183,21 @@ func (r *localRepository) Read(ctx context.Context, filePath string, ref string)
 		return nil, err
 	}
 
-	actualPath := safepath.Join(r.path, filePath)
-	info, err := os.Stat(actualPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, repository.ErrFileNotFound
-	} else if err != nil {
+	fullPath, err := r.resolvePath(filePath)
+	if err != nil {
+		return nil, err
+	}
+
+	file, err := r.openInRoot(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+
+	// Everything below works on the opened descriptor, never on the path again,
+	// so the object that was checked is the object that is read.
+	info, err := file.Stat()
+	if err != nil {
 		return nil, fmt.Errorf("stat file: %w", err)
 	}
 
@@ -198,31 +210,131 @@ func (r *localRepository) Read(ctx context.Context, filePath string, ref string)
 		}, nil
 	}
 
-	if max := r.maxBytes.Load(); max > 0 && info.Size() > max {
-		return nil, apierrors.NewRequestEntityTooLargeError(
-			fmt.Sprintf("file %q is %d bytes; max allowed is %d bytes", filePath, info.Size(), max),
-		)
+	max := r.maxBytes.Load()
+	switch {
+	case info.Mode().IsRegular():
+		if max > 0 && info.Size() > max {
+			return nil, apierrors.NewRequestEntityTooLargeError(
+				fmt.Sprintf("file %q is %d bytes; max allowed is %d bytes", filePath, info.Size(), max),
+			)
+		}
+	case info.Mode()&fs.ModeNamedPipe != 0:
+		if err := waitForPipeWriter(ctx, file); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("the path '%s' is not a regular file", filePath))
 	}
 
-	//nolint:gosec
-	data, err := os.ReadFile(actualPath)
+	data, err := readAllContext(ctx, file, max)
 	if err != nil {
+		if errors.Is(err, errFileTooLarge) {
+			return nil, apierrors.NewRequestEntityTooLargeError(
+				fmt.Sprintf("file %q exceeds the max allowed size of %d bytes", filePath, max),
+			)
+		}
 		return nil, fmt.Errorf("read file: %w", err)
 	}
 
-	hash, _, err := r.calculateFileHash(actualPath)
-	if err != nil {
-		return nil, fmt.Errorf("calculate hash of file: %w", err)
-	}
+	//nolint:gosec
+	sum := sha1.Sum(data)
 
 	return &repository.FileInfo{
 		Path: filePath,
 		Data: data,
-		Hash: hash,
+		Hash: hex.EncodeToString(sum[:]),
 		Modified: &metav1.Time{
 			Time: info.ModTime(),
 		},
 	}, nil
+}
+
+// openInRoot opens a path returned by resolvePath through an os.Root bound to
+// the repository directory, so symlinks inside the repository cannot lead the
+// open outside of it. O_NONBLOCK keeps open(2) on a named pipe from parking the
+// goroutine where neither the request context nor a timeout can reach it.
+func (r *localRepository) openInRoot(fullPath string) (*os.File, error) {
+	rel := strings.TrimPrefix(safepath.EnsureTrailingSlash(fullPath), safepath.EnsureTrailingSlash(r.path))
+	rel = strings.TrimSuffix(rel, "/")
+	if rel == "" {
+		rel = "."
+	}
+
+	root, err := os.OpenRoot(r.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, repository.ErrFileNotFound
+	} else if err != nil {
+		return nil, fmt.Errorf("open repository root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	file, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, repository.ErrFileNotFound
+	} else if err != nil {
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("the path '%s' cannot be opened inside the repository root", rel))
+	}
+	return file, nil
+}
+
+var errFileTooLarge = errors.New("file exceeds the max allowed size")
+
+// readAllContext reads f until EOF, stopping once more than max bytes (when
+// max > 0) have been read or ctx is done. A stat size of zero says nothing
+// about how much a read returns, so the limit is enforced on the bytes read.
+func readAllContext(ctx context.Context, f *os.File, max int64) ([]byte, error) {
+	stop := context.AfterFunc(ctx, func() { _ = f.SetReadDeadline(time.Now()) })
+	defer stop()
+
+	var buf bytes.Buffer
+	chunk := make([]byte, 32*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n, err := f.Read(chunk)
+		buf.Write(chunk[:n])
+		if max > 0 && int64(buf.Len()) > max {
+			return nil, errFileTooLarge
+		}
+		if errors.Is(err, io.EOF) {
+			return buf.Bytes(), nil
+		}
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			return nil, err
+		}
+	}
+}
+
+// waitForPipeWriter blocks until a writer has connected to the named pipe, as
+// a blocking open(2) would, but through the runtime poller so that ctx can end
+// the wait. A non-blocking read of a pipe with no writer reports EOF at once.
+func waitForPipeWriter(ctx context.Context, f *os.File) error {
+	stop := context.AfterFunc(ctx, func() { _ = f.SetReadDeadline(time.Now()) })
+	defer stop()
+
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("read file: %w", err)
+	}
+	waited := false
+	err = rc.Read(func(uintptr) bool {
+		if waited {
+			return true
+		}
+		waited = true
+		return false
+	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if err != nil {
+		return fmt.Errorf("read file: %w", err)
+	}
+	return nil
 }
 
 func (r *localRepository) WithMaxFileSize(maxBytes int64) {
