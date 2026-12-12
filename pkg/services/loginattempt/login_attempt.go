@@ -15,6 +15,21 @@ type Service interface {
 	ValidateIPAddress(ctx context.Context, ipAddress string) (bool, error)
 	// Reset resets all login attempts attached to username
 	Reset(ctx context.Context, username string) error
+	// Reserve records a login attempt for username and IP address before the
+	// credentials are checked and reports whether it is within the configured
+	// limits. An attempt over a limit is not kept. A kept attempt counts as a
+	// failure unless it is released with Release.
+	Reserve(ctx context.Context, username, ipAddress string) (Reservation, error)
+	// Release removes an attempt kept by Reserve, used once the credentials
+	// turn out to be valid.
+	Release(ctx context.Context, reservation Reservation) error
+}
+
+type Reservation struct {
+	// AttemptID is the recorded attempt, or 0 when nothing was kept.
+	AttemptID        int64
+	UsernameBlocked  bool
+	IPAddressBlocked bool
 }
 
 type LoginAttempt struct {

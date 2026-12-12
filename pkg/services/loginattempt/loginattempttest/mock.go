@@ -12,6 +12,8 @@ type MockLoginAttemptService struct {
 	AddCalled      bool
 	ResetCalled    bool
 	ValidateCalled bool
+	ReserveCalled  bool
+	ReleaseCalled  bool
 
 	ExpectedValid bool
 	ExpectedErr   error
@@ -24,6 +26,16 @@ func (f *MockLoginAttemptService) Add(ctx context.Context, username, ipAddress s
 
 func (f *MockLoginAttemptService) Reset(ctx context.Context, username string) error {
 	f.ResetCalled = true
+	return f.ExpectedErr
+}
+
+func (f *MockLoginAttemptService) Reserve(ctx context.Context, username, ipAddress string) (loginattempt.Reservation, error) {
+	f.ReserveCalled = true
+	return loginattempt.Reservation{UsernameBlocked: !f.ExpectedValid}, f.ExpectedErr
+}
+
+func (f *MockLoginAttemptService) Release(ctx context.Context, reservation loginattempt.Reservation) error {
+	f.ReleaseCalled = true
 	return f.ExpectedErr
 }
 

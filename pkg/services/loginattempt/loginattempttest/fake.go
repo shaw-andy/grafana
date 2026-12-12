@@ -21,6 +21,14 @@ func (f FakeLoginAttemptService) Reset(ctx context.Context, username string) err
 	return f.ExpectedErr
 }
 
+func (f FakeLoginAttemptService) Reserve(ctx context.Context, username, ipAddress string) (loginattempt.Reservation, error) {
+	return loginattempt.Reservation{UsernameBlocked: !f.ExpectedValid}, f.ExpectedErr
+}
+
+func (f FakeLoginAttemptService) Release(ctx context.Context, reservation loginattempt.Reservation) error {
+	return f.ExpectedErr
+}
+
 func (f FakeLoginAttemptService) Validate(ctx context.Context, username string) (bool, error) {
 	return f.ExpectedValid, f.ExpectedErr
 }
