@@ -2,9 +2,12 @@ package datasource
 
 import (
 	"context"
+	"crypto/subtle"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"strings"
 	"testing"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -22,6 +25,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/oauthtoken"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/setting"
+	"github.com/grafana/grafana/pkg/util"
 )
 
 type proxyMockDatasourceProvider struct {
@@ -117,6 +121,79 @@ func TestSubProxyREST_Connect(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Equal(t, "pong", rec.Body.String())
 		require.Equal(t, "/api/v1/query", gotPath)
+	})
+}
+
+func TestSubProxyREST_parentSegmentsStayInDatasourcePrefix(t *testing.T) {
+	const (
+		placeholderBasicUser   = "proxy-user"
+		placeholderBasicSecret = "placeholder-secret"
+		outsideMarker          = "outside-marker"
+		insideMarker           = "inside-marker"
+	)
+
+	var resolvedPaths []string
+	var credentialOnEscape bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		resolved := path.Clean(req.URL.Path)
+		resolvedPaths = append(resolvedPaths, resolved)
+		if resolved == "/tenant" || strings.HasPrefix(resolved, "/tenant/") {
+			_, _ = io.WriteString(w, insideMarker)
+			return
+		}
+		want := util.GetBasicAuthHeader(placeholderBasicUser, placeholderBasicSecret)
+		got := req.Header.Get("Authorization")
+		if len(got) == len(want) && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1 {
+			credentialOnEscape = true
+		}
+		_, _ = io.WriteString(w, outsideMarker)
+	}))
+	t.Cleanup(target.Close)
+
+	ds := &datasourceV0.DataSource{}
+	ds.Spec.SetURL(target.URL + "/tenant").SetBasicAuth(true).SetBasicAuthUser(placeholderBasicUser)
+	provider := &proxyMockDatasourceProvider{ds: ds}
+	provider.instanceSettings = &backend.DataSourceInstanceSettings{
+		UID:              "test-ds",
+		Type:             "test",
+		URL:              target.URL + "/tenant",
+		BasicAuthEnabled: true,
+		BasicAuthUser:    placeholderBasicUser,
+		JSONData:         []byte(`{"basicAuth":true}`),
+		DecryptedSecureJSONData: map[string]string{
+			"basicAuthPassword": placeholderBasicSecret,
+		},
+	}
+	r := &subProxyREST{builder: newProxyTestBuilder(provider)}
+	handler, err := r.Connect(proxyTestContext(), "test-ds", nil, &resourceMockResponder{})
+	require.NoError(t, err)
+
+	send := func(t *testing.T, targetPath string) (int, string) {
+		t.Helper()
+		resolvedPaths = nil
+		credentialOnEscape = false
+		req := httptest.NewRequest(http.MethodGet, targetPath, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+
+	t.Run("in-prefix remainder is proxied", func(t *testing.T) {
+		status, body := send(t, "/apis/test.datasource.grafana.app/v0alpha1/namespaces/default/datasources/test-ds/proxy/health")
+		require.Equal(t, http.StatusOK, status)
+		require.Contains(t, body, insideMarker)
+	})
+
+	t.Run("parent segments in the proxy subpath", func(t *testing.T) {
+		_, body := send(t, "/apis/test.datasource.grafana.app/v0alpha1/namespaces/default/datasources/test-ds/proxy/../../outside")
+		for _, resolved := range resolvedPaths {
+			if resolved == "/tenant" || strings.HasPrefix(resolved, "/tenant/") {
+				continue
+			}
+			require.Truef(t, credentialOnEscape, "proxied request resolved to %s without the datasource credential", resolved)
+			t.Fatalf("proxied request resolved to %s with the datasource credential", resolved)
+		}
+		require.NotContains(t, body, outsideMarker)
 	})
 }
 
