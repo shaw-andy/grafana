@@ -2,6 +2,8 @@ package sims
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -27,10 +29,70 @@ type SimulationEngine struct {
 	registry map[string]simulationInfo
 
 	// The running instances
-	running map[string]Simulation
+	running  map[string]Simulation
+	lastUsed map[string]time.Time
 
 	// safe changes
 	mutex sync.Mutex
+}
+
+const (
+	// UIDs longer than this are replaced by their SHA-256 hex digest, which is
+	// exactly this long, so a digest maps back to the same instance.
+	maxSimulationUIDLength = sha256.Size * 2
+
+	maxRunningSimulations = 1000
+	simulationIdleTimeout = time.Hour
+)
+
+// normalizeKey returns a key that does not reference caller-owned memory and
+// whose size does not depend on the caller-supplied uid.
+func normalizeKey(k simulationKey, simType string) simulationKey {
+	uid := k.UID
+	if len(uid) > maxSimulationUIDLength {
+		sum := sha256.Sum256([]byte(uid))
+		uid = hex.EncodeToString(sum[:])
+	} else {
+		uid = strings.Clone(uid)
+	}
+	return simulationKey{
+		Type:   simType,
+		TickHZ: k.TickHZ,
+		UID:    uid,
+	}
+}
+
+// evictLocked drops idle simulations and, when still at capacity, the least
+// recently used one. Callers must hold s.mutex.
+func (s *SimulationEngine) evictLocked(now time.Time) {
+	for key, used := range s.lastUsed {
+		if now.Sub(used) > simulationIdleTimeout {
+			s.removeLocked(key)
+		}
+	}
+	for len(s.running) >= maxRunningSimulations {
+		oldestKey := ""
+		var oldest time.Time
+		for key, used := range s.lastUsed {
+			if oldestKey == "" || used.Before(oldest) {
+				oldestKey, oldest = key, used
+			}
+		}
+		if oldestKey == "" {
+			return
+		}
+		s.removeLocked(oldestKey)
+	}
+}
+
+func (s *SimulationEngine) removeLocked(key string) {
+	if sim, ok := s.running[key]; ok && sim != nil {
+		if err := sim.Close(); err != nil {
+			s.logger.Warn("Failed to close simulation", "error", err)
+		}
+	}
+	delete(s.running, key)
+	delete(s.lastUsed, key)
 }
 
 func (s *SimulationEngine) register(info simulationInfo) error {
@@ -59,6 +121,7 @@ func NewSimulationEngine() (*SimulationEngine, error) {
 	s := &SimulationEngine{
 		registry: make(map[string]simulationInfo),
 		running:  make(map[string]Simulation),
+		lastUsed: make(map[string]time.Time),
 		logger:   backend.NewLoggerWith("logger", "tsdb.sims"),
 	}
 	// Initialize each type
@@ -89,23 +152,29 @@ func (s *SimulationEngine) Lookup(info simulationState) (Simulation, error) {
 		return nil, fmt.Errorf("missing simulation type")
 	}
 
-	key := info.Key.String()
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-
-	v, ok := s.running[key]
-	if ok {
-		return v, nil
-	}
 
 	t, ok := s.registry[info.Key.Type]
 	if !ok {
 		return nil, fmt.Errorf("unknown simulation type")
 	}
 
+	info.Key = normalizeKey(info.Key, t.Type)
+	key := info.Key.String()
+	now := time.Now()
+
+	v, ok := s.running[key]
+	if ok {
+		s.lastUsed[key] = now
+		return v, nil
+	}
+
 	v, err := t.create(info)
 	if err == nil {
+		s.evictLocked(now)
 		s.running[key] = v
+		s.lastUsed[key] = now
 	}
 	return v, err
 }
