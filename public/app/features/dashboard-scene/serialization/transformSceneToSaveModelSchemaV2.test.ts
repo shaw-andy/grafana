@@ -42,9 +42,12 @@ import {
   type AutoGridLayoutSpec,
   type RowsLayoutSpec,
   type TabsLayoutSpec,
+  type AnnotationQueryKind,
+  type Spec as DashboardV2Spec,
   defaultDataQueryKind,
   type PanelSpec,
 } from '@grafana/schema/apis/dashboard.grafana.app/v2';
+import { getTimeRange } from 'app/features/dashboard/utils/timeRange';
 import { GrafanaQueryType } from 'app/plugins/datasource/grafana/types';
 import { MIXED_DATASOURCE_NAME } from 'app/plugins/datasource/mixed/MixedDataSource';
 
@@ -73,6 +76,7 @@ import {
   getElementDatasource,
   normalizeDataSourceRef,
   transformSceneToSaveModelSchemaV2,
+  trimDashboardForSnapshot,
   validateDashboardSchemaV2,
   getDataQueryKind,
   getAutoAssignedDSRef,
@@ -2300,5 +2304,207 @@ describe('normalizeDataSourceRef', () => {
     // Template variables short-circuit and never call getInstanceSettings.
     expect(normalizeDataSourceRef('$datasource')).toEqual({ uid: '$datasource' });
     expect(normalizeDataSourceRef('${datasource}')).toEqual({ uid: '${datasource}' });
+  });
+});
+
+const PROM_EXPR = 'rate(http_requests_total{job="checkout"}[5m])';
+const ELASTIC_QUERY = 'status:500 AND service:checkout';
+const LOKI_EXPR = '{job="checkout"} |= "payment-failed"';
+const DISABLED_EXPR = 'kube_pod_info{namespace="restricted"}';
+
+function annotationQuery(spec: AnnotationQueryKind['spec']): AnnotationQueryKind {
+  return { kind: 'AnnotationQuery', spec };
+}
+
+function dashboardWithAnnotationQueries(): DashboardV2Spec {
+  return {
+    title: 'Checkout',
+    cursorSync: 'Off',
+    editable: true,
+    liveNow: false,
+    preload: false,
+    tags: [],
+    links: [],
+    variables: [],
+    timeSettings: {
+      from: 'now-6h',
+      to: 'now',
+      timezone: 'browser',
+      autoRefresh: '',
+      autoRefreshIntervals: [],
+      fiscalYearStartMonth: 0,
+      hideTimepicker: false,
+    },
+    elements: {
+      'panel-1': {
+        kind: 'Panel',
+        spec: {
+          id: 1,
+          title: 'Requests',
+          description: '',
+          links: [],
+          vizConfig: { kind: 'VizConfig', group: 'timeseries', version: 'v0', spec: { options: {}, fieldConfig: { defaults: {}, overrides: [] } } },
+          data: { kind: 'QueryGroup', spec: { queries: [], transformations: [], queryOptions: {} } },
+        },
+      },
+    },
+    layout: { kind: 'GridLayout', spec: { items: [] } },
+    annotations: [
+      annotationQuery({
+        name: 'Annotations & Alerts',
+        enable: true,
+        hide: true,
+        iconColor: 'rgba(0, 211, 255, 1)',
+        builtIn: true,
+        query: {
+          kind: 'DataQuery',
+          group: 'grafana',
+          version: 'v0',
+          datasource: { name: '-- Grafana --' },
+          spec: {},
+        },
+      }),
+      annotationQuery({
+        name: 'Prom errors',
+        enable: true,
+        hide: false,
+        iconColor: 'red',
+        builtIn: false,
+        filter: { exclude: false, ids: [3, 9] },
+        query: {
+          kind: 'DataQuery',
+          group: 'prometheus',
+          version: 'v0',
+          datasource: { name: 'prom-datasource-uid' },
+          spec: { expr: PROM_EXPR, refId: 'Anno' },
+        },
+      }),
+      annotationQuery({
+        name: 'Elastic errors',
+        enable: true,
+        hide: false,
+        iconColor: 'orange',
+        builtIn: false,
+        query: {
+          kind: 'DataQuery',
+          group: 'elasticsearch',
+          version: 'v0',
+          datasource: { name: 'es-datasource-uid' },
+          spec: { query: ELASTIC_QUERY, timeField: '@timestamp' },
+        },
+      }),
+      annotationQuery({
+        name: 'Checkout logs',
+        enable: true,
+        hide: true,
+        iconColor: 'blue',
+        builtIn: false,
+        query: {
+          kind: 'DataQuery',
+          group: 'loki',
+          version: 'v0',
+          datasource: { name: 'loki-datasource-uid' },
+          spec: { expr: LOKI_EXPR },
+        },
+      }),
+      annotationQuery({
+        name: 'Disabled cluster query',
+        enable: false,
+        hide: false,
+        iconColor: 'green',
+        builtIn: false,
+        query: {
+          kind: 'DataQuery',
+          group: 'prometheus',
+          version: 'v0',
+          datasource: { name: 'prom-datasource-uid' },
+          spec: { expr: DISABLED_EXPR },
+        },
+      }),
+    ],
+  };
+}
+
+describe('trimDashboardForSnapshot annotation queries', () => {
+  it('keeps display fields and drops query, datasource, and filter from every enabled annotation', () => {
+    const result = trimDashboardForSnapshot(
+      'Shared checkout',
+      getTimeRange({ from: 'now-6h', to: 'now' }),
+      dashboardWithAnnotationQueries()
+    );
+
+    expect(result.annotations).toEqual([
+      {
+        kind: 'AnnotationQuery',
+        spec: {
+          name: 'Annotations & Alerts',
+          enable: true,
+          iconColor: 'rgba(0, 211, 255, 1)',
+          builtIn: true,
+          hide: true,
+        },
+      },
+      {
+        kind: 'AnnotationQuery',
+        spec: {
+          name: 'Prom errors',
+          enable: true,
+          iconColor: 'red',
+          builtIn: false,
+          hide: false,
+        },
+      },
+      {
+        kind: 'AnnotationQuery',
+        spec: {
+          name: 'Elastic errors',
+          enable: true,
+          iconColor: 'orange',
+          builtIn: false,
+          hide: false,
+        },
+      },
+      {
+        kind: 'AnnotationQuery',
+        spec: {
+          name: 'Checkout logs',
+          enable: true,
+          iconColor: 'blue',
+          builtIn: false,
+          hide: true,
+        },
+      },
+    ]);
+
+    const published = JSON.stringify(result);
+    expect(published).not.toContain(PROM_EXPR);
+    expect(published).not.toContain(ELASTIC_QUERY);
+    expect(published).not.toContain(LOKI_EXPR);
+    expect(published).not.toContain(DISABLED_EXPR);
+    expect(published).not.toContain('prom-datasource-uid');
+    expect(published).not.toContain('es-datasource-uid');
+    expect(published).not.toContain('loki-datasource-uid');
+    expect(published).not.toContain('-- Grafana --');
+  });
+
+  it('drops annotation queries when snapshotting a single panel', () => {
+    const panel = new VizPanel({ key: 'panel-1', pluginId: 'timeseries', title: 'Requests' });
+    const result = trimDashboardForSnapshot(
+      'Shared checkout',
+      getTimeRange({ from: 'now-6h', to: 'now' }),
+      dashboardWithAnnotationQueries(),
+      panel
+    );
+
+    expect(result.annotations?.map((annotation) => annotation.spec.name)).toEqual([
+      'Annotations & Alerts',
+      'Prom errors',
+      'Elastic errors',
+      'Checkout logs',
+    ]);
+    expect(result.annotations?.every((annotation) => annotation.spec.query === undefined)).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(PROM_EXPR);
+    expect(JSON.stringify(result)).not.toContain('prom-datasource-uid');
+    expect(Object.keys(result.elements)).toEqual(['panel-1']);
   });
 });

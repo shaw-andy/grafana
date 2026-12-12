@@ -1,5 +1,7 @@
-import { SceneTimeRange } from '@grafana/scenes';
+import { SceneTimeRange, VizPanel } from '@grafana/scenes';
+import { type Spec as DashboardV2Spec } from '@grafana/schema/apis/dashboard.grafana.app/v2';
 import { type notifyApp } from 'app/core/reducers/appNotification';
+import { type DashboardWithAccessInfo } from 'app/features/dashboard/api/types';
 import {
   getDashboardSnapshotSrv,
   type DashboardSnapshotSrv,
@@ -8,10 +10,13 @@ import {
 import { dispatch } from 'app/store/store';
 import { type AppNotification, AppNotificationSeverity } from 'app/types/appNotifications';
 
+import { DashboardDataLayerSet } from '../scene/DashboardDataLayerSet';
 import { DashboardScene } from '../scene/DashboardScene';
 import { DefaultGridLayoutManager } from '../scene/layout-default/DefaultGridLayoutManager';
+import { transformSaveModelSchemaV2ToScene } from '../serialization/transformSaveModelSchemaV2ToScene';
 import { DashboardInteractions } from '../utils/interactions';
 
+import { ShareSnapshot } from './ShareButton/share-snapshot/ShareSnapshot';
 import {
   formatSnapshotSize,
   getExpireOptions,
@@ -224,4 +229,230 @@ function readStoredConfiguration(): { expirationTime: number } | undefined {
 
 function seedStoredConfiguration(config: { expirationTime: number }) {
   window.localStorage.setItem(SNAPSHOT_SHARE_CONFIGURATION, JSON.stringify(config));
+}
+
+const PROM_EXPR = 'rate(http_requests_total{job="checkout"}[5m])';
+const ELASTIC_QUERY = 'status:500 AND service:checkout';
+const LOKI_EXPR = '{job="checkout"} |= "payment-failed"';
+const DISABLED_EXPR = 'kube_pod_info{namespace="restricted"}';
+
+describe('schema v2 snapshot publish', () => {
+  beforeEach(() => {
+    createSnapshot = jest.fn().mockResolvedValue({ key: 'abc', url: '/dashboard/snapshot/abc', deleteUrl: '' });
+    jest.mocked(getDashboardSnapshotSrv).mockReturnValue(buildSnapshotSrv(createSnapshot));
+  });
+
+  it.each(['dashboard.grafana.app/v2', 'dashboard.grafana.app/v2beta1', 'dashboard.grafana.app/v2alpha1'])(
+    'posts a local snapshot without annotation queries for %s',
+    async (apiVersion) => {
+      const scene = loadV2Dashboard(apiVersion);
+      expect(annotationQuery(scene, 'Prom errors')?.target).toMatchObject({ expr: PROM_EXPR, refId: 'Anno' });
+      expect(annotationQuery(scene, 'Prom errors')?.datasource).toEqual({
+        type: 'prometheus',
+        uid: 'prom-datasource-uid',
+      });
+      expect(annotationQuery(scene, 'Elastic errors')?.target).toMatchObject({ query: ELASTIC_QUERY });
+      expect(annotationQuery(scene, 'Checkout logs')?.target).toMatchObject({ expr: LOKI_EXPR });
+      expect(annotationQuery(scene, 'Disabled cluster query')?.target).toMatchObject({ expr: DISABLED_EXPR });
+
+      const tab = new ShareSnapshotTab({ dashboardRef: scene.getRef() });
+      scene.setState({ overlay: tab });
+
+      await tab.onSnapshotCreate(false);
+
+      const posted = postedDashboard();
+      expect(posted.annotations?.map((annotation) => annotation.spec)).toEqual([
+        {
+          name: 'Annotations & Alerts',
+          enable: true,
+          iconColor: 'rgba(0, 211, 255, 1)',
+          builtIn: true,
+          hide: true,
+        },
+        {
+          name: 'Prom errors',
+          enable: true,
+          iconColor: 'red',
+          builtIn: false,
+          hide: false,
+        },
+        {
+          name: 'Elastic errors',
+          enable: true,
+          iconColor: 'orange',
+          builtIn: false,
+          hide: false,
+        },
+        {
+          name: 'Checkout logs',
+          enable: true,
+          iconColor: 'blue',
+          builtIn: false,
+          hide: true,
+        },
+      ]);
+      expect(serializedSnapshot()).not.toContain(PROM_EXPR);
+      expect(serializedSnapshot()).not.toContain(ELASTIC_QUERY);
+      expect(serializedSnapshot()).not.toContain(LOKI_EXPR);
+      expect(serializedSnapshot()).not.toContain(DISABLED_EXPR);
+      expect(serializedSnapshot()).not.toContain('prom-datasource-uid');
+      expect(serializedSnapshot()).not.toContain('es-datasource-uid');
+      expect(serializedSnapshot()).not.toContain('loki-datasource-uid');
+    }
+  );
+
+  it('posts an external snapshot of one panel without annotation queries', async () => {
+    const scene = loadV2Dashboard('dashboard.grafana.app/v2beta1');
+    const panel = new VizPanel({ key: 'panel-1', pluginId: 'timeseries', title: 'Requests' });
+    const tab = new ShareSnapshot({ dashboardRef: scene.getRef(), panelRef: panel.getRef() });
+    scene.setState({ overlay: tab });
+
+    await tab.onSnapshotCreate(true);
+
+    expect(createSnapshot.mock.calls[0][0].external).toBe(true);
+    expect(postedDashboard().annotations?.every((annotation) => annotation.spec.query === undefined)).toBe(true);
+    expect(serializedSnapshot()).not.toContain(PROM_EXPR);
+    expect(serializedSnapshot()).not.toContain(ELASTIC_QUERY);
+    expect(serializedSnapshot()).not.toContain(LOKI_EXPR);
+    expect(serializedSnapshot()).not.toContain('prom-datasource-uid');
+    expect(serializedSnapshot()).not.toContain('es-datasource-uid');
+  });
+});
+
+function annotationQuery(scene: DashboardScene, name: string) {
+  const layers = (scene.state.$data as DashboardDataLayerSet).state.annotationLayers;
+  return layers.find((layer) => layer.state.query.name === name)?.state.query;
+}
+
+function postedDashboard(): DashboardV2Spec {
+  return createSnapshot.mock.calls[0][0].dashboard as DashboardV2Spec;
+}
+
+function serializedSnapshot(): string {
+  return JSON.stringify(createSnapshot.mock.calls[0][0]);
+}
+
+function loadV2Dashboard(apiVersion: string): DashboardScene {
+  const dto: DashboardWithAccessInfo<DashboardV2Spec> = {
+    kind: 'DashboardWithAccessInfo',
+    apiVersion,
+    metadata: {
+      name: 'checkout-dash',
+      creationTimestamp: '2024-01-01T00:00:00.000Z',
+      resourceVersion: '1',
+      generation: 1,
+    },
+    spec: {
+      title: 'Checkout',
+      editable: true,
+      preload: false,
+      liveNow: false,
+      cursorSync: 'Off',
+      links: [],
+      tags: [],
+      timeSettings: {
+        from: 'now-6h',
+        to: 'now',
+        timezone: 'browser',
+        hideTimepicker: false,
+        autoRefresh: '',
+        autoRefreshIntervals: ['5s'],
+        fiscalYearStartMonth: 0,
+      },
+      variables: [],
+      elements: {},
+      layout: { kind: 'GridLayout', spec: { items: [] } },
+      annotations: [
+        {
+          kind: 'AnnotationQuery',
+          spec: {
+            name: 'Annotations & Alerts',
+            enable: true,
+            hide: true,
+            iconColor: 'rgba(0, 211, 255, 1)',
+            builtIn: true,
+            query: {
+              kind: 'DataQuery',
+              group: 'grafana',
+              version: 'v0',
+              datasource: { name: '-- Grafana --' },
+              spec: {},
+            },
+          },
+        },
+        {
+          kind: 'AnnotationQuery',
+          spec: {
+            name: 'Prom errors',
+            enable: true,
+            hide: false,
+            iconColor: 'red',
+            builtIn: false,
+            filter: { exclude: false, ids: [3, 9] },
+            query: {
+              kind: 'DataQuery',
+              group: 'prometheus',
+              version: 'v0',
+              datasource: { name: 'prom-datasource-uid' },
+              spec: { expr: PROM_EXPR, refId: 'Anno' },
+            },
+          },
+        },
+        {
+          kind: 'AnnotationQuery',
+          spec: {
+            name: 'Elastic errors',
+            enable: true,
+            hide: false,
+            iconColor: 'orange',
+            builtIn: false,
+            query: {
+              kind: 'DataQuery',
+              group: 'elasticsearch',
+              version: 'v0',
+              datasource: { name: 'es-datasource-uid' },
+              spec: { query: ELASTIC_QUERY, timeField: '@timestamp' },
+            },
+          },
+        },
+        {
+          kind: 'AnnotationQuery',
+          spec: {
+            name: 'Checkout logs',
+            enable: true,
+            hide: true,
+            iconColor: 'blue',
+            builtIn: false,
+            query: {
+              kind: 'DataQuery',
+              group: 'loki',
+              version: 'v0',
+              datasource: { name: 'loki-datasource-uid' },
+              spec: { expr: LOKI_EXPR },
+            },
+          },
+        },
+        {
+          kind: 'AnnotationQuery',
+          spec: {
+            name: 'Disabled cluster query',
+            enable: false,
+            hide: false,
+            iconColor: 'green',
+            builtIn: false,
+            query: {
+              kind: 'DataQuery',
+              group: 'prometheus',
+              version: 'v0',
+              datasource: { name: 'prom-datasource-uid' },
+              spec: { expr: DISABLED_EXPR },
+            },
+          },
+        },
+      ],
+    },
+    access: { canEdit: true, canShare: true },
+  };
+
+  return transformSaveModelSchemaV2ToScene(dto);
 }
