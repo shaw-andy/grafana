@@ -11,11 +11,24 @@ import RichHistoryIndexedDBStorage from './RichHistoryIndexedDBStorage';
 import RichHistoryLocalStorage from './RichHistoryLocalStorage';
 import RichHistoryRemoteStorage from './RichHistoryRemoteStorage';
 import type RichHistoryStorage from './RichHistoryStorage';
+import { getQueryHistoryUserKey } from './clearBrowserQueryHistory';
 
-const richHistoryLocalStorage = new RichHistoryLocalStorage();
 const richHistoryRemoteStorage = new RichHistoryRemoteStorage();
 
-let richHistoryIndexedDBStorage: RichHistoryIndexedDBStorage | undefined;
+const currentUserKey = () => getQueryHistoryUserKey(contextSrv.user);
+
+const richHistoryLocalStorages = new Map<string, RichHistoryLocalStorage>();
+const getRichHistoryLocalStorage = (): RichHistoryLocalStorage => {
+  const userKey = currentUserKey();
+  let storage = richHistoryLocalStorages.get(userKey);
+  if (!storage) {
+    storage = new RichHistoryLocalStorage(userKey);
+    richHistoryLocalStorages.set(userKey, storage);
+  }
+  return storage;
+};
+
+const richHistoryIndexedDBStorages = new Map<string, RichHistoryIndexedDBStorage>();
 let indexedDBWarningShown = false;
 const getRichHistoryIndexedDBStorage = (): RichHistoryStorage => {
   if (typeof indexedDB === 'undefined') {
@@ -31,12 +44,15 @@ const getRichHistoryIndexedDBStorage = (): RichHistoryStorage => {
         )
       );
     }
-    return richHistoryLocalStorage;
+    return getRichHistoryLocalStorage();
   }
-  if (!richHistoryIndexedDBStorage) {
-    richHistoryIndexedDBStorage = new RichHistoryIndexedDBStorage();
+  const userKey = currentUserKey();
+  let storage = richHistoryIndexedDBStorages.get(userKey);
+  if (!storage) {
+    storage = new RichHistoryIndexedDBStorage(userKey);
+    richHistoryIndexedDBStorages.set(userKey, storage);
   }
-  return richHistoryIndexedDBStorage;
+  return storage;
 };
 
 /**
@@ -51,7 +67,7 @@ export const getRichHistoryStorage = (): RichHistoryStorage => {
   if (getFeatureFlagClient().getBooleanValue(FlagKeys.QueryHistoryLocalOnly, false)) {
     return getRichHistoryIndexedDBStorage();
   }
-  return config.queryHistoryEnabled ? richHistoryRemoteStorage : richHistoryLocalStorage;
+  return config.queryHistoryEnabled ? richHistoryRemoteStorage : getRichHistoryLocalStorage();
 };
 
 // for autocomplete read and write operations
@@ -59,7 +75,7 @@ export const getLocalRichHistoryStorage = (): RichHistoryStorage => {
   if (getFeatureFlagClient().getBooleanValue(FlagKeys.QueryHistoryLocalOnly, false)) {
     return getRichHistoryIndexedDBStorage();
   }
-  return richHistoryLocalStorage;
+  return getRichHistoryLocalStorage();
 };
 
 interface RichHistorySupportedFeatures {

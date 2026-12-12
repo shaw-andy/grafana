@@ -67,7 +67,7 @@ describe('RichHistoryIndexedDBStorage', () => {
     dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(nowMs);
     (reportInteraction as jest.Mock).mockReset();
 
-    storage = new RichHistoryIndexedDBStorage();
+    storage = new RichHistoryIndexedDBStorage('test-user');
     // Clear all stores instead of deleting the DB (which requires closing connections)
     const db = await storage.getDB();
     await db.clear('queries');
@@ -516,7 +516,7 @@ describe('RichHistoryIndexedDBStorage', () => {
 
   describe('item count warning', () => {
     it('should report interaction when item count reaches threshold', async () => {
-      const lowThresholdStorage = new RichHistoryIndexedDBStorage(2);
+      const lowThresholdStorage = new RichHistoryIndexedDBStorage('test-user', 2);
       const db = await lowThresholdStorage.getDB();
       await db.clear('queries');
 
@@ -540,7 +540,7 @@ describe('RichHistoryIndexedDBStorage', () => {
     });
 
     it('reports the item count warning only once per session', async () => {
-      const smallThresholdStorage = new RichHistoryIndexedDBStorage(1);
+      const smallThresholdStorage = new RichHistoryIndexedDBStorage('test-user', 1);
       await smallThresholdStorage.addToRichHistory(mockItem);
       dateNowSpy.mockReturnValue(nowMs + 1);
       await smallThresholdStorage.addToRichHistory(mockItem2);

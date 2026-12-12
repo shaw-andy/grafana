@@ -11,6 +11,7 @@ import {
 } from '@grafana/data';
 import { featureEnabled, getBackendSrv } from '@grafana/runtime';
 import { FlagKeys, getFeatureFlagClient } from '@grafana/runtime/internal';
+import { clearBrowserQueryHistory, getQueryHistoryUserKey } from 'app/core/history/clearBrowserQueryHistory';
 import { canRotateSessionToken, getSessionExpiry } from 'app/core/utils/auth';
 import { type UserPermission, AccessControlAction } from 'app/types/accessControl';
 import { type CurrentUserInternal } from 'app/types/config';
@@ -131,6 +132,7 @@ export class ContextSrv {
   setLoggedOut() {
     this.setRedirectToUrl();
     this.cancelTokenRotationJob();
+    clearBrowserQueryHistory(getQueryHistoryUserKey(this.user));
     this.user.isSignedIn = false;
     this.isSignedIn = false;
     window.location.reload();

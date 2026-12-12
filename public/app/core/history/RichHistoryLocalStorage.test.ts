@@ -10,7 +10,7 @@ import { type RichHistorySearchFilters, type RichHistorySettings, SortOrder } fr
 import RichHistoryLocalStorage, { MAX_HISTORY_ITEMS } from './RichHistoryLocalStorage';
 import { RichHistoryStorageWarning } from './RichHistoryStorage';
 
-const key = 'grafana.explore.richHistory';
+const key = 'grafana.explore.richHistory.test-user';
 
 const dsMock = new DatasourceSrv();
 dsMock.init(
@@ -92,7 +92,7 @@ describe('RichHistoryLocalStorage', () => {
     jest.useFakeTimers();
     jest.setSystemTime(now);
     loggerMock = mockLogger('features.query-history.local-storage');
-    storage = new RichHistoryLocalStorage();
+    storage = new RichHistoryLocalStorage('test-user');
     await storage.deleteAll();
   });
 

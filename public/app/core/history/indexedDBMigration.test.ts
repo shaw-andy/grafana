@@ -7,9 +7,11 @@ import { reportInteraction } from '@grafana/runtime';
 import { SortOrder } from 'app/core/utils/richHistoryTypes';
 
 import RichHistoryIndexedDBStorage from './RichHistoryIndexedDBStorage';
-import { RICH_HISTORY_KEY, type RichHistoryLocalStorageDTO } from './RichHistoryLocalStorage';
+import { getRichHistoryKey, type RichHistoryLocalStorageDTO } from './RichHistoryLocalStorage';
 import { migrateToIndexedDB } from './indexedDBMigration';
 import { RICH_HISTORY_SETTING_KEYS } from './richHistoryLocalStorageUtils';
+
+const RICH_HISTORY_KEY = getRichHistoryKey('test-user');
 
 interface MockQuery extends DataQuery {
   expr?: string;
@@ -79,7 +81,7 @@ describe('migrateToIndexedDB', () => {
     store.delete('grafana.debug.resetQueryHistoryMigration');
 
     // Fresh IndexedDB storage and clear all stores
-    indexedDBStorage = new RichHistoryIndexedDBStorage();
+    indexedDBStorage = new RichHistoryIndexedDBStorage('test-user');
     const db = await indexedDBStorage.getDB();
     await db.clear('queries');
     await db.clear('settings');
