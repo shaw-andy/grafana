@@ -74,7 +74,11 @@ func ReverseProxyGnetReq(logger log.Logger, proxyPath, version, grafanaComAPIUrl
 }
 
 func (hs *HTTPServer) ProxyGnetRequest(c *contextmodel.ReqContext) {
-	proxyPath := web.Params(c.Req)["*"]
+	proxyPath, err := proxyutil.CleanProxyPath(web.Params(c.Req)["*"])
+	if err != nil {
+		c.JsonApiErr(http.StatusBadRequest, "Invalid proxy path", err)
+		return
+	}
 	proxy := ReverseProxyGnetReq(c.Logger, proxyPath, hs.Cfg.BuildVersion, hs.Cfg.GrafanaComAPIURL, hs.Cfg.GrafanaComProxyAPIToken)
 	proxy.Transport = grafanaComProxyTransport
 	proxy.ServeHTTP(c.Resp, c.Req)
