@@ -10,6 +10,8 @@ import {
   isDateTime,
 } from '@grafana/data';
 
+import { linearRegexTest } from './linearRegex';
+
 /** One row of query data, keyed by field display name. */
 export type TemplateRow = Record<string, unknown>;
 
@@ -109,7 +111,7 @@ function createEnvironment(replaceVariables: InterpolateFunction) {
       Array.isArray(haystack) ? haystack.includes(value) : toText(haystack).includes(toText(value)),
     startsWith: (left: unknown, right: unknown) => toText(left).startsWith(toText(right)),
     endsWith: (left: unknown, right: unknown) => toText(left).endsWith(toText(right)),
-    match: (left: unknown, right: unknown) => new RegExp(toText(right)).test(toText(left)),
+    match: (left: unknown, right: unknown) => linearRegexTest(toText(right), toText(left)),
     split: (value: unknown, separator: unknown) => toText(value).split(toSeparator(separator)),
     join: (value: unknown, separator: unknown) =>
       Array.isArray(value) ? value.join(toSeparator(separator)) : toText(value),
