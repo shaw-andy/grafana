@@ -70,11 +70,26 @@ func (r *LocalFolderResolver) LocalPath(p string) (string, error) {
 	}
 
 	for _, permitted := range r.PermittedPrefixes {
-		if safepath.InDir(p, permitted) {
+		if isWithinDir(p, permitted) {
 			return p, nil
 		}
 	}
 	return "", &InvalidLocalFolderError{originalPath, "the path matches no permitted prefix"}
+}
+
+// isWithinDir reports whether candidate is dir itself or a path below it. A
+// plain string prefix check is not enough: "/conf/provisioning-backup" starts
+// with "/conf/provisioning" but is a sibling directory, not a child.
+func isWithinDir(candidate, dir string) bool {
+	candidate = path.Clean(filepath.ToSlash(candidate))
+	dir = path.Clean(filepath.ToSlash(dir))
+	if dir == "." {
+		return false
+	}
+	if dir == "/" {
+		return path.IsAbs(candidate)
+	}
+	return candidate == dir || strings.HasPrefix(candidate, dir+"/")
 }
 
 var (
@@ -146,6 +161,12 @@ func (r *localRepository) Test(ctx context.Context) (*provisioning.TestResults, 
 func (r *localRepository) validateRequest(ref string) error {
 	if ref != "" {
 		return apierrors.NewBadRequest("local repository does not support ref")
+	}
+
+	// An empty root means the configured path was rejected by the resolver;
+	// joining relative paths onto it would resolve against the process cwd.
+	if r.path == "" {
+		return apierrors.NewBadRequest("local repository path is not permitted")
 	}
 
 	return nil
