@@ -18,6 +18,7 @@ import {
   isStandardFieldProp,
   restoreCustomOverrideRules,
   getNextRefId,
+  createRefIdGenerator,
   generateUUID,
 } from '@grafana/data';
 import { getTemplateSrv, RefreshEvent } from '@grafana/runtime';
@@ -256,9 +257,11 @@ export class PanelModel implements DataConfigSource, IPanelModel {
 
   ensureQueryIds() {
     if (this.targets && isArray(this.targets)) {
+      let nextRefId: (() => string) | undefined;
       for (const query of this.targets) {
         if (!query.refId) {
-          query.refId = getNextRefId(this.targets);
+          nextRefId ??= createRefIdGenerator(this.targets.map((target) => target.refId));
+          query.refId = nextRefId();
         }
       }
     }

@@ -1,4 +1,10 @@
-import { CoreApp, type DataSourceApi, getNextRefId, hasQueryExportSupport, hasQueryImportSupport } from '@grafana/data';
+import {
+  CoreApp,
+  createRefIdGenerator,
+  type DataSourceApi,
+  hasQueryExportSupport,
+  hasQueryImportSupport,
+} from '@grafana/data';
 import { getTemplateSrv, isExpressionReference } from '@grafana/runtime';
 import { type DataQuery } from '@grafana/schema';
 
@@ -39,6 +45,7 @@ export async function updateQueries(
         }
         // Queries will only be preserved if the datasource UID of the query matches the UID
         // of the next chosen datasource
+        const nextRefId = createRefIdGenerator();
         const nextDsQueries = queries.reduce((reduced, currentQuery) => {
           if (currentQuery.datasource) {
             let currUid = currentQuery.datasource.uid;
@@ -47,7 +54,7 @@ export async function updateQueries(
               currUid = templateSrv.replace(currentQuery.datasource.uid);
             }
             if (currUid === nextUid && currIsTemplate === nextIsTemplate) {
-              currentQuery.refId = getNextRefId(reduced);
+              currentQuery.refId = nextRefId();
               return reduced.concat([currentQuery]);
             }
           }

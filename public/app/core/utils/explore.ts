@@ -8,6 +8,7 @@ import {
   type DataQueryRequest,
   type DataSourceApi,
   type DataSourceRef,
+  createRefIdGenerator,
   DefaultTimeZone,
   getNextRefId,
   type IntervalValues,
@@ -217,12 +218,14 @@ export async function ensureQueries(
 ): Promise<DataQuery[]> {
   if (queries && typeof queries === 'object' && queries.length > 0) {
     const allQueries = [];
+    let nextRefId: (() => string) | undefined;
     for (let index = 0; index < queries.length; index++) {
       const query = queries[index];
       const key = generateKey(index);
       let refId = query.refId;
       if (!refId) {
-        refId = getNextRefId(allQueries);
+        nextRefId ??= createRefIdGenerator(queries.map((q) => q.refId));
+        refId = nextRefId();
       }
 
       // if a query has a datasource, validate it and only add it if valid

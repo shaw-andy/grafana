@@ -2,7 +2,7 @@
 // Migrations applied by the DashboardMigrator are performed before the plugin is loaded.
 // DashboardMigrator migrations are tied to a certain minimum version of a dashboard which means they will only be ran once.
 
-import { type AnnotationQuery, getNextRefId } from '@grafana/data';
+import { type AnnotationQuery, createRefIdGenerator } from '@grafana/data';
 import { type DataQuery } from '@grafana/schema';
 
 import { type CloudWatchMetricsQuery, MetricQueryType, MetricEditorMode } from '../dataquery.gen';
@@ -11,7 +11,8 @@ import { type LegacyAnnotationQuery } from '../types';
 // E.g query.statistics = ['Max', 'Min'] will be migrated to two queries - query1.statistic = 'Max' and query2.statistic = 'Min'
 export function migrateMultipleStatsMetricsQuery(
   query: CloudWatchMetricsQuery,
-  panelQueries: DataQuery[]
+  panelQueries: DataQuery[],
+  nextRefId?: () => string
 ): DataQuery[] {
   const newQueries = [];
   if (query?.statistics && query?.statistics.length) {
@@ -20,8 +21,11 @@ export function migrateMultipleStatsMetricsQuery(
       newQueries.push({ ...query, statistic: stat });
     }
   }
+  if (newQueries.length && !nextRefId) {
+    nextRefId = createRefIdGenerator(panelQueries.map((panelQuery) => panelQuery.refId));
+  }
   for (const newTarget of newQueries) {
-    newTarget.refId = getNextRefId(panelQueries);
+    newTarget.refId = nextRefId!();
     delete newTarget.statistics;
     panelQueries.push(newTarget);
   }

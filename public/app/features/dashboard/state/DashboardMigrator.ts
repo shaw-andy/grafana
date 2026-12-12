@@ -3,6 +3,7 @@ import { each, find, findIndex, isArray, map } from 'lodash';
 import {
   type AnnotationQuery,
   type ConstantVariableModel,
+  createRefIdGenerator,
   type DataLink,
   DataLinkBuiltInVars,
   type DataQuery,
@@ -777,12 +778,14 @@ export class DashboardMigrator {
   // E.g query.statistics = ['Max', 'Min'] will be migrated to two queries - query1.statistic = 'Max' and query2.statistic = 'Min'
   // New queries, that were created during migration, are put at the end of the array.
   migrateCloudWatchQueries(panel: PanelModel) {
+    let nextRefId: (() => string) | undefined;
     for (const target of panel.targets || []) {
       if (isCloudWatchQuery(target)) {
         migrateCloudWatchQuery(target);
         if (target.hasOwnProperty('statistics')) {
+          nextRefId ??= createRefIdGenerator(panel.targets.map((panelTarget) => panelTarget.refId));
           // New queries, that were created during migration, are put at the end of the array.
-          const newQueries = migrateMultipleStatsMetricsQuery(target, [...panel.targets]);
+          const newQueries = migrateMultipleStatsMetricsQuery(target, [], nextRefId);
           for (const newQuery of newQueries) {
             panel.targets.push(newQuery);
           }

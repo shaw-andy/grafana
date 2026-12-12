@@ -75,7 +75,7 @@ export {
 export { compareDataFrameStructures, compareArrayValues, shallowCompare } from './dataframe/frameComparisons';
 
 // Query
-export { getNextRefId } from './query/refId';
+export { getNextRefId, createRefIdGenerator } from './query/refId';
 
 // Geo
 export {
