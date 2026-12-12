@@ -24,9 +24,25 @@ const (
 	RenderPDF RenderType = "pdf"
 )
 
+// MaxTimeout is the longest timeout a render may give the image renderer.
+// Every render holds one of the shared concurrent render slots until it ends,
+// so an unbounded timeout would let a single caller block all other renders.
+const MaxTimeout = 60 * time.Second
+
+// maxRequestTimeout bounds the HTTP request to the image renderer, which is
+// given extra time over the render timeout to report its own errors.
+const maxRequestTimeout = 2 * MaxTimeout
+
 type TimeoutOpts struct {
 	Timeout                  time.Duration // Timeout param passed to image-renderer service
 	RequestTimeoutMultiplier time.Duration // RequestTimeoutMultiplier used for plugin/HTTP request context timeout
+}
+
+func (opt TimeoutOpts) bounded() TimeoutOpts {
+	if opt.Timeout > MaxTimeout {
+		opt.Timeout = MaxTimeout
+	}
+	return opt
 }
 
 type AuthOpts struct {
@@ -36,11 +52,17 @@ type AuthOpts struct {
 }
 
 func getRequestTimeout(opt TimeoutOpts) time.Duration {
-	if opt.RequestTimeoutMultiplier == 0 {
-		return opt.Timeout * 2 // default
+	opt = opt.bounded()
+	multiplier := opt.RequestTimeoutMultiplier
+	if multiplier == 0 {
+		multiplier = 2 // default
 	}
 
-	return opt.Timeout * opt.RequestTimeoutMultiplier
+	timeout := opt.Timeout * multiplier
+	if timeout > maxRequestTimeout || timeout/multiplier != opt.Timeout {
+		return maxRequestTimeout
+	}
+	return timeout
 }
 
 type CommonOpts struct {

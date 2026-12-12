@@ -39,6 +39,9 @@ func (hs *HTTPServer) RenderHandler(c *contextmodel.ReqContext) {
 		c.Handle(hs.Cfg, http.StatusBadRequest, "Render parameters error", fmt.Errorf("cannot parse timeout as int: %s", err))
 		return
 	}
+	if maxTimeout := int(rendering.MaxTimeout / time.Second); timeout > maxTimeout {
+		timeout = maxTimeout
+	}
 
 	scale := c.QueryFloat64("scale")
 	if scale == 0 {

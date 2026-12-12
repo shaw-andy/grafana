@@ -336,6 +336,7 @@ func (rs *RenderingService) render(ctx context.Context, renderType RenderType, o
 	}
 
 	logger.Info("Rendering", "path", opts.Path, "userID", opts.UserID)
+	opts.TimeoutOpts = opts.TimeoutOpts.bounded()
 	if math.IsInf(opts.DeviceScaleFactor, 0) || math.IsNaN(opts.DeviceScaleFactor) || opts.DeviceScaleFactor == 0 {
 		opts.DeviceScaleFactor = 1
 	}
@@ -392,6 +393,7 @@ func (rs *RenderingService) renderCSV(ctx context.Context, opts CSVOpts, renderK
 	}
 
 	logger.Info("Rendering", "path", opts.Path)
+	opts.TimeoutOpts = opts.TimeoutOpts.bounded()
 	renderKey, err := renderKeyProvider.get(ctx, opts.AuthOpts)
 	if err != nil {
 		return nil, err
