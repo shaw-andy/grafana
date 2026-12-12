@@ -3,6 +3,7 @@ package clients
 import (
 	"context"
 	"errors"
+	"net"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -22,14 +23,22 @@ var (
 var _ authn.PasswordClient = new(Password)
 
 func ProvidePassword(loginAttempts loginattempt.Service, tracer trace.Tracer, clients ...authn.PasswordClient) *Password {
-	return &Password{loginAttempts, clients, log.New("authn.password"), tracer}
+	return &Password{loginAttempts: loginAttempts, clients: clients, log: log.New("authn.password"), tracer: tracer}
 }
 
 type Password struct {
-	loginAttempts loginattempt.Service
-	clients       []authn.PasswordClient
-	log           log.Logger
-	tracer        trace.Tracer
+	loginAttempts  loginattempt.Service
+	clients        []authn.PasswordClient
+	log            log.Logger
+	tracer         trace.Tracer
+	trustedProxies []*net.IPNet
+}
+
+// WithTrustedProxies sets the reverse proxies whose X-Forwarded-For entries are used to
+// attribute failed logins to a client IP address.
+func (c *Password) WithTrustedProxies(trustedProxies []*net.IPNet) *Password {
+	c.trustedProxies = trustedProxies
+	return c
 }
 
 func (c *Password) AuthenticatePassword(ctx context.Context, r *authn.Request, username, password string) (*authn.Identity, error) {
@@ -45,7 +54,9 @@ func (c *Password) AuthenticatePassword(ctx context.Context, r *authn.Request, u
 		return nil, errPasswordAuthFailed.Errorf("too many consecutive incorrect login attempts for user - login for user temporarily blocked")
 	}
 
-	ok, err = c.loginAttempts.ValidateIPAddress(ctx, web.RemoteAddr(r.HTTPRequest))
+	// Resolved once so the address that is checked is the address the failure is recorded against.
+	clientIP := web.ClientIP(r.HTTPRequest, c.trustedProxies)
+	ok, err = c.loginAttempts.ValidateIPAddress(ctx, clientIP)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +85,7 @@ func (c *Password) AuthenticatePassword(ctx context.Context, r *authn.Request, u
 		return identity, nil
 	}
 
-	err = c.loginAttempts.Add(ctx, username, web.RemoteAddr(r.HTTPRequest))
+	err = c.loginAttempts.Add(ctx, username, clientIP)
 	if err != nil {
 		return nil, err
 	}

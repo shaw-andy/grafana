@@ -96,6 +96,52 @@ func RemoteAddr(req *http.Request) string {
 	return addr
 }
 
+// ClientIP returns the address of the client for security decisions such as rate limiting.
+// Unlike RemoteAddr it never trusts client-supplied headers: it returns the TCP peer address
+// unless the peer is one of trustedProxies, in which case X-Forwarded-For is walked from the
+// right (the entries appended by the trusted proxies) to the first address that is not a
+// trusted proxy. X-Real-IP is ignored because a proxy cannot append to it.
+func ClientIP(req *http.Request, trustedProxies []*net.IPNet) string {
+	peer := req.RemoteAddr
+	if host, _, err := net.SplitHostPort(peer); err == nil {
+		peer = host
+	}
+	peerIP := net.ParseIP(peer)
+	if peerIP == nil {
+		return peer
+	}
+	if !ipInNets(peerIP, trustedProxies) {
+		return peerIP.String()
+	}
+
+	var hops []string
+	for _, value := range req.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(value, ",")...)
+	}
+
+	client := peerIP
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop := net.ParseIP(strings.TrimSpace(hops[i]))
+		if hop == nil {
+			break
+		}
+		client = hop
+		if !ipInNets(hop, trustedProxies) {
+			break
+		}
+	}
+	return client.String()
+}
+
+func ipInNets(ip net.IP, nets []*net.IPNet) bool {
+	for _, n := range nets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 const (
 	headerContentType = "Content-Type"
 	contentTypeJSON   = "application/json; charset=UTF-8"
