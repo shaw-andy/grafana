@@ -264,10 +264,11 @@ let configMapHandlersIndex: Record<string, FieldToConfigMapHandler> | null = nul
 
 function getConfigMapHandlersIndex() {
   if (configMapHandlersIndex === null) {
-    configMapHandlersIndex = {};
+    const index: Record<string, FieldToConfigMapHandler> = Object.create(null);
     for (const def of configMapHandlers) {
-      configMapHandlersIndex[def.key] = def;
+      index[def.key] = def;
     }
+    configMapHandlersIndex = index;
   }
 
   return configMapHandlersIndex;
@@ -299,11 +300,15 @@ function toDecimalsOrUndefined(value: unknown) {
 }
 
 export function lookUpConfigHandler(key: string | null): FieldToConfigMapHandler | null {
-  if (!key) {
+  const index = getConfigMapHandlersIndex();
+
+  // Keys come from query field names, so names like `constructor` or `__proto__`
+  // must not resolve to inherited Object members.
+  if (!key || !Object.prototype.hasOwnProperty.call(index, key)) {
     return null;
   }
 
-  return getConfigMapHandlersIndex()[key];
+  return index[key];
 }
 
 interface EvaluatedMapping {
@@ -324,7 +329,9 @@ export function evaluateFieldMappings(
   withNameAndValue?: boolean
 ): EvaluatedMappingResult {
   const result: EvaluatedMappingResult = {
-    index: {},
+    // Keyed by field display names from query results; a field named `__proto__`
+    // would otherwise replace this object's prototype instead of adding an entry.
+    index: Object.create(null),
   };
 
   // Look up name and value field in mappings
