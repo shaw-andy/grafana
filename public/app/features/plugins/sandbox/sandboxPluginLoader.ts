@@ -17,6 +17,7 @@ import {
 } from './documentSandbox';
 import { sandboxPluginDependencies } from './pluginDependencies';
 import { sandboxPluginComponents } from './sandboxComponents';
+import { guardSandboxReactDomClient } from './sandboxReactHtml';
 import {
   type CompartmentDependencyModule,
   type PluginFactoryFunction,
@@ -244,6 +245,8 @@ async function resolvePluginDependencies(deps: string[], pluginMeta: SandboxPlug
     if (resolvedDep?.__useDefault) {
       resolvedDep = resolvedDep.default;
     }
+
+    resolvedDep = guardSandboxReactDomClient(dep, resolvedDep);
 
     if (dep === 'module') {
       resolvedDep = pluginModuleDep;

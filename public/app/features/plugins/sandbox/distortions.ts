@@ -7,6 +7,7 @@ import { type Monaco } from '@grafana/ui';
 import { loadScriptIntoSandbox } from './codeLoader';
 import { forbiddenElements } from './constants';
 import { recursivePatchObjectAsLiveTarget } from './documentSandbox';
+import { installSandboxReactHtmlGuard } from './sandboxReactHtml';
 import { type SandboxEnvironment, type SandboxPluginMeta } from './types';
 import { logWarning, unboxRegexesFromMembraneProxy } from './utils';
 
@@ -71,6 +72,7 @@ const SANDBOX_LIVE_API_PATCHED = Symbol.for('@SANDBOX_LIVE_API_PATCHED');
 
 export function getGeneralSandboxDistortionMap() {
   if (generalDistortionMap.size === 0) {
+    installSandboxReactHtmlGuard();
     // initialize the distortion map
     distortIframeAttributes(generalDistortionMap);
     distortConsole(generalDistortionMap);
