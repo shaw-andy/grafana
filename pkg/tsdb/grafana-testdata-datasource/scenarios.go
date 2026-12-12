@@ -24,6 +24,11 @@ import (
 	"github.com/grafana/grafana/pkg/tsdb/grafana-testdata-datasource/kinds"
 )
 
+// randomWalkMaxSeriesCount bounds seriesCount from the query model, which any
+// user allowed to query the data source controls. Each series can hold up to
+// 10000 points, so an unbounded count lets one query exhaust server memory.
+const randomWalkMaxSeriesCount = 32
+
 type Scenario struct {
 	ID kinds.TestDataQueryType `json:"id"`
 
@@ -339,6 +344,11 @@ func (s *Service) handleRandomWalkScenario(ctx context.Context, req *backend.Que
 			continue
 		}
 		seriesCount := model.SeriesCount
+		if seriesCount > randomWalkMaxSeriesCount {
+			resp.Responses[q.RefID] = backend.ErrDataResponse(backend.StatusBadRequest,
+				fmt.Sprintf("seriesCount %d exceeds the maximum of %d", seriesCount, randomWalkMaxSeriesCount))
+			continue
+		}
 
 		for i := 0; i < seriesCount; i++ {
 			respD := resp.Responses[q.RefID]
