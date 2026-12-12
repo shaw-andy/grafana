@@ -1,5 +1,4 @@
 import { getActiveThreshold } from '../field/thresholds';
-import { stringToJsRegex } from '../text/string';
 import { type ThresholdsConfig } from '../types/thresholds';
 import {
   MappingType,
@@ -9,6 +8,8 @@ import {
   type ValueMapping,
   type ValueMappingResult,
 } from '../types/valueMapping';
+
+import { getBoundedValueMappingRegex } from './boundedRegex';
 
 export function getValueMappingResult(valueMappings: ValueMapping[], value: any): ValueMappingResult | null {
   for (const vm of valueMappings) {
@@ -60,7 +61,11 @@ export function getValueMappingResult(valueMappings: ValueMapping[], value: any)
           continue;
         }
 
-        const regex = stringToJsRegex(vm.options.pattern);
+        const regex = getBoundedValueMappingRegex(vm.options.pattern, value);
+        if (!regex) {
+          continue;
+        }
+
         if (value.match(regex)) {
           const res = { ...vm.options.result };
 
