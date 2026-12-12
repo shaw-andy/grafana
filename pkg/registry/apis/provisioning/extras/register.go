@@ -43,13 +43,19 @@ func ProvideProvisioningOSSRepositoryExtras(
 	// http:// URLs with a token are only allowed in development or when explicitly opted in,
 	// since the token would otherwise travel in cleartext.
 	allowInsecure := cfg.Env == setting.Dev || cfg.ProvisioningAllowInsecure
+	// Must match the allowlist the admission URL validator uses. An invalid value already stops
+	// the provisioning API from starting, so falling back to an empty allowlist only blocks more.
+	urlAllowlist, err := repository.NewAllowlist(cfg.SectionWithEnvOverrides("provisioning").Key("allowed_git_urls").Strings(","))
+	if err != nil {
+		urlAllowlist = repository.Allowlist{}
+	}
 	return []repository.Extra{
 		local.Extra(
 			cfg.HomePath,
 			cfg.PermittedProvisioningPaths,
 			operationMetrics,
 		),
-		git.Extra(decrypter, allowInsecure, operationMetrics, clientMetrics),
+		git.Extra(decrypter, allowInsecure, operationMetrics, clientMetrics, git.WithURLAllowlist(urlAllowlist)),
 		github.Extra(
 			decrypter,
 			ghFactory,
@@ -57,6 +63,7 @@ func ProvideProvisioningOSSRepositoryExtras(
 			allowInsecure,
 			operationMetrics,
 			clientMetrics,
+			github.WithURLAllowlist(urlAllowlist),
 		),
 	}
 }

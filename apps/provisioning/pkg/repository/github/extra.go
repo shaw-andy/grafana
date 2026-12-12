@@ -27,10 +27,23 @@ type extra struct {
 	allowInsecure bool
 	metrics       *repository.OperationMetrics
 	clientMetrics *git.ClientMetrics
+	// urlAllowlist lists private endpoints the git and API clients may still connect to.
+	urlAllowlist repository.Allowlist
 }
 
-func Extra(decrypter repository.Decrypter, factory *Factory, webhookBuilder WebhookURLBuilder, allowInsecure bool, metrics *repository.OperationMetrics, clientMetrics *git.ClientMetrics) repository.Extra {
-	return &extra{
+// ExtraOption customizes the GitHub repository extra.
+type ExtraOption func(*extra)
+
+// WithURLAllowlist permits connections to the private endpoints in allowlist. It should match
+// the allowlist given to the admission URL validator.
+func WithURLAllowlist(allowlist repository.Allowlist) ExtraOption {
+	return func(e *extra) {
+		e.urlAllowlist = allowlist
+	}
+}
+
+func Extra(decrypter repository.Decrypter, factory *Factory, webhookBuilder WebhookURLBuilder, allowInsecure bool, metrics *repository.OperationMetrics, clientMetrics *git.ClientMetrics, opts ...ExtraOption) repository.Extra {
+	e := &extra{
 		decrypter:      decrypter,
 		factory:        factory,
 		webhookBuilder: webhookBuilder,
@@ -38,6 +51,10 @@ func Extra(decrypter repository.Decrypter, factory *Factory, webhookBuilder Webh
 		metrics:        metrics,
 		clientMetrics:  clientMetrics,
 	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
 }
 
 func (e *extra) Type() provisioning.RepositoryType {
@@ -62,6 +79,7 @@ func (e *extra) Build(ctx context.Context, r *provisioning.Repository) (reposito
 		return nil, fmt.Errorf("unable to decrypt signing key: %w", err)
 	}
 
+	httpClient := repository.NewGuardedHTTPClient(e.urlAllowlist)
 	gitRepo, err := git.NewRepository(ctx, r, git.RepositoryConfig{
 		URL:              r.Spec.GitHub.URL,
 		Branch:           r.Spec.GitHub.Branch,
@@ -70,12 +88,13 @@ func (e *extra) Build(ctx context.Context, r *provisioning.Repository) (reposito
 		CommitSigningKey: signingKey,
 		SigningMethod:    git.SigningMethodFromSpec(r),
 		SMIMECertificate: git.SMIMECertificateFromSpec(r),
+		HTTPClient:       httpClient,
 	}, e.metrics, e.clientMetrics)
 	if err != nil {
 		return nil, fmt.Errorf("error creating git repository: %w", err)
 	}
 
-	ghRepo, err := NewRepository(ctx, r, gitRepo, e.factory, token)
+	ghRepo, err := NewRepository(ctx, r, gitRepo, e.factory, token, WithHTTPClient(httpClient))
 	if err != nil {
 		return nil, fmt.Errorf("error creating github repository: %w", err)
 	}

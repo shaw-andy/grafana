@@ -16,15 +16,32 @@ type extra struct {
 	allowInsecure bool
 	metrics       *repository.OperationMetrics
 	clientMetrics *ClientMetrics
+	// urlAllowlist lists private endpoints the git client may still connect to.
+	urlAllowlist repository.Allowlist
 }
 
-func Extra(decrypter repository.Decrypter, allowInsecure bool, metrics *repository.OperationMetrics, clientMetrics *ClientMetrics) repository.Extra {
-	return &extra{
+// ExtraOption customizes the git repository extra.
+type ExtraOption func(*extra)
+
+// WithURLAllowlist permits connections to the private endpoints in allowlist. It should match
+// the allowlist given to the admission URL validator.
+func WithURLAllowlist(allowlist repository.Allowlist) ExtraOption {
+	return func(e *extra) {
+		e.urlAllowlist = allowlist
+	}
+}
+
+func Extra(decrypter repository.Decrypter, allowInsecure bool, metrics *repository.OperationMetrics, clientMetrics *ClientMetrics, opts ...ExtraOption) repository.Extra {
+	e := &extra{
 		decrypter:     decrypter,
 		allowInsecure: allowInsecure,
 		metrics:       metrics,
 		clientMetrics: clientMetrics,
 	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
 }
 
 func (e *extra) Type() provisioning.RepositoryType {
@@ -58,6 +75,7 @@ func (e *extra) Build(ctx context.Context, r *provisioning.Repository) (reposito
 		SigningMethod:    SigningMethodFromSpec(r),
 		SMIMECertificate: SMIMECertificateFromSpec(r),
 		SkipGitSuffix:    true,
+		HTTPClient:       repository.NewGuardedHTTPClient(e.urlAllowlist),
 	}, e.metrics, e.clientMetrics)
 }
 
