@@ -396,8 +396,6 @@ func (v *AdmissionValidator) Validate(ctx context.Context, a admission.Attribute
 		}
 	}
 
-	isCreate := a.GetOperation() == admission.Create
-
 	// Admission-specific checks that compare old vs new objects
 	// These cannot be done in Validate because they need the old object or operation type
 	var list field.ErrorList
@@ -415,7 +413,10 @@ func (v *AdmissionValidator) Validate(ctx context.Context, a admission.Attribute
 		}
 	}
 
-	if isCreate && r.Spec.Sync.Enabled && !slices.Contains(v.allowedTargets, r.Spec.Sync.Target) {
+	// Checked on every create and update, even with sync disabled, so a target the
+	// server does not allow cannot be stored now and enabled later. An empty target
+	// with sync disabled is left alone: onboarding fills it in before enabling sync.
+	if (r.Spec.Sync.Enabled || r.Spec.Sync.Target != "") && !slices.Contains(v.allowedTargets, r.Spec.Sync.Target) {
 		list = append(list,
 			field.Invalid(
 				field.NewPath("spec", "target"),
@@ -436,6 +437,23 @@ func (v *AdmissionValidator) Validate(ctx context.Context, a admission.Attribute
 		}
 	}
 
+	return nil
+}
+
+// ValidateMigrationSyncTarget returns an error when a migration would act on a
+// sync target that the server does not allow. Migration treats an unset target as
+// instance, so it is checked as instance. A nil allowed list skips the check.
+func ValidateMigrationSyncTarget(allowed []provisioning.SyncTargetType, target provisioning.SyncTargetType) error {
+	if allowed == nil {
+		return nil
+	}
+	if target == "" {
+		target = provisioning.SyncTargetTypeInstance
+	}
+	if !slices.Contains(allowed, target) {
+		return apierrors.NewForbidden(provisioning.RepositoryResourceInfo.GroupResource(), "",
+			fmt.Errorf("sync target is not supported: %q", target))
+	}
 	return nil
 }
 

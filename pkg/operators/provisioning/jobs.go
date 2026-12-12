@@ -7,6 +7,7 @@ import (
 
 	"github.com/open-feature/go-sdk/openfeature"
 
+	apisprovisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/controller"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	"github.com/grafana/grafana/pkg/infra/nats"
@@ -160,13 +161,17 @@ func buildWorkers(cfg *setting.Cfg, controllerCfg *ControllerConfig, registry pr
 		stageIfPossible,
 		metrics,
 	)
+	allowedTargets := make([]apisprovisioning.SyncTargetType, 0, len(cfg.ProvisioningAllowedTargets))
+	for _, target := range cfg.ProvisioningAllowedTargets {
+		allowedTargets = append(allowedTargets, apisprovisioning.SyncTargetType(target))
+	}
 	cleaner := migrate.NewNamespaceCleaner(clients)
 	unifiedStorageMigrator := migrate.NewUnifiedStorageMigrator(
 		cleaner,
 		migrateExportWorker,
 		syncWorker,
-	)
-	migrationWorker := migrate.NewMigrationWorkerFromUnified(unifiedStorageMigrator)
+	).WithAllowedTargets(allowedTargets)
+	migrationWorker := migrate.NewMigrationWorkerFromUnified(unifiedStorageMigrator).WithAllowedTargets(allowedTargets)
 
 	// Delete
 	deleteWorker := deletepkg.NewWorker(syncWorker, stageIfPossible, repositoryResources, metrics)

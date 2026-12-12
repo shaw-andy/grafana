@@ -17,6 +17,7 @@ type UnifiedStorageMigrator struct {
 	namespaceCleaner NamespaceCleaner
 	exportWorker     jobs.Worker
 	syncWorker       jobs.Worker
+	allowedTargets   []provisioning.SyncTargetType
 }
 
 func NewUnifiedStorageMigrator(
@@ -29,6 +30,13 @@ func NewUnifiedStorageMigrator(
 		exportWorker:     exportWorker,
 		syncWorker:       syncWorker,
 	}
+}
+
+// WithAllowedTargets sets the server's allowed sync targets. Migrate refuses a
+// repository whose target is outside this list before it exports or deletes anything.
+func (m *UnifiedStorageMigrator) WithAllowedTargets(allowed []provisioning.SyncTargetType) *UnifiedStorageMigrator {
+	m.allowedTargets = allowed
+	return m
 }
 
 func (m *UnifiedStorageMigrator) Migrate(ctx context.Context, repo repository.ReaderWriter, job provisioning.Job, progress jobs.JobProgressRecorder) error {
@@ -52,6 +60,9 @@ func (m *UnifiedStorageMigrator) Migrate(ctx context.Context, repo repository.Re
 	selective := len(options.Resources) > 0
 
 	target := repo.Config().Spec.Sync.Target
+	if err := repository.ValidateMigrationSyncTarget(m.allowedTargets, target); err != nil {
+		return err
+	}
 
 	// Instance repositories require the whole instance to be managed, so migrating
 	// only a subset is not supported. Reject up front, before exporting anything.

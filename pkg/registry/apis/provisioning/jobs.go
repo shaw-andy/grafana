@@ -39,6 +39,7 @@ type jobsConnector struct {
 	clients               resources.ClientFactory
 	folderMetadataEnabled bool
 	perfTestingEnabled    func(ctx context.Context) bool
+	allowedTargets        []provisioning.SyncTargetType
 }
 
 func NewJobsConnector(
@@ -50,6 +51,7 @@ func NewJobsConnector(
 	clients resources.ClientFactory,
 	folderMetadataEnabled bool,
 	perfTestingEnabled func(ctx context.Context) bool,
+	allowedTargets []provisioning.SyncTargetType,
 ) *jobsConnector {
 	return &jobsConnector{
 		repoGetter:            repoGetter,
@@ -60,6 +62,7 @@ func NewJobsConnector(
 		clients:               clients,
 		folderMetadataEnabled: folderMetadataEnabled,
 		perfTestingEnabled:    perfTestingEnabled,
+		allowedTargets:        allowedTargets,
 	}
 }
 
@@ -460,6 +463,10 @@ func (c *jobsConnector) authorizeResourceJob(ctx context.Context, repo repositor
 }
 
 func (c *jobsConnector) authorizeMigrateJob(ctx context.Context, repo repository.Repository, cfg *provisioning.Repository, spec provisioning.JobSpec) error {
+	if err := repository.ValidateMigrationSyncTarget(c.allowedTargets, cfg.Spec.Sync.Target); err != nil {
+		return err
+	}
+
 	if spec.Migrate == nil {
 		return nil
 	}

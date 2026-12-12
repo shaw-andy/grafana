@@ -21,6 +21,7 @@ type Migrator interface {
 
 type MigrationWorker struct {
 	unifiedMigrator Migrator
+	allowedTargets  []provisioning.SyncTargetType
 }
 
 func NewMigrationWorkerFromUnified(unifiedMigrator Migrator) *MigrationWorker {
@@ -33,6 +34,13 @@ func NewMigrationWorker(unifiedMigrator Migrator) *MigrationWorker {
 	return &MigrationWorker{
 		unifiedMigrator: unifiedMigrator,
 	}
+}
+
+// WithAllowedTargets sets the server's allowed sync targets. Process refuses a
+// repository whose target is outside this list before running the migration.
+func (w *MigrationWorker) WithAllowedTargets(allowed []provisioning.SyncTargetType) *MigrationWorker {
+	w.allowedTargets = allowed
+	return w
 }
 
 func (w *MigrationWorker) IsSupported(ctx context.Context, job provisioning.Job) bool {
@@ -63,6 +71,10 @@ func (w *MigrationWorker) Process(ctx context.Context, repo repository.Repositor
 		}
 		span.End()
 	}()
+
+	if err := repository.ValidateMigrationSyncTarget(w.allowedTargets, cfg.Spec.Sync.Target); err != nil {
+		return err
+	}
 
 	progress.SetTotal(ctx, 10) // will show a progress bar
 	rw, ok := repo.(repository.ReaderWriter)
