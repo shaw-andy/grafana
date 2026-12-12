@@ -9,6 +9,7 @@ import {
   PluginType,
 } from '@grafana/data';
 
+import { installSandboxReactHtmlGuard, SandboxHtmlBoundary } from './sandboxReactHtml';
 import { type SandboxPluginMeta, type SandboxedPluginObject } from './types';
 import { isSandboxedPluginObject } from './utils';
 
@@ -39,6 +40,8 @@ export async function sandboxPluginComponents(
     // we should monitor these cases. There should not be any plugins without a plugin export loaded inside the sandbox
     return pluginExports;
   }
+
+  installSandboxReactHtmlGuard();
 
   const pluginObject = await Promise.resolve(pluginExports.plugin);
 
@@ -121,7 +124,9 @@ const withSandboxWrapper = <P extends object>(
         data-plugin-sandbox={pluginMeta.id}
         style={{ height: pluginMeta.type === PluginType.app || pluginMeta.type === PluginType.panel ? '100%' : 'auto' }}
       >
-        <WrappedComponent {...props} />
+        <SandboxHtmlBoundary>
+          <WrappedComponent {...props} />
+        </SandboxHtmlBoundary>
       </div>
     );
   });
