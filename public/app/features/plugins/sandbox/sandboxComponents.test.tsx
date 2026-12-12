@@ -124,7 +124,16 @@ describe('sandboxed plugin raw HTML committed by host React', () => {
   });
 
   test('datasource component markup does not run in the viewer page', async () => {
-    const keys = ['QueryEditor', 'ConfigEditor', 'QueryEditorHelp', 'ExploreQueryField'] as const;
+    const keys = [
+      'QueryEditor',
+      'ConfigEditor',
+      'QueryEditorHelp',
+      'ExploreQueryField',
+      'ExploreMetricsQueryField',
+      'ExploreLogsQueryField',
+      'MetadataInspector',
+      'ErrorsAndNoticesInspector',
+    ] as const;
     const components = Object.fromEntries(keys.map((key) => [key, RawHtml]));
     const loaded = await sandboxPlugin({ components }, meta(PluginType.datasource));
     for (const key of keys) {
