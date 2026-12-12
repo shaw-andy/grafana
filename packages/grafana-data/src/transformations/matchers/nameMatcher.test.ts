@@ -44,7 +44,7 @@ describe('Field Name by Regexp Matcher', () => {
     });
     const config = {
       id: FieldMatcherID.byRegexp,
-      options: '/\\b(?:\\S+?\\.)+\\S+\\b$/',
+      options: '/\\b\\S+\\.\\S+\\b$/',
     };
 
     const matcher = getFieldMatcher(config);

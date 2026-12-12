@@ -29,8 +29,121 @@ export function stringStartsAsRegEx(str: string): boolean {
   return str[0] === '/';
 }
 
+export const MAX_REGEX_PATTERN_LENGTH = 1000;
+
+interface RegexGroupScan {
+  repeats: boolean;
+  alternates: boolean;
+}
+
+const BACKREFERENCE = 'backreference';
+
+/**
+ * Saved patterns run on the browser main thread against query results, so a pattern that can
+ * backtrack exponentially freezes the tab. Reject the shapes that cause it: a repeated group that
+ * itself contains repetition or alternation, e.g. `(a+)+`, `(a|a)*`, `(.*x){20}`, and repeated
+ * backreferences.
+ */
+export function assertBoundedRegexSource(source: string): void {
+  if (source.length > MAX_REGEX_PATTERN_LENGTH) {
+    throw new Error(`Regular expression is longer than ${MAX_REGEX_PATTERN_LENGTH} characters.`);
+  }
+
+  const stack: RegexGroupScan[] = [{ repeats: false, alternates: false }];
+  let quantifiable: RegexGroupScan | typeof BACKREFERENCE | 'atom' | null = null;
+
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+    const top = stack[stack.length - 1];
+
+    if (char === '\\') {
+      const next = source[i + 1] ?? '';
+      quantifiable = /[1-9]/.test(next) || next === 'k' ? BACKREFERENCE : 'atom';
+      i++;
+      continue;
+    }
+
+    if (char === '[') {
+      i++;
+      while (i < source.length && source[i] !== ']') {
+        if (source[i] === '\\') {
+          i++;
+        }
+        i++;
+      }
+      quantifiable = 'atom';
+      continue;
+    }
+
+    if (char === '(') {
+      stack.push({ repeats: false, alternates: false });
+      if (source[i + 1] === '?') {
+        const prefix = source.slice(i + 1).match(/^\?(?::|=|!|<=|<!|<[^>]*>)/);
+        if (prefix) {
+          i += prefix[0].length;
+        }
+      }
+      quantifiable = null;
+      continue;
+    }
+
+    if (char === ')') {
+      if (stack.length > 1) {
+        const group = stack.pop()!;
+        const parent = stack[stack.length - 1];
+        parent.repeats = parent.repeats || group.repeats;
+        parent.alternates = parent.alternates || group.alternates;
+        quantifiable = group;
+      } else {
+        quantifiable = 'atom';
+      }
+      continue;
+    }
+
+    if (char === '|') {
+      top.alternates = true;
+      quantifiable = null;
+      continue;
+    }
+
+    let repeats: boolean | undefined;
+    if (char === '*' || char === '+') {
+      repeats = true;
+    } else if (char === '?') {
+      repeats = false;
+    } else if (char === '{') {
+      const braces = source.slice(i).match(/^\{(\d+)(,(\d*))?\}/);
+      if (braces) {
+        const max = braces[2] === undefined ? Number(braces[1]) : braces[3] === '' ? Infinity : Number(braces[3]);
+        repeats = max > 1;
+        i += braces[0].length - 1;
+      }
+    }
+
+    if (repeats === undefined) {
+      quantifiable = 'atom';
+      continue;
+    }
+
+    if (repeats) {
+      if (
+        quantifiable === BACKREFERENCE ||
+        (quantifiable !== null && quantifiable !== 'atom' && (quantifiable.repeats || quantifiable.alternates))
+      ) {
+        throw new Error('Regular expression repeats a group that already repeats or alternates.');
+      }
+      top.repeats = true;
+    }
+    if (source[i + 1] === '?') {
+      i++;
+    }
+    quantifiable = null;
+  }
+}
+
 export function stringToJsRegex(str: string): RegExp {
   if (!stringStartsAsRegEx(str)) {
+    assertBoundedRegexSource(str);
     return new RegExp(`^${str}$`);
   }
 
@@ -40,6 +153,7 @@ export function stringToJsRegex(str: string): RegExp {
     throw new Error(`'${str}' is not a valid regular expression.`);
   }
 
+  assertBoundedRegexSource(match[1]);
   return new RegExp(match[1], match[2]);
 }
 

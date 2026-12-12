@@ -28,13 +28,14 @@ const extRegExp: FieldExtractor = {
       try {
         regex = stringToJsRegex(options.regExp!);
       } catch (error) {
+        regex = null;
         if (error instanceof Error) {
           console.warn(error.message);
         }
       }
     }
 
-    return (v: string) => v.match(regex)?.groups;
+    return (v: string) => (regex ? v.match(regex)?.groups : undefined);
   },
 };
 

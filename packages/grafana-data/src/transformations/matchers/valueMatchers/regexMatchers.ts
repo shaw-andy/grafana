@@ -1,3 +1,4 @@
+import { assertBoundedRegexSource } from '../../../text/string';
 import { type Field } from '../../../types/dataFrame';
 import { type ValueMatcherInfo } from '../../../types/transformations';
 import { ValueMatcherID } from '../ids';
@@ -9,6 +10,7 @@ const regexValueMatcher: ValueMatcherInfo<BasicValueMatcherOptions<string>> = {
   name: 'Regex',
   description: 'Match when field value is matching regex.',
   get: (options) => {
+    assertBoundedRegexSource(options.value);
     const regex = new RegExp(options.value);
 
     return (valueIndex: number, field: Field) => {
