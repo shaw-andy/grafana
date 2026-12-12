@@ -51,15 +51,24 @@ func (s *Service) Add(ctx context.Context, username, IPAddress string) error {
 		return nil
 	}
 
-	_, err := s.store.CreateLoginAttempt(ctx, CreateLoginAttemptCommand{
-		Username:  strings.ToLower(username),
+	key, err := s.attemptKey(ctx, username)
+	if err != nil {
+		return err
+	}
+
+	_, err = s.store.CreateLoginAttempt(ctx, CreateLoginAttemptCommand{
+		Username:  key,
 		IPAddress: IPAddress,
 	})
 	return err
 }
 
 func (s *Service) Reset(ctx context.Context, username string) error {
-	return s.store.DeleteLoginAttempts(ctx, DeleteLoginAttemptsCommand{strings.ToLower(username)})
+	key, err := s.attemptKey(ctx, username)
+	if err != nil {
+		return err
+	}
+	return s.store.DeleteLoginAttempts(ctx, DeleteLoginAttemptsCommand{key})
 }
 
 func (s *Service) Validate(ctx context.Context, username string) (bool, error) {
@@ -67,8 +76,13 @@ func (s *Service) Validate(ctx context.Context, username string) (bool, error) {
 		return true, nil
 	}
 
+	key, err := s.attemptKey(ctx, username)
+	if err != nil {
+		return false, err
+	}
+
 	loginAttemptCountQuery := GetUserLoginAttemptCountQuery{
-		Username: strings.ToLower(username),
+		Username: key,
 		Since:    time.Now().Add(-loginAttemptsWindow),
 	}
 
@@ -82,6 +96,25 @@ func (s *Service) Validate(ctx context.Context, username string) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// attemptKey returns the identifier attempts are counted under. Every login and
+// email that authenticates the same account maps to that account's login, so
+// they all share one attempt budget.
+func (s *Service) attemptKey(ctx context.Context, username string) (string, error) {
+	username = strings.ToLower(username)
+	if username == "" {
+		return username, nil
+	}
+
+	login, found, err := s.store.GetUserLogin(ctx, username)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return username, nil
+	}
+	return strings.ToLower(login), nil
 }
 
 func (s *Service) ValidateIPAddress(ctx context.Context, IPAddress string) (bool, error) {
