@@ -27,7 +27,7 @@ func NewGMSClient(cfg *setting.Cfg, httpClient *http.Client) (Client, error) {
 	return &gmsClientImpl{
 		cfg:        cfg,
 		log:        log.New(logPrefix),
-		httpClient: httpClient,
+		httpClient: cloudmigration.SameHostRedirectsOnly(httpClient),
 	}, nil
 }
 
@@ -231,6 +231,11 @@ func (c *gmsClientImpl) CreatePresignedUploadUrl(ctx context.Context, session cl
 		return "", fmt.Errorf("unmarshalling create upload url response: %w", err)
 	}
 
+	if err := c.validateUploadURL(session.ClusterSlug, result.UploadUrl); err != nil {
+		c.log.Error("rejecting upload url returned by gms", "err", err.Error())
+		return "", fmt.Errorf("invalid upload url: %w", err)
+	}
+
 	return result.UploadUrl, nil
 }
 
@@ -306,21 +311,90 @@ func (c *gmsClientImpl) populateHeaderMetadata(req *http.Request) {
 	req.Header.Set("X-IS-ENTERPRISE", strconv.FormatBool(cfg.IsEnterprise))
 }
 
-func (c *gmsClientImpl) buildURL(clusterSlug, path string) (string, error) {
+// pinnedBase returns the base URL of the migration service for clusterSlug and
+// the scheme and host that every request for that session must use.
+func (c *gmsClientImpl) pinnedBase(clusterSlug string) (baseURL, scheme, host string, err error) {
+	if err := cloudmigration.ValidateClusterSlug(clusterSlug); err != nil {
+		return "", "", "", err
+	}
+
 	domain := c.cfg.CloudMigration.GMSDomain
-	baseURL := fmt.Sprintf("https://cms-%s.%s/cloud-migrations", clusterSlug, domain)
 
 	// Override the host if we are configuring it with a scheme prefix.
-	if strings.HasPrefix(domain, "http://") || strings.HasPrefix(domain, "https://") {
-		baseURL = domain
+	if hasSchemeOverride(domain) {
+		parsed, err := url.Parse(domain)
+		if err != nil || parsed.Host == "" {
+			return "", "", "", fmt.Errorf("invalid GMS domain")
+		}
+		return domain, parsed.Scheme, parsed.Host, nil
+	}
+
+	host = fmt.Sprintf("cms-%s.%s", clusterSlug, domain)
+	return "https://" + host + "/cloud-migrations", "https", host, nil
+}
+
+func (c *gmsClientImpl) buildURL(clusterSlug, path string) (string, error) {
+	baseURL, scheme, host, err := c.pinnedBase(clusterSlug)
+	if err != nil {
+		return "", fmt.Errorf("building url: %w", err)
 	}
 
 	parsed, err := url.Parse(baseURL + path)
 	if err != nil {
 		return "", fmt.Errorf("building url: %w", err)
 	}
+	if parsed.Scheme != scheme || parsed.Host != host || parsed.User != nil {
+		return "", fmt.Errorf("building url: url does not point at the migration service host")
+	}
 
 	return parsed.String(), nil
+}
+
+// validateUploadURL accepts an upload URL only when it points at the session's
+// migration service host or an AWS S3 endpoint, which is where presigned
+// snapshot uploads are sent. Hosts under the GMS domain are not trusted in
+// general because customer stacks are served from that domain too.
+func (c *gmsClientImpl) validateUploadURL(clusterSlug, uploadURL string) error {
+	_, scheme, host, err := c.pinnedBase(clusterSlug)
+	if err != nil {
+		return err
+	}
+
+	parsed, err := url.Parse(uploadURL)
+	if err != nil {
+		return fmt.Errorf("parsing upload url")
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("upload url must not contain credentials")
+	}
+	if parsed.Scheme == scheme && parsed.Host == host {
+		return nil
+	}
+	// With a scheme-prefixed domain the operator chose the GMS host directly
+	// (local and test setups), and that GMS decides where uploads go.
+	if hasSchemeOverride(c.cfg.CloudMigration.GMSDomain) {
+		return nil
+	}
+
+	if parsed.Scheme != "https" || (parsed.Port() != "" && parsed.Port() != "443") {
+		return fmt.Errorf("upload url must use https")
+	}
+	if !isS3Host(strings.ToLower(parsed.Hostname())) {
+		return fmt.Errorf("upload url host is not allowed")
+	}
+	return nil
+}
+
+func hasSchemeOverride(domain string) bool {
+	return strings.HasPrefix(domain, "http://") || strings.HasPrefix(domain, "https://")
+}
+
+func isS3Host(hostname string) bool {
+	if !strings.HasSuffix(hostname, ".amazonaws.com") {
+		return false
+	}
+	return strings.HasPrefix(hostname, "s3.") || strings.HasPrefix(hostname, "s3-") ||
+		strings.Contains(hostname, ".s3.") || strings.Contains(hostname, ".s3-")
 }
 
 // handleGMSErrors parses the error message from GMS and translates it to an appropriate error message
