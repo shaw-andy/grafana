@@ -3202,6 +3202,15 @@ func (b *bleveIndex) buildTextQuery(searchrequest *bleve.SearchRequest, req *res
 		req.Query = q + "*"
 	}
 
+	if strings.Contains(req.Query, "*") {
+		pattern, ok := boundedWildcardPattern(req.Query)
+		if ok {
+			req.Query = pattern
+		} else {
+			req.Query = strings.TrimSpace(stripWildcards(req.Query))
+		}
+	}
+
 	if len(req.Query) <= 1 {
 		return nil
 	}
@@ -3556,6 +3565,13 @@ func (b *bleveIndex) getSortFields(req *resourcepb.ResourceSearchRequest) []stri
 const (
 	lowerCase            = "phrase"
 	whitespaceCharacters = " \t\r\n"
+
+	// Caps on caller-supplied wildcard patterns. Bleve compiles a wildcard into an
+	// automaton whose build and match cost grows with the pattern length and with
+	// the number of '*' and '?' operators, so larger patterns are searched as plain
+	// text instead.
+	maxWildcardPatternLength = 128
+	maxWildcardOperators     = 8
 )
 
 // checkSortCapability holds a sort to what the field declares. A field that is
@@ -3983,11 +3999,48 @@ func splitTermCharacters(value string) string {
 }
 
 // fieldWildcardQuery builds a wildcard query against one concrete Bleve field.
+// Patterns too long to compile cheaply are matched as plain text instead.
 func fieldWildcardQuery(key string, value string) query.Query {
+	pattern, ok := boundedWildcardPattern(value)
+	if !ok {
+		return fieldMatchQuery(key, stripWildcards(value))
+	}
+	if pattern == "*" {
+		return bleve.NewMatchAllQuery()
+	}
 	// wildcard query is expensive - should be used with caution
-	q := bleve.NewWildcardQuery(value)
+	q := bleve.NewWildcardQuery(pattern)
 	q.SetField(key)
 	return q
+}
+
+// boundedWildcardPattern collapses runs of '*' (which match the same strings as
+// a single '*') and reports whether the result is small enough to run as a Bleve
+// wildcard query.
+func boundedWildcardPattern(pattern string) (string, bool) {
+	if strings.Contains(pattern, "**") {
+		var sb strings.Builder
+		sb.Grow(len(pattern))
+		prevStar := false
+		for _, r := range pattern {
+			if r == '*' && prevStar {
+				continue
+			}
+			prevStar = r == '*'
+			sb.WriteRune(r)
+		}
+		pattern = sb.String()
+	}
+	if len(pattern) > maxWildcardPatternLength {
+		return pattern, false
+	}
+	return pattern, strings.Count(pattern, "*")+strings.Count(pattern, "?") <= maxWildcardOperators
+}
+
+// stripWildcards replaces Bleve wildcard metacharacters with spaces so the text
+// can be searched without compiling an automaton.
+func stripWildcards(value string) string {
+	return strings.NewReplacer("*", " ", "?", " ").Replace(value)
 }
 
 // fieldMatchQuery builds an analyzed match query against one concrete Bleve field.
