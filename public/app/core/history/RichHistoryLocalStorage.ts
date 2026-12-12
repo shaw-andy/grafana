@@ -20,6 +20,14 @@ import {
 export const RICH_HISTORY_KEY = 'grafana.explore.richHistory';
 export const MAX_HISTORY_ITEMS = 10000;
 
+/**
+ * Query history may contain credentials and filters typed by the user, so every user of the
+ * browser gets their own key. The unscoped RICH_HISTORY_KEY is never read: its owner is unknown.
+ */
+export function getRichHistoryKey(userKey: string): string {
+  return `${RICH_HISTORY_KEY}.${userKey}`;
+}
+
 export type RichHistoryLocalStorageDTO = {
   // works as an unique identifier
   ts: number;
@@ -33,8 +41,14 @@ export type RichHistoryLocalStorageDTO = {
  * Local storage implementation for Rich History. It keeps all entries in browser's local storage.
  */
 export default class RichHistoryLocalStorage implements RichHistoryStorage {
-  public static getLocalStorageUsageInBytes(): number {
-    const richHistory: RichHistoryLocalStorageDTO[] = store.get(RICH_HISTORY_KEY) || '';
+  private readonly storageKey: string;
+
+  constructor(userKey: string) {
+    this.storageKey = getRichHistoryKey(userKey);
+  }
+
+  public getLocalStorageUsageInBytes(): number {
+    const richHistory: RichHistoryLocalStorageDTO[] = store.get(this.storageKey) || '';
     // each character is 2 bytes
     return richHistory.length * 2;
   }
@@ -43,7 +57,7 @@ export default class RichHistoryLocalStorage implements RichHistoryStorage {
    * Return history entries based on provided filters, perform migration and clean up entries not matching retention policy.
    */
   async getRichHistory(filters: RichHistorySearchFilters) {
-    const allQueries = await Promise.all(getRichHistoryDTOs().map(fromDTO));
+    const allQueries = await Promise.all(getRichHistoryDTOs(this.storageKey).map(fromDTO));
     const queries = filters.starred ? allQueries.filter((q) => q.starred === true) : allQueries;
 
     const timeFilter: [number, number] | undefined =
@@ -68,7 +82,7 @@ export default class RichHistoryLocalStorage implements RichHistoryStorage {
     };
 
     const newRichHistoryQueryDTO = await toDTO(richHistoryQuery);
-    const currentRichHistoryDTOs = cleanUp(getRichHistoryDTOs());
+    const currentRichHistoryDTOs = cleanUp(getRichHistoryDTOs(this.storageKey));
 
     /* Compare queries of a new query and last saved queries. If they are the same, (except selected properties,
      * which can be different) don't save it in rich history.
@@ -95,7 +109,7 @@ export default class RichHistoryLocalStorage implements RichHistoryStorage {
 
     while (!saved && saveRetriesLeft >= 0) {
       try {
-        store.setObject(RICH_HISTORY_KEY, updatedHistory);
+        store.setObject(this.storageKey, updatedHistory);
         saved = true;
       } catch (error) {
         await this.trackLocalStorageUsage('Failed to save rich history to local storage', {
@@ -136,22 +150,22 @@ export default class RichHistoryLocalStorage implements RichHistoryStorage {
   }
 
   async deleteAll() {
-    store.delete(RICH_HISTORY_KEY);
+    store.delete(this.storageKey);
   }
 
   async deleteRichHistory(id: string) {
     const ts = parseInt(id, 10);
-    const richHistory: RichHistoryLocalStorageDTO[] = store.getObject(RICH_HISTORY_KEY, []);
+    const richHistory: RichHistoryLocalStorageDTO[] = store.getObject(this.storageKey, []);
     const updatedHistory = richHistory.filter((query) => query.ts !== ts);
-    store.setObject(RICH_HISTORY_KEY, updatedHistory);
+    store.setObject(this.storageKey, updatedHistory);
   }
 
   async updateStarred(id: string, starred: boolean) {
-    return updateRichHistory(id, (richHistoryDTO) => (richHistoryDTO.starred = starred));
+    return updateRichHistory(this.storageKey, id, (richHistoryDTO) => (richHistoryDTO.starred = starred));
   }
 
   async updateComment(id: string, comment: string) {
-    return updateRichHistory(id, (richHistoryDTO) => (richHistoryDTO.comment = comment));
+    return updateRichHistory(this.storageKey, id, (richHistoryDTO) => (richHistoryDTO.comment = comment));
   }
 
   async getSettings() {
@@ -191,7 +205,7 @@ export default class RichHistoryLocalStorage implements RichHistoryStorage {
         })
       ).total || -1;
 
-    const allQueriesSizeInBytes = RichHistoryLocalStorage.getLocalStorageUsageInBytes();
+    const allQueriesSizeInBytes = this.getLocalStorageUsageInBytes();
 
     const totalLocalStorageSize = calculateTotalLocalStorageSize();
 
@@ -209,11 +223,12 @@ export default class RichHistoryLocalStorage implements RichHistoryStorage {
 }
 
 function updateRichHistory(
+  storageKey: string,
   id: string,
   updateCallback: (richHistoryDTO: RichHistoryLocalStorageDTO) => void
 ): Promise<RichHistoryQuery> {
   const ts = parseInt(id, 10);
-  const richHistoryDTOs: RichHistoryLocalStorageDTO[] = store.getObject(RICH_HISTORY_KEY, []);
+  const richHistoryDTOs: RichHistoryLocalStorageDTO[] = store.getObject(storageKey, []);
   const richHistoryDTO = find(richHistoryDTOs, { ts });
 
   if (!richHistoryDTO) {
@@ -222,7 +237,7 @@ function updateRichHistory(
 
   updateCallback(richHistoryDTO);
 
-  store.setObject(RICH_HISTORY_KEY, richHistoryDTOs);
+  store.setObject(storageKey, richHistoryDTOs);
   return fromDTO(richHistoryDTO);
 }
 
@@ -267,8 +282,8 @@ export function cleanUpUnstarredQuery(
   return { queriesToKeep, limitExceeded };
 }
 
-function getRichHistoryDTOs(): RichHistoryLocalStorageDTO[] {
-  const richHistory: RichHistoryLocalStorageDTO[] = store.getObject(RICH_HISTORY_KEY, []);
+function getRichHistoryDTOs(storageKey: string): RichHistoryLocalStorageDTO[] {
+  const richHistory: RichHistoryLocalStorageDTO[] = store.getObject(storageKey, []);
   return migrateRichHistory(richHistory);
 }
 

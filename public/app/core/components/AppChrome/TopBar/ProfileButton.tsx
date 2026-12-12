@@ -7,6 +7,7 @@ import { t } from '@grafana/i18n';
 import { config, renderLimitedComponents } from '@grafana/runtime';
 import { Dropdown, Menu, MenuItem, ToolbarButton, useStyles2 } from '@grafana/ui';
 import { SETUPGUIDE_PLUGIN_ID } from 'app/core/constants';
+import { clearBrowserQueryHistory, getQueryHistoryUserKey } from 'app/core/history/clearBrowserQueryHistory';
 import { contextSrv } from 'app/core/services/context_srv';
 import { usePluginComponents } from 'app/features/plugins/extensions/usePluginComponents';
 
@@ -61,6 +62,7 @@ export function ProfileButton({ profileNode, onToggleKioskMode }: Props) {
             <Menu.Divider />
             <MenuItem
               url={`${config.appSubUrl}/logout`}
+              onClick={() => clearBrowserQueryHistory(getQueryHistoryUserKey(contextSrv.user))}
               label={t('nav.sign-out.title', 'Sign out')}
               icon="arrow-from-right"
               target={'_self'}

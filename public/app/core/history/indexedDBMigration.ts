@@ -6,7 +6,7 @@ import { getDataSourceInstanceSettings } from '@grafana/runtime/unstable';
 import { DEFAULT_RICH_HISTORY_SETTINGS } from 'app/core/utils/richHistoryTypes';
 
 import type { IndexedDBMigrationAccess } from './RichHistoryIndexedDBStorage';
-import { RICH_HISTORY_KEY, type RichHistoryLocalStorageDTO } from './RichHistoryLocalStorage';
+import { type RichHistoryLocalStorageDTO } from './RichHistoryLocalStorage';
 import { RICH_HISTORY_SETTING_KEYS } from './richHistoryLocalStorageUtils';
 
 const METADATA_MIGRATION_COMPLETE = 'migrationComplete';
@@ -148,7 +148,7 @@ async function runMigration(indexedDBStorage: IndexedDBMigrationAccess): Promise
   await indexedDBStorage.setMetadata(METADATA_MIGRATION_ATTEMPTS, attemptNumber);
 
   // 3. Read localStorage data
-  const rawData: unknown[] = store.getObject(RICH_HISTORY_KEY, []);
+  const rawData: unknown[] = store.getObject(indexedDBStorage.localStorageKey, []);
   const hasLocalStorageData = rawData && rawData.length > 0;
   const hasRemoteData = config.queryHistoryEnabled === true;
 

@@ -11,6 +11,7 @@ import {
 } from 'app/core/utils/richHistoryTypes';
 import type { RichHistoryQuery } from 'app/types/explore';
 
+import { getRichHistoryKey } from './RichHistoryLocalStorage';
 import {
   type default as RichHistoryStorage,
   type RichHistoryResults,
@@ -19,7 +20,7 @@ import {
 } from './RichHistoryStorage';
 import { migrateToIndexedDB } from './indexedDBMigration';
 
-const DB_NAME = 'grafana-query-history';
+export const LEGACY_DB_NAME = 'grafana-query-history';
 const DB_VERSION = 1;
 const QUERIES_STORE = 'queries';
 const SETTINGS_STORE = 'settings';
@@ -27,6 +28,11 @@ const METADATA_STORE = 'metadata';
 
 const DEFAULT_ITEM_COUNT_WARNING_THRESHOLD = 50_000;
 const MS_PER_DAY = 86_400_000;
+
+/** One database per user of the browser; see getRichHistoryKey for why. */
+export function getQueryHistoryDBName(userKey: string): string {
+  return `${LEGACY_DB_NAME}.${userKey}`;
+}
 
 /**
  * Schema stored in IndexedDB. Booleans are stored as 0/1 for indexing.
@@ -102,6 +108,7 @@ function matchesSearchFilter(query: RichHistoryQuery, searchFilter: string): boo
 
 /** Exposed only for migration — not part of the RichHistoryStorage contract. */
 export interface IndexedDBMigrationAccess {
+  readonly localStorageKey: string;
   getDB(): Promise<IDBPDatabase<QueryHistoryDBSchema>>;
   getMetadata(key: string): Promise<unknown>;
   setMetadata(key: string, value: unknown): Promise<void>;
@@ -111,13 +118,17 @@ export interface IndexedDBMigrationAccess {
 export default class RichHistoryIndexedDBStorage implements RichHistoryStorage, IndexedDBMigrationAccess {
   private static readonly CLEANUP_INTERVAL_MS = 3_600_000; // 1 hour
 
+  readonly localStorageKey: string;
+  private readonly dbName: string;
   private dbPromise: Promise<IDBPDatabase<QueryHistoryDBSchema>>;
   private migrationPromise: Promise<void> | undefined;
   private lastCleanupTime = 0;
   private readonly itemCountWarningThreshold: number;
   private itemCountWarningReported = false;
 
-  constructor(itemCountWarningThreshold = DEFAULT_ITEM_COUNT_WARNING_THRESHOLD) {
+  constructor(userKey: string, itemCountWarningThreshold = DEFAULT_ITEM_COUNT_WARNING_THRESHOLD) {
+    this.dbName = getQueryHistoryDBName(userKey);
+    this.localStorageKey = getRichHistoryKey(userKey);
     this.itemCountWarningThreshold = itemCountWarningThreshold;
     this.dbPromise = this.initDB();
   }
@@ -135,7 +146,7 @@ export default class RichHistoryIndexedDBStorage implements RichHistoryStorage, 
   }
 
   private async initDB(): Promise<IDBPDatabase<QueryHistoryDBSchema>> {
-    return openDB<QueryHistoryDBSchema>(DB_NAME, DB_VERSION, {
+    const db = await openDB<QueryHistoryDBSchema>(this.dbName, DB_VERSION, {
       upgrade(db) {
         // Queries store
         const queryStore = db.createObjectStore(QUERIES_STORE, { keyPath: 'id' });
@@ -149,6 +160,9 @@ export default class RichHistoryIndexedDBStorage implements RichHistoryStorage, 
         db.createObjectStore(METADATA_STORE);
       },
     });
+    // Release the connection so sign-out can delete this database.
+    db.addEventListener('versionchange', () => db.close());
+    return db;
   }
 
   getDB(): Promise<IDBPDatabase<QueryHistoryDBSchema>> {
