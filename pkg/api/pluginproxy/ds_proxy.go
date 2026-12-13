@@ -42,6 +42,10 @@ var (
 // appended to the data proxy User-Agent when forward_user_agent is enabled.
 const maxForwardedUserAgentLen = 255
 
+// maxUnauthorizedBodyLogLen is the maximum number of bytes of a data source's
+// 401 response body that are read and logged.
+const maxUnauthorizedBodyLogLen = 1 << 10
+
 type HTTPContext struct {
 	Req  *http.Request
 	Resp http.ResponseWriter
@@ -139,12 +143,14 @@ func (proxy *DataSourceProxy) HandleRequest() {
 
 	modifyResponse := func(resp *http.Response) error {
 		if resp.StatusCode == 401 {
-			// The data source rejected the request as unauthorized, convert to 400 (bad request)
-			body, err := io.ReadAll(resp.Body)
+			// The data source rejected the request as unauthorized, convert to 400 (bad request).
+			// Only a bounded prefix is read for logging; the upstream controls the body size
+			// and the remainder is dropped by closing rather than draining it.
+			body, err := io.ReadAll(io.LimitReader(resp.Body, maxUnauthorizedBodyLogLen))
+			_ = resp.Body.Close()
 			if err != nil {
 				return fmt.Errorf("failed to read data source response body: %w", err)
 			}
-			_ = resp.Body.Close()
 
 			ctxLogger := proxyErrorLogger.FromContext(resp.Request.Context())
 			ctxLogger.Info("Authentication to data source failed", "body", string(body), "statusCode",
