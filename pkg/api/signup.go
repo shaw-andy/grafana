@@ -103,9 +103,13 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 		OrgName:  form.OrgName,
 	}
 
-	// verify email
+	// Without a verified signup code nothing ties the caller to form.Email, so
+	// pending invites for that address must not be applied or touched.
+	var verifiedSignup *tempuser.TempUserDTO
 	if hs.Cfg.VerifyEmailEnabled {
-		if ok, rsp := hs.verifyUserSignUpEmail(c.Req.Context(), form.Email, form.Code); !ok {
+		var rsp response.Response
+		verifiedSignup, rsp = hs.verifyUserSignUpEmail(c.Req.Context(), form.Email, form.Code)
+		if verifiedSignup == nil {
 			return rsp
 		}
 		createUserCmd.EmailVerified = true
@@ -128,24 +132,24 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 		return response.Error(http.StatusInternalServerError, "Failed to publish event", err)
 	}
 
-	// mark temp user as completed
-	if ok, rsp := hs.updateTempUserStatus(c.Req.Context(), form.Code, tempuser.TmpUserCompleted); !ok {
-		return rsp
-	}
-
-	// check for pending invites
-	invitesQuery := tempuser.GetTempUsersQuery{Email: form.Email, Status: tempuser.TmpUserInvitePending}
-	invitesQueryResult, err := hs.tempUserService.GetTempUsersQuery(c.Req.Context(), &invitesQuery)
-	if err != nil {
-		return response.Error(http.StatusInternalServerError, "Failed to query database for invites", err)
-	}
-
 	apiResponse := util.DynMap{"message": "User sign up completed successfully", "code": "redirect-to-landing-page"}
-	for _, invite := range invitesQueryResult {
-		if ok, rsp := hs.applyUserInvite(c.Req.Context(), usr, invite, false); !ok {
+	if verifiedSignup != nil {
+		if ok, rsp := hs.updateTempUserStatus(c.Req.Context(), verifiedSignup.Code, tempuser.TmpUserCompleted); !ok {
 			return rsp
 		}
-		apiResponse["code"] = "redirect-to-select-org"
+
+		invitesQuery := tempuser.GetTempUsersQuery{Email: verifiedSignup.Email, Status: tempuser.TmpUserInvitePending}
+		invitesQueryResult, err := hs.tempUserService.GetTempUsersQuery(c.Req.Context(), &invitesQuery)
+		if err != nil {
+			return response.Error(http.StatusInternalServerError, "Failed to query database for invites", err)
+		}
+
+		for _, invite := range invitesQueryResult {
+			if ok, rsp := hs.applyUserInvite(c.Req.Context(), usr, invite, false); !ok {
+				return rsp
+			}
+			apiResponse["code"] = "redirect-to-select-org"
+		}
 	}
 
 	err = hs.loginUserWithUser(usr, c)
@@ -158,21 +162,30 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 	return response.JSON(http.StatusOK, apiResponse)
 }
 
-func (hs *HTTPServer) verifyUserSignUpEmail(ctx context.Context, email string, code string) (bool, response.Response) {
+// verifyUserSignUpEmail returns the pending signup record for code, or nil and an
+// error response. Invite codes and already used signup codes are rejected.
+func (hs *HTTPServer) verifyUserSignUpEmail(ctx context.Context, email string, code string) (*tempuser.TempUserDTO, response.Response) {
+	if code == "" || email == "" {
+		return nil, response.Error(http.StatusNotFound, "Invalid email verification code", nil)
+	}
+
 	query := tempuser.GetTempUserByCodeQuery{Code: code}
 
 	queryResult, err := hs.tempUserService.GetTempUserByCode(ctx, &query)
 	if err != nil {
 		if errors.Is(err, tempuser.ErrTempUserNotFound) {
-			return false, response.Error(http.StatusNotFound, "Invalid email verification code", nil)
+			return nil, response.Error(http.StatusNotFound, "Invalid email verification code", nil)
 		}
-		return false, response.Error(http.StatusInternalServerError, "Failed to read temp user", err)
+		return nil, response.Error(http.StatusInternalServerError, "Failed to read temp user", err)
 	}
 
 	tempUser := queryResult
-	if tempUser.Email != email {
-		return false, response.Error(http.StatusNotFound, "Email verification code does not match email", nil)
+	if tempUser.Status != tempuser.TmpUserSignUpStarted {
+		return nil, response.Error(http.StatusNotFound, "Invalid email verification code", nil)
+	}
+	if tempUser.Email == "" || tempUser.Email != email {
+		return nil, response.Error(http.StatusNotFound, "Email verification code does not match email", nil)
 	}
 
-	return true, nil
+	return tempUser, nil
 }
