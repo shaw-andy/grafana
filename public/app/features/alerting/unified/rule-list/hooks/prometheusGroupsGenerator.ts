@@ -125,21 +125,52 @@ interface GroupsNextPageOptions {
   groupNextToken?: string;
 }
 
+// The continuation token comes from the rules API of a data source, which we don't control.
+// Without these guards a server can keep the page requesting forever.
+export const MAX_GROUP_PAGES = 1000;
+
+export class GroupsPaginationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GroupsPaginationError';
+  }
+}
+
 // Generator lazily provides groups one by one only when needed
 // This might look a bit complex but it allows us to have one API for paginated and non-paginated Prometheus data sources
 // For unpaginated data sources we fetch everything in one go
 // For paginated we fetch the next page when needed
-async function* genericGroupsGenerator<TGroup>(
+export async function* genericGroupsGenerator<TGroup>(
   fetchGroups: (options: GroupsNextPageOptions) => Promise<PromRulesResponse<TGroup>>
 ) {
   let response = await fetchGroups({ groupNextToken: undefined });
-  yield response.data.groups;
+  let pagesFetched = 1;
+  const seenTokens = new Set<string>();
 
-  let lastToken: string | undefined = response.data?.groupNextToken;
+  while (true) {
+    const groups = response.data?.groups ?? [];
+    const nextToken = response.data?.groupNextToken;
 
-  while (lastToken) {
-    response = await fetchGroups({ groupNextToken: lastToken });
-    yield response.data.groups;
-    lastToken = response.data?.groupNextToken;
+    if (!nextToken) {
+      yield groups;
+      return;
+    }
+
+    if (groups.length === 0) {
+      throw new GroupsPaginationError('Rules API returned an empty page with a continuation token');
+    }
+
+    yield groups;
+
+    if (seenTokens.has(nextToken)) {
+      throw new GroupsPaginationError('Rules API returned a continuation token that was already used');
+    }
+    if (pagesFetched >= MAX_GROUP_PAGES) {
+      throw new GroupsPaginationError(`Rules API returned more than ${MAX_GROUP_PAGES} pages`);
+    }
+
+    seenTokens.add(nextToken);
+    response = await fetchGroups({ groupNextToken: nextToken });
+    pagesFetched += 1;
   }
 }
