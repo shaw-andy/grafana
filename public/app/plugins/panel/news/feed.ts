@@ -1,8 +1,30 @@
 import { parseAtomFeed } from './atom';
 import { parseRSSFeed } from './rss';
 
+// The feed URL is user-editable panel config, so it must never be able to target
+// Grafana's own routes with the viewer's session (e.g. logout or org switch).
+export function getExternalFeedUrl(url: string): string {
+  let parsed: URL;
+  try {
+    // No base URL: relative and scheme-relative addresses are rejected.
+    parsed = new URL(url.trim());
+  } catch {
+    throw new Error('Feed URL must be an absolute http or https URL');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Feed URL must be an absolute http or https URL');
+  }
+
+  if (parsed.origin === window.location.origin) {
+    throw new Error('Feed URL must not point to this Grafana server');
+  }
+
+  return parsed.href;
+}
+
 async function fetchFeedText(url: string) {
-  const rsp = await fetch(url);
+  const rsp = await fetch(getExternalFeedUrl(url), { credentials: 'omit' });
   const txt = await rsp.text();
   return txt;
 }
