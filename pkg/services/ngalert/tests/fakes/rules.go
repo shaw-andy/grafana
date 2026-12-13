@@ -756,6 +756,40 @@ func (f *RuleStore) ListDeletedRules(_ context.Context, orgID int64) ([]*models.
 	return f.Deleted[orgID], nil
 }
 
+func (f *RuleStore) ListDeletedRuleNamespaces(_ context.Context, orgID int64) ([]string, error) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	defer func() {
+		f.RecordedOps = append(f.RecordedOps, GenericRecordedQuery{Name: "ListDeletedRuleNamespaces", Params: []any{orgID}})
+	}()
+	if err := f.Hook(orgID); err != nil {
+		return nil, err
+	}
+	set := make(map[string]struct{})
+	for _, rule := range f.Deleted[orgID] {
+		set[rule.NamespaceUID] = struct{}{}
+	}
+	return slices.Collect(maps.Keys(set)), nil
+}
+
+func (f *RuleStore) ListDeletedRulesInNamespaces(_ context.Context, orgID int64, namespaceUIDs []string) ([]*models.AlertRule, error) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	defer func() {
+		f.RecordedOps = append(f.RecordedOps, GenericRecordedQuery{Name: "ListDeletedRulesInNamespaces", Params: []any{orgID, namespaceUIDs}})
+	}()
+	if err := f.Hook(orgID); err != nil {
+		return nil, err
+	}
+	result := make([]*models.AlertRule, 0)
+	for _, rule := range f.Deleted[orgID] {
+		if slices.Contains(namespaceUIDs, rule.NamespaceUID) {
+			result = append(result, rule)
+		}
+	}
+	return result, nil
+}
+
 // applyPluginOriginFilter filters rules based on the presence of the __grafana_origin label.
 func applyPluginOriginFilter(rules []*models.AlertRule, filter models.PluginOriginFilter) []*models.AlertRule {
 	if filter == models.PluginOriginFilterNone {

@@ -1328,6 +1328,8 @@ func SortAlertRulesByGroupIndex(rules []AlertRule) {
 const (
 	QuotaTargetSrv quota.TargetSrv = "ngalert"
 	QuotaTarget    quota.Target    = "alert_rule"
+	// QuotaTargetDeleted counts deleted alert rules retained for restore.
+	QuotaTargetDeleted quota.Target = "deleted_alert_rule"
 )
 
 type ruleKeyContextKey struct{}

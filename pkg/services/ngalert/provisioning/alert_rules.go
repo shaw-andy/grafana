@@ -428,38 +428,32 @@ func (service *AlertRuleService) GetAlertRuleVersions(ctx context.Context, user 
 // GetDeletedAlertRules returns rules that have been soft-deleted in the user's organization.
 // The result is filtered to namespaces the user can access when they don't have blanket read access.
 func (service *AlertRuleService) GetDeletedAlertRules(ctx context.Context, user identity.Requester) ([]*models.AlertRule, error) {
-	rules, err := service.ruleStore.ListDeletedRules(ctx, user.GetOrgID())
-	if err != nil {
-		return nil, err
-	}
-
 	canReadAll, err := service.authz.CanReadAllRules(ctx, user)
 	if err != nil {
 		return nil, err
 	}
 	if canReadAll {
-		return rules, nil
+		return service.ruleStore.ListDeletedRules(ctx, user.GetOrgID())
 	}
 
-	// Filter to namespaces the user can read rules in. Deleted rules retain their last known
+	// Resolve the readable namespaces before loading any rule body, so deleted rules in folders
+	// the user cannot read are never read from the database. Deleted rules retain their last known
 	// namespace UID, so we use the same folder-access check used by ListAlertRules.
-	allowed := make(map[string]bool)
-	filtered := rules[:0]
-	for _, r := range rules {
-		ns := r.NamespaceUID
-		access, ok := allowed[ns]
-		if !ok {
-			access, err = service.authz.HasAccessInFolder(ctx, user, models.NewNamespaceUID(ns))
-			if err != nil {
-				return nil, err
-			}
-			allowed[ns] = access
+	namespaces, err := service.ruleStore.ListDeletedRuleNamespaces(ctx, user.GetOrgID())
+	if err != nil {
+		return nil, err
+	}
+	allowed := make([]string, 0, len(namespaces))
+	for _, ns := range namespaces {
+		access, err := service.authz.HasAccessInFolder(ctx, user, models.NewNamespaceUID(ns))
+		if err != nil {
+			return nil, err
 		}
 		if access {
-			filtered = append(filtered, r)
+			allowed = append(allowed, ns)
 		}
 	}
-	return filtered, nil
+	return service.ruleStore.ListDeletedRulesInNamespaces(ctx, user.GetOrgID(), allowed)
 }
 
 // CreateAlertRule creates a new alert rule. For normal rule groups, this function will ignore any
