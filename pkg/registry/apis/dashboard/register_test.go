@@ -66,6 +66,7 @@ func TestDashboardAPIBuilder_Validate(t *testing.T) {
 		deletionOptions    metav1.DeleteOptions
 		managerAnnotations map[string]string
 		getError           error
+		serviceIdentity    bool
 		checkRan           bool
 		expectedError      bool
 	}{
@@ -146,19 +147,39 @@ func TestDashboardAPIBuilder_Validate(t *testing.T) {
 			expectedError:   false,
 		},
 		{
-			name: "should not run the check for delete if grace period is set to 0",
+			name: "should block deletion of provisioned dashboard when client sets grace period to 0",
 			inputObj: &dashv1.Dashboard{
 				Spec:       common.Unstructured{},
 				TypeMeta:   metav1.TypeMeta{Kind: "Dashboard"},
 				ObjectMeta: metav1.ObjectMeta{Name: "test"},
 			},
 			deletionOptions: metav1.DeleteOptions{GracePeriodSeconds: &zeroInt64},
+			managerAnnotations: map[string]string{
+				utils.AnnoKeyManagerKind:     string(utils.ManagerKindClassicFP), //nolint:staticcheck
+				utils.AnnoKeyManagerIdentity: "some-provisioner",
+			},
+			checkRan:      true,
+			expectedError: true,
+		},
+		{
+			name: "should not run the check for delete by the service identity",
+			inputObj: &dashv1.Dashboard{
+				Spec:       common.Unstructured{},
+				TypeMeta:   metav1.TypeMeta{Kind: "Dashboard"},
+				ObjectMeta: metav1.ObjectMeta{Name: "test"},
+			},
+			deletionOptions: metav1.DeleteOptions{GracePeriodSeconds: &zeroInt64},
+			serviceIdentity: true,
 			checkRan:        false,
 			expectedError:   false,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			if tt.serviceIdentity {
+				ctx = identity.WithServiceIdentityContext(ctx, 1)
+			}
 			mockHandler := &mockK8sHandler{}
 			if tt.checkRan {
 				if tt.getError != nil {
@@ -171,7 +192,7 @@ func TestDashboardAPIBuilder_Validate(t *testing.T) {
 			b := &DashboardsAPIBuilder{
 				dashboardK8sClient: mockHandler,
 			}
-			err := b.Validate(context.Background(), admission.NewAttributesRecord(
+			err := b.Validate(ctx, admission.NewAttributesRecord(
 				tt.inputObj,
 				nil,
 				dashv1.DashboardResourceInfo.GroupVersionKind(),
