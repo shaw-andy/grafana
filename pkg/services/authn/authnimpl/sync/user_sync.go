@@ -196,6 +196,9 @@ func (s *UserSync) ValidateUserProvisioningHook(ctx context.Context, currentIden
 	log := s.log.FromContext(ctx).New("auth_module", currentIdentity.AuthenticatedBy, "auth_id", currentIdentity.AuthID)
 
 	if !currentIdentity.ClientParams.SyncUser {
+		if isLocalSignIn(currentIdentity) {
+			return s.validateLocalSignInProvisioning(ctx, currentIdentity)
+		}
 		return nil
 	}
 
@@ -246,6 +249,50 @@ func (s *UserSync) ValidateUserProvisioningHook(ctx context.Context, currentIden
 
 	// Reject non-provisioned users if configured to do so
 	if effectiveReject {
+		log.Error("Failed to authenticate user, user is not provisioned")
+		return errUserNotProvisioned.Errorf("user is not provisioned")
+	}
+
+	return nil
+}
+
+// isLocalSignIn reports whether the identity comes from a Grafana password (login form or
+// basic auth) or an existing session cookie. These never sync the user from an external
+// provider, so the provisioning restriction has to be enforced against the stored user.
+func isLocalSignIn(id *authn.Identity) bool {
+	if !id.IsIdentityType(claims.TypeUser) {
+		return false
+	}
+	return id.AuthenticatedBy == login.PasswordAuthModule || id.SessionToken != nil
+}
+
+func (s *UserSync) validateLocalSignInProvisioning(ctx context.Context, currentIdentity *authn.Identity) error {
+	log := s.log.FromContext(ctx).New("auth_module", currentIdentity.AuthenticatedBy, "id", currentIdentity.ID)
+
+	if !s.shouldRejectNonProvisionedUsers(ctx, currentIdentity) {
+		return nil
+	}
+
+	if s.skipProvisioningValidation(ctx, currentIdentity) {
+		return nil
+	}
+
+	ctx, span := s.tracer.Start(ctx, "user.sync.validateLocalSignInProvisioning")
+	defer span.End()
+
+	userID, err := currentIdentity.GetInternalID()
+	if err != nil {
+		log.Error("Failed to parse user id for provisioning validation", "error", err)
+		return errUnableToRetrieveUser.Errorf("unable to retrieve user for validation")
+	}
+
+	usr, err := s.userService.GetByID(ctx, &user.GetUserByIDQuery{ID: userID})
+	if err != nil || usr == nil {
+		log.Error("Failed to fetch user for provisioning validation", "error", err)
+		return errUnableToRetrieveUser.Errorf("unable to retrieve user for validation")
+	}
+
+	if !usr.IsProvisioned {
 		log.Error("Failed to authenticate user, user is not provisioned")
 		return errUserNotProvisioned.Errorf("user is not provisioned")
 	}
