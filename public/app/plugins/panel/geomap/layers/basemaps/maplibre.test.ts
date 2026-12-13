@@ -55,12 +55,78 @@ describe('maplibre basemap', () => {
 
   it('fetches the default style URL when no config url is set', async () => {
     await initLayer({ config: {} });
-    expect(fetch).toHaveBeenCalledWith(DEFAULT_STYLE_URL);
+    expect(fetch).toHaveBeenCalledWith(DEFAULT_STYLE_URL, { credentials: 'omit' });
   });
 
   it('fetches the configured style URL when one is provided', async () => {
     const url = 'https://tiles.example.com/style.json';
     await initLayer({ config: { url } });
-    expect(fetch).toHaveBeenCalledWith(url);
+    expect(fetch).toHaveBeenCalledWith(url, { credentials: 'omit' });
+  });
+
+  it.each([
+    '/logout',
+    '/profile/switch-org/2',
+    `${window.location.origin}/logout`,
+    `//${window.location.host}/logout`,
+    `  ${window.location.origin.toUpperCase()}/logout`,
+    'data:application/json,{}',
+  ])('does not request %s', async (url) => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await initLayer({ config: { url } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(applyMock).not.toHaveBeenCalled();
+  });
+
+  it('reads the saved style URL once', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    let reads = 0;
+    const config = {
+      get url() {
+        reads += 1;
+        return reads === 1 ? 'https://tiles.example.com/style.json' : '/logout';
+      },
+    };
+    await initLayer({ config });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toBe(1);
+    expect(fetch).toHaveBeenCalledWith('https://tiles.example.com/style.json', { credentials: 'omit' });
+  });
+
+  it('passes mapbox:// style URLs to ol-mapbox-style without fetching them directly', async () => {
+    await initLayer({ config: { url: 'mapbox://styles/mapbox/streets-v12', accessToken: 'test-token' } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(applyMock).toHaveBeenCalledWith(expect.anything(), 'mapbox://styles/mapbox/streets-v12', expect.anything());
+  });
+
+  describe('resources referenced by the style', () => {
+    async function getTransformRequest() {
+      await initLayer({ config: { url: 'https://tiles.example.com/style.json' } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const options = applyMock.mock.calls[0][2];
+      return options.transformRequest;
+    }
+
+    it.each(['Sprite', 'SpriteImage', 'Source', 'Glyphs', 'GeoJSON', 'Tiles'])(
+      'blocks %s requests to this Grafana origin',
+      async (resourceType) => {
+        const transformRequest = await getTransformRequest();
+        const result = await transformRequest(`${window.location.origin}/logout`, resourceType);
+        expect(result).toBeInstanceOf(Response);
+        expect(result.ok).toBe(false);
+      }
+    );
+
+    it('loads external resources without credentials', async () => {
+      const transformRequest = await getTransformRequest();
+      const result = transformRequest('https://tiles.example.com/sprite.json', 'Sprite');
+      expect(result).toBeInstanceOf(Request);
+      expect(result.credentials).toBe('omit');
+      expect(transformRequest('https://tiles.example.com/1/2/3.png', 'Tiles')).toBe(
+        'https://tiles.example.com/1/2/3.png'
+      );
+    });
   });
 });

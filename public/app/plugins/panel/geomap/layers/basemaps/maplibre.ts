@@ -2,6 +2,7 @@ import LayerGroup from 'ol/layer/Group';
 import { apply } from 'ol-mapbox-style';
 
 import { type MapLayerRegistryItem } from '@grafana/data';
+import { config } from '@grafana/runtime';
 
 // MapLibre Style Specification constants
 const LAYER_TYPE_BACKGROUND = 'background';
@@ -22,9 +23,52 @@ const defaultMaplibreConfig: MaplibreConfig = {
  * Saved panel options are only ever partial, so fill in the gaps once here and let everything
  * downstream work with a complete config.
  */
-function resolveMaplibreConfig(config: Partial<MaplibreConfig> = {}): MaplibreConfig {
-  return { ...config, url: config.url || defaultMaplibreConfig.url };
+function resolveMaplibreConfig(saved: Partial<MaplibreConfig> = {}): MaplibreConfig {
+  const { url, accessToken } = saved;
+  return { url: url || defaultMaplibreConfig.url, accessToken };
 }
+
+function grafanaOrigins(): Set<string> {
+  const origins = new Set([window.location.origin]);
+  try {
+    origins.add(new URL(config.appUrl).origin);
+  } catch {}
+  return origins;
+}
+
+/**
+ * The style URL and everything the style references are chosen by whoever saved the panel, so a
+ * request to Grafana itself (e.g. /logout) would run with the viewer's session. Only resources on
+ * other http(s) origins are loaded.
+ */
+function isExternalHttpUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url, window.location.href);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  return !grafanaOrigins().has(parsed.origin);
+}
+
+function isMapboxStyleUrl(url: string): boolean {
+  return /^mapbox:\/\//i.test(url.trim());
+}
+
+const transformRequest = (url: string, resourceType: string): Request | string | Promise<Response> => {
+  if (!isExternalHttpUrl(url)) {
+    // A plain Response is ignored for sprite images, which then load the original URL; a Promise is honored everywhere.
+    return Promise.resolve(new Response(null, { status: 403, statusText: 'Blocked' }));
+  }
+  if (resourceType === 'Tiles') {
+    // Raster tiles are loaded through <img> when given a string; keep that so tile servers without CORS work.
+    return url;
+  }
+  return new Request(url, { credentials: 'omit' });
+};
 
 const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
   id: 'maplibre',
@@ -37,6 +81,7 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
   create: async (_map, options) => ({
     init: () => {
       const cfg = resolveMaplibreConfig(options.config);
+      const styleUrl = cfg.url;
       const layerOpacity = options.opacity ?? 1;
       const noRepeat = options.noRepeat ?? false;
       const layer = new LayerGroup({
@@ -58,10 +103,18 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
 
       // Handle async operations in the background
       const loadStyle = async () => {
+        if (isMapboxStyleUrl(styleUrl)) {
+          await tryFallbackApply();
+          return;
+        }
+        if (!isExternalHttpUrl(styleUrl)) {
+          console.warn(`MapLibre style URL must be an absolute http(s) URL on another host: ${styleUrl}`);
+          return;
+        }
         try {
-          const res = await fetch(cfg.url);
+          const res = await fetch(styleUrl, { credentials: 'omit' });
           if (!res.ok) {
-            console.warn(`Failed to load MapLibre style from ${cfg.url}: ${res.status} ${res.statusText}`);
+            console.warn(`Failed to load MapLibre style from ${styleUrl}: ${res.status} ${res.statusText}`);
             // Try fallback approach
             await tryFallbackApply();
             return;
@@ -79,7 +132,7 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
             }
           }
 
-          await apply(layer, style, { styleUrl: cfg.url, accessToken: cfg.accessToken });
+          await apply(layer, style, { styleUrl, accessToken: cfg.accessToken, transformRequest });
           applyNoRepeat();
         } catch (error) {
           console.warn('Failed to parse or apply MapLibre style JSON:', error);
@@ -90,7 +143,7 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
 
       const tryFallbackApply = async () => {
         try {
-          await apply(layer, cfg.url, { accessToken: cfg.accessToken });
+          await apply(layer, styleUrl, { accessToken: cfg.accessToken, transformRequest });
           applyNoRepeat();
         } catch (fallbackError) {
           console.warn('Failed to load MapLibre style from both JSON and direct URL approaches:', fallbackError);
