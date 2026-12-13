@@ -18,7 +18,9 @@ import (
 	"github.com/grafana/grafana/pkg/services/quota"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/util"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
@@ -191,11 +193,61 @@ func (s *CorrelationsK8sService) CreateCorrelation(ctx context.Context, cmd Crea
 	return *legacyCorr, nil
 }
 
+// getWritableCorrelation loads the stored correlation and refuses it unless it originates from sourceUID,
+// the datasource the caller was authorized to write, and is not provisioned.
+func (s *CorrelationsK8sService) getWritableCorrelation(ctx context.Context, uid string, sourceUID string, orgID int64) (*unstructured.Unstructured, error) {
+	if sourceUID == "" {
+		return nil, ErrSourceDataSourceDoesNotExists
+	}
+
+	stored, err := s.k8sClient.Get(ctx, uid, orgID, v1.GetOptions{}, "")
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, ErrCorrelationNotFound
+		}
+		return nil, err
+	}
+
+	correlation, err := convertUnstructuredToCorrelation(*stored)
+	if err != nil {
+		return nil, err
+	}
+	if correlation.UID != uid || correlation.OrgID != orgID || correlation.SourceUID != sourceUID {
+		return nil, ErrCorrelationNotFound
+	}
+	if correlation.Provisioned {
+		return nil, ErrCorrelationReadOnly
+	}
+	return stored, nil
+}
+
 func (s *CorrelationsK8sService) DeleteCorrelation(ctx context.Context, cmd DeleteCorrelationCommand) error {
-	return s.k8sClient.Delete(ctx, cmd.UID, cmd.OrgId, v1.DeleteOptions{})
+	stored, err := s.getWritableCorrelation(ctx, cmd.UID, cmd.SourceUID, cmd.OrgId)
+	if err != nil {
+		return err
+	}
+
+	// The delete is addressed by name only, so pin it to the object that was checked above.
+	opts := v1.DeleteOptions{}
+	if objUID, rv := stored.GetUID(), stored.GetResourceVersion(); objUID != "" || rv != "" {
+		opts.Preconditions = &v1.Preconditions{}
+		if objUID != "" {
+			opts.Preconditions.UID = &objUID
+		}
+		if rv != "" {
+			opts.Preconditions.ResourceVersion = &rv
+		}
+	}
+
+	return s.k8sClient.Delete(ctx, cmd.UID, cmd.OrgId, opts)
 }
 
 func (s *CorrelationsK8sService) UpdateCorrelation(ctx context.Context, cmd UpdateCorrelationCommand) (Correlation, error) {
+	stored, err := s.getWritableCorrelation(ctx, cmd.UID, cmd.SourceUID, cmd.OrgId)
+	if err != nil {
+		return Correlation{}, err
+	}
+
 	correlation := Correlation{
 		UID:       cmd.UID,
 		OrgID:     cmd.OrgId,
@@ -235,6 +287,7 @@ func (s *CorrelationsK8sService) UpdateCorrelation(ctx context.Context, cmd Upda
 	if err != nil {
 		return Correlation{}, err
 	}
+	unstructCorr.SetResourceVersion(stored.GetResourceVersion())
 
 	returnedUnstructCorr, err := s.k8sClient.Update(ctx, unstructCorr, cmd.OrgId, v1.UpdateOptions{})
 	if err != nil {

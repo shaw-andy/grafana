@@ -123,7 +123,7 @@ func (s CorrelationsService) deleteCorrelation(ctx context.Context, cmd DeleteCo
 			foundSourceUID = cmd.SourceUID
 		}
 
-		deletedCount, err := session.Delete(&Correlation{UID: cmd.UID, SourceUID: foundSourceUID})
+		deletedCount, err := session.Delete(&Correlation{UID: cmd.UID, SourceUID: foundSourceUID, OrgID: cmd.OrgId})
 
 		if err != nil {
 			return err
@@ -219,7 +219,7 @@ func (s CorrelationsService) updateCorrelation(ctx context.Context, cmd UpdateCo
 		}
 
 		updateCount, err := session.
-			Where("uid = ? AND source_uid = ?", correlation.UID, correlation.SourceUID).
+			Where("uid = ? AND source_uid = ? AND org_id = ?", correlation.UID, correlation.SourceUID, correlation.OrgID).
 			Limit(1).
 			Omit("source_type", "target_type").
 			Update(correlation)
@@ -235,7 +235,7 @@ func (s CorrelationsService) updateCorrelation(ctx context.Context, cmd UpdateCo
 		// there is no great way to ensure the target UID is deleted with the update above, so we do it in a small separate update
 		if cmd.Type != nil && *cmd.Type == external {
 			_, err = session.
-				Where("uid = ? AND source_uid = ?", correlation.UID, correlation.SourceUID).
+				Where("uid = ? AND source_uid = ? AND org_id = ?", correlation.UID, correlation.SourceUID, correlation.OrgID).
 				Table("correlation").
 				Update(map[string]interface{}{"target_uid": nil})
 			if err != nil {
