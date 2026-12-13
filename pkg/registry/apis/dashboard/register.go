@@ -612,8 +612,37 @@ func (b *DashboardsAPIBuilder) validateDelete(ctx context.Context, a admission.A
 	if managed && mgr.Kind == utils.ManagerKindClassicFP { //nolint:staticcheck
 		return apierrors.NewBadRequest(dashboards.ErrDashboardCannotDeleteProvisionedDashboard.Reason)
 	}
+	if isEditLocked(ctx, mgr, managed) {
+		return apierrors.NewBadRequest(dashboards.ErrDashboardCannotDeleteProvisionedDashboard.Reason)
+	}
 
 	return nil
+}
+
+// checkManagerAllowsEdits rejects writes to a dashboard whose stored manager disallows edits,
+// matching the legacy /api save handler. The stored object decides, so a request cannot unlock
+// the dashboard by changing or removing the manager annotations it sends.
+func checkManagerAllowsEdits(ctx context.Context, stored utils.GrafanaMetaAccessor) error {
+	mgr, managed := stored.GetManagerProperties()
+	if isEditLocked(ctx, mgr, managed) {
+		return apierrors.NewBadRequest(dashboards.ErrDashboardCannotSaveProvisionedDashboard.Reason)
+	}
+	return nil
+}
+
+// isEditLocked reports whether the caller may not modify a resource with these stored manager
+// properties. Unknown kinds are treated as unmanaged, as unified storage does. Repository-managed
+// resources are excluded because unified storage routes their writes through the provisioning
+// API, which enforces its own rules. Internal service identities (such as the file provisioner)
+// keep write access so they can apply the managed source.
+func isEditLocked(ctx context.Context, mgr utils.ManagerProperties, managed bool) bool {
+	if !managed || mgr.AllowsEdits {
+		return false
+	}
+	if mgr.Kind == utils.ManagerKindUnknown || mgr.Kind == utils.ManagerKindRepo {
+		return false
+	}
+	return !identity.IsServiceIdentity(ctx)
 }
 
 // validateCreate validates dashboard creation
@@ -706,6 +735,10 @@ func (b *DashboardsAPIBuilder) validateUpdate(ctx context.Context, a admission.A
 	newAccessor, err := utils.MetaAccessor(newDashObj)
 	if err != nil {
 		return fmt.Errorf("error getting new dash meta accessor: %w", err)
+	}
+
+	if err := checkManagerAllowsEdits(ctx, oldAccessor); err != nil {
+		return err
 	}
 
 	// storage will set it to the previous value if not set
