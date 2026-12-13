@@ -1360,6 +1360,32 @@ func TestUserSync_ValidateUserProvisioningHook(t *testing.T) {
 			expectedErr: errUnableToRetrieveUser.Errorf("unable to retrieve user for validation"),
 		},
 		{
+			desc: "it should reject the identity when no local user exists yet",
+			userSyncServiceSetup: func() *UserSync {
+				userSyncService := initUserSyncService()
+				userSyncService.rejectNonProvisionedUsers = true
+				userSyncService.isUserProvisioningEnabled = true
+				userSyncService.userService = &usertest.FakeUserService{ExpectedError: user.ErrUserNotFound}
+				userSyncService.authInfoService = &authinfotest.FakeService{ExpectedError: user.ErrUserNotFound}
+				return userSyncService
+			},
+			identity: &authn.Identity{
+				AuthenticatedBy: login.LDAPAuthModule,
+				AuthID:          "1",
+				Login:           "new-user",
+				Email:           "new-user@example.com",
+				ClientParams: authn.ClientParams{
+					SyncUser:    true,
+					AllowSignUp: true,
+					LookUpParams: login.UserLookupParams{
+						Login: new("new-user"),
+						Email: new("new-user@example.com"),
+					},
+				},
+			},
+			expectedErr: errUserNotProvisioned,
+		},
+		{
 			desc: "it should fail to validate the provisioned user.ExternalUID with the identity.ExternalUID - empty ExternalUID",
 			userSyncServiceSetup: func() *UserSync {
 				userSyncService := initUserSyncService()
