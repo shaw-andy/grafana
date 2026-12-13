@@ -34,6 +34,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/stats"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/setting"
+	"github.com/grafana/grafana/pkg/util"
 )
 
 // ContextSessionKey is used as key to save values in `context.Context`
@@ -188,7 +189,7 @@ func (ss *SQLStore) Run(ctx context.Context) error {
 // If default org and user creation is enabled, it will be ensured they exist in the database.
 func (ss *SQLStore) Reset() error {
 	if ss.dbCfg.EnsureDefaultOrgAndUser {
-		return ss.ensureMainOrgAndAdminUser(false)
+		return ss.ensureMainOrgAndAdminUser(false, false)
 	}
 	return nil
 }
@@ -222,7 +223,20 @@ func (ss *SQLStore) GetSqlxSession() *session.SessionDB {
 	return ss.sqlxsession
 }
 
-func (ss *SQLStore) ensureMainOrgAndAdminUser(test bool) error {
+// shippedAdminPassword is the security.admin_password value in conf/defaults.ini.
+// It is public, so it must never become the initial admin's password.
+const shippedAdminPassword = "admin"
+
+const generatedAdminPasswordLength = 24
+
+func isShippedAdminPassword(password string) bool {
+	return strings.TrimSpace(password) == "" || strings.EqualFold(strings.TrimSpace(password), shippedAdminPassword)
+}
+
+// ensureMainOrgAndAdminUser seeds the main org and the initial admin. Unless
+// keepConfiguredPassword is set, which only test harnesses do, an unset or shipped
+// security.admin_password is replaced with a random one.
+func (ss *SQLStore) ensureMainOrgAndAdminUser(test bool, keepConfiguredPassword bool) error {
 	ctx := context.Background()
 	err := ss.WithTransactionalDbSession(ctx, func(sess *DBSession) error {
 		ss.log.Debug("Ensuring main org and admin user exist")
@@ -245,16 +259,30 @@ func (ss *SQLStore) ensureMainOrgAndAdminUser(test bool) error {
 		if !ss.cfg.DisableInitAdminCreation {
 			ss.log.Debug("Creating default admin user")
 
+			password := ss.cfg.AdminPassword
+			generated := false
+			if !keepConfiguredPassword && isShippedAdminPassword(password) {
+				var err error
+				if password, err = util.GetRandomString(generatedAdminPasswordLength); err != nil {
+					return fmt.Errorf("failed to generate initial admin password: %w", err)
+				}
+				generated = true
+			}
+
 			if _, err := ss.createUser(ctx, sess, user.CreateUserCommand{
 				Login:    ss.cfg.AdminUser,
 				Email:    ss.cfg.AdminEmail,
-				Password: user.Password(ss.cfg.AdminPassword),
+				Password: user.Password(password),
 				IsAdmin:  true,
 			}); err != nil {
 				return fmt.Errorf("failed to create admin user: %w", err)
 			}
 
 			ss.log.Info("Created default admin", "user", ss.cfg.AdminUser)
+			if generated {
+				ss.log.Warn("security.admin_password is unset or still the shipped default, so a random password was generated for the initial admin. It is shown only once; change it after signing in.",
+					"user", ss.cfg.AdminUser, "password", password)
+			}
 		}
 
 		ss.log.Debug("Creating default org", "name", mainOrgName)

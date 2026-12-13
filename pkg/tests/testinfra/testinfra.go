@@ -42,6 +42,7 @@ import (
 	"github.com/grafana/grafana/pkg/storage/legacysql"
 	"github.com/grafana/grafana/pkg/storage/unified/resource"
 	"github.com/grafana/grafana/pkg/storage/unified/sql"
+	"github.com/grafana/grafana/pkg/util"
 	"github.com/grafana/grafana/pkg/util/testutil"
 
 	// Registers the OSS dependency-injection entrypoints (server.InitializeForTest etc.)
@@ -148,6 +149,7 @@ func StartGrafanaEnvWithManualCleanup(t *testing.T, grafDir, cfgPath string) (st
 
 	env, err := server.InitializeForTest(ctx, t, t, cfg, serverOpts, apiServerOpts)
 	require.NoError(t, err)
+	restoreConfiguredAdminPassword(t, env)
 
 	require.NotNil(t, env.Cfg)
 	dbSec, err := env.Cfg.Raw.GetSection("database")
@@ -250,6 +252,26 @@ func StartGrafanaEnvWithManualCleanup(t *testing.T, grafDir, cfgPath string) (st
 	t.Logf("Grafana is listening on %s", addr)
 
 	return addr, env, testDB, cleanup
+}
+
+// restoreConfiguredAdminPassword sets the seeded admin's password back to
+// security.admin_password, because first startup replaces the shipped value with a
+// random one and these tests sign in with the configured credentials.
+func restoreConfiguredAdminPassword(t *testing.T, env *server.TestEnv) {
+	t.Helper()
+	if env.Cfg.DisableInitAdminCreation || env.Cfg.AdminPassword == "" {
+		return
+	}
+	var admin user.User
+	has, err := env.SQLStore.GetEngine().Where("login = ?", env.Cfg.AdminUser).Get(&admin)
+	require.NoError(t, err)
+	if !has {
+		return
+	}
+	encoded, err := util.EncodePassword(env.Cfg.AdminPassword, admin.Salt)
+	require.NoError(t, err)
+	_, err = env.SQLStore.GetEngine().Exec("UPDATE "+env.SQLStore.GetDialect().Quote("user")+" SET password = ? WHERE id = ?", encoded, admin.ID)
+	require.NoError(t, err)
 }
 
 // CreateGrafDir creates the Grafana directory.

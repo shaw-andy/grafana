@@ -327,7 +327,7 @@ func SeedDefaultOrgAndUser(tb TestingTB, store *SQLStore) {
 	tb.Helper()
 
 	applySeedConfigDefaults(store.cfg)
-	if err := store.ensureMainOrgAndAdminUser(false); err != nil {
+	if err := store.ensureMainOrgAndAdminUser(false, true); err != nil {
 		tb.Fatalf("failed to seed default org and user: %v", err)
 		panic("unreachable")
 	}
