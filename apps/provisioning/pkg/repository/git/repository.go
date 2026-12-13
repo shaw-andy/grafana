@@ -67,7 +67,10 @@ func NewRepository(
 	metrics *repository.OperationMetrics,
 	clientMetrics *ClientMetrics,
 ) (GitRepository, error) {
-	opts := []options.Option{options.WithCapabilityNegotiation()}
+	opts := []options.Option{
+		options.WithCapabilityNegotiation(),
+		options.WithHTTPClient(repository.NewOutboundHTTPClient()),
+	}
 	if gitConfig.SkipGitSuffix {
 		opts = append(opts, options.WithoutGitSuffix())
 	}

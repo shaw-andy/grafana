@@ -8,6 +8,7 @@ import (
 	"github.com/google/go-github/v82/github"
 	"golang.org/x/oauth2"
 
+	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	common "github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
 )
 
@@ -57,12 +58,14 @@ func (r *Factory) New(ctx context.Context, ghToken common.RawSecureValue, opts .
 		return NewClient(ghClient), nil
 	}
 
-	httpClient := &http.Client{}
+	httpClient := repository.NewOutboundHTTPClient()
 	if !ghToken.IsZero() {
-		tokenSrc := oauth2.StaticTokenSource(
-			&oauth2.Token{AccessToken: string(ghToken)},
-		)
-		httpClient = oauth2.NewClient(ctx, tokenSrc)
+		httpClient.Transport = &oauth2.Transport{
+			Source: oauth2.ReuseTokenSource(nil, oauth2.StaticTokenSource(
+				&oauth2.Token{AccessToken: string(ghToken)},
+			)),
+			Base: httpClient.Transport,
+		}
 	}
 
 	ghClient := github.NewClient(httpClient)
