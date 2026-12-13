@@ -829,6 +829,14 @@ func hybridSearchResultsToSearchResults(response *resourcepb.HybridSearchRespons
 	return out
 }
 
+const (
+	// maxSearchLimit caps the hits returned in one page; larger requested limits are clamped.
+	maxSearchLimit = 500
+	// maxSearchWindow caps offset+limit, since the index collects every hit up to that point
+	// before it can skip to the requested page.
+	maxSearchWindow = 10000
+)
+
 // convertHttpSearchRequestToResourceSearchRequest create ResourceSearchRequest from query parameters.
 // Supplied function is used to get dashboards shared with user.
 // nolint:gocyclo
@@ -840,14 +848,25 @@ func convertHttpSearchRequestToResourceSearchRequest(queryParams url.Values, use
 	page := 1
 	if queryParams.Has("limit") {
 		limit, _ = strconv.Atoi(queryParams.Get("limit"))
+		if limit < 0 {
+			return nil, apierrors.NewBadRequest("limit cannot be negative")
+		}
+		limit = min(limit, maxSearchLimit)
 	}
 	if queryParams.Has("offset") {
 		offset, _ = strconv.Atoi(queryParams.Get("offset"))
-		if offset > 0 {
+		if offset > maxSearchWindow-limit {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("offset plus limit must not exceed %d", maxSearchWindow))
+		}
+		if offset > 0 && limit > 0 {
 			page = (offset / limit) + 1
 		}
 	} else if queryParams.Has("page") {
 		page, _ = strconv.Atoi(queryParams.Get("page"))
+		// Compared by division so a large page cannot overflow the multiplication below.
+		if page > 1 && limit > 0 && page-1 > (maxSearchWindow-limit)/limit {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("page times limit must not exceed %d", maxSearchWindow))
+		}
 		offset = (page - 1) * limit
 	}
 
