@@ -68,7 +68,7 @@ describe('Legacy path rewriting', () => {
     ['public/gazetteer/custom.json', `${buildPath}gazetteer/custom.json`],
   ])('rewrites "%s" to "%s"', async (legacyPath, expectedUrl) => {
     const gaz = await getGazetteer(legacyPath);
-    expect(fetch).toHaveBeenCalledWith(expectedUrl);
+    expect(fetch).toHaveBeenCalledWith(expectedUrl, { credentials: 'same-origin' });
     expect(gaz.path).toBe(expectedUrl);
   });
 
@@ -78,10 +78,54 @@ describe('Legacy path rewriting', () => {
     expect(GAZETTEER_OPTIONS.airports.path).toBe(`${buildPath}gazetteer/airports.geojson`);
   });
 
-  it('does not rewrite absolute http URLs', async () => {
+  it('fetches absolute external http URLs without credentials', async () => {
     const url = 'https://example.com/my-gazetteer.json';
     await getGazetteer(url);
-    expect(fetch).toHaveBeenCalledWith(url);
+    expect(fetch).toHaveBeenCalledWith(url, { credentials: 'omit' });
+  });
+});
+
+describe('Gazetteer path restrictions', () => {
+  beforeAll(() => {
+    jest.restoreAllMocks();
+    window.__grafana_build_path__ = `${window.location.origin}/public/build/`;
+  });
+
+  beforeEach(() => {
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: jest.fn().mockResolvedValue(geojsonObject),
+    } as unknown as Response);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['a root-relative path on this server', '/logout'],
+    ['a relative path on this server', 'logout'],
+    ['an absolute URL on this server', `${window.location.origin}/logout`],
+    ['a scheme-relative URL', `//${window.location.host}/logout`],
+    ['a backslash scheme-relative URL', `/\\${window.location.host}/logout`],
+    ['legacy gazetteer traversal', 'public/gazetteer/../../../logout'],
+    ['encoded traversal out of the gazetteer folder', '/public/build/gazetteer/%2e%2e/%2e%2e/%2e%2e/logout'],
+    ['mixed-case encoded traversal', '/public/build/gazetteer/.%2E/.%2E/.%2E/logout'],
+    ['a nested path in the gazetteer folder', '/public/build/gazetteer/sub/file.json'],
+    ['a non-http scheme', 'javascript:alert(1)'],
+    ['traversal in an external URL', 'https://example.com/a/../b.json'],
+  ])('refuses %s without fetching', async (_label, path) => {
+    const gaz = await getGazetteer(path);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(gaz.error).toBeDefined();
+    expect(gaz.find('A')).toBeUndefined();
+  });
+
+  it('loads a built-in gazetteer from the build path', async () => {
+    const gaz = await getGazetteer(GAZETTEER_OPTIONS.usaStates.path);
+    expect(fetch).toHaveBeenCalledWith(GAZETTEER_OPTIONS.usaStates.path, { credentials: 'same-origin' });
+    expect(gaz.error).toBeUndefined();
   });
 });
 
@@ -95,7 +139,7 @@ describe('Placename lookup from geojson format', () => {
   });
 
   it('can lookup by id', async () => {
-    const gaz = await getGazetteer('local');
+    const gaz = await getGazetteer(GAZETTEER_OPTIONS.countries.path);
     expect(gaz.error).toBeUndefined();
     expect(getCenterPointWGS84(gaz.find('A')?.geometry())).toMatchInlineSnapshot(`
       [
@@ -105,7 +149,7 @@ describe('Placename lookup from geojson format', () => {
     `);
   });
   it('can look up by a code', async () => {
-    const gaz = await getGazetteer('airports');
+    const gaz = await getGazetteer(GAZETTEER_OPTIONS.airports.path);
     expect(gaz.error).toBeUndefined();
     expect(getCenterPointWGS84(gaz.find('B')?.geometry())).toMatchInlineSnapshot(`
       [
@@ -116,7 +160,7 @@ describe('Placename lookup from geojson format', () => {
   });
 
   it('can look up by an id property', async () => {
-    const gaz = await getGazetteer('airports');
+    const gaz = await getGazetteer(GAZETTEER_OPTIONS.airports.path);
     expect(gaz.error).toBeUndefined();
     expect(getCenterPointWGS84(gaz.find('C')?.geometry())).toMatchInlineSnapshot(`
       [
