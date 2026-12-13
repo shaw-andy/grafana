@@ -29,12 +29,14 @@ func (t *singleTenantInstance) GetDataSourceClient(_ context.Context, _ data.Dat
 }
 
 func NewSingleTenantInstanceProvider(cfg *setting.Cfg, features featuremgmt.FeatureToggles, p plugins.Client, ctxProv *plugincontext.Provider, accessControl accesscontrol.AccessControl) clientapi.InstanceProvider {
+	mathLimit := cfg.MathExpressionMemoryLimit
 	conf := clientapi.InstanceConfigurationSettings{
 		FeatureToggles:                features,
 		SQLExpressionCellLimit:        cfg.SQLExpressionCellLimit,
 		SQLExpressionOutputCellLimit:  cfg.SQLExpressionOutputCellLimit,
 		SQLExpressionQueryLengthLimit: cfg.SQLExpressionQueryLengthLimit,
 		SQLExpressionTimeout:          cfg.SQLExpressionTimeout,
+		MathExpressionMemoryLimit:     &mathLimit,
 		ExpressionsEnabled:            cfg.ExpressionsEnabled,
 	}
 

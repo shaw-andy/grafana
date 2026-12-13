@@ -296,6 +296,7 @@ func prepareQuery(
 			SQLExpressionOutputCellLimit:  instanceConfig.SQLExpressionOutputCellLimit,
 			SQLExpressionTimeout:          instanceConfig.SQLExpressionTimeout,
 			SQLExpressionQueryLengthLimit: instanceConfig.SQLExpressionQueryLengthLimit,
+			MathExpressionMemoryLimit:     instanceConfig.GetMathExpressionMemoryLimit(),
 		},
 		nil,
 		nil,
