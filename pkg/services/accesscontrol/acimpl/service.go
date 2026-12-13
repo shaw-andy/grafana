@@ -741,7 +741,12 @@ func (s *Service) SearchUsersPermissions(ctx context.Context, usr identity.Reque
 
 	var res map[int64][]accesscontrol.Permission
 
+	canView := usersPermissionsReadFilter(usr)
+
 	if options.UserID > 0 {
+		if !canView(options.UserID) {
+			return map[int64][]accesscontrol.Permission{}, nil
+		}
 		// Reroute to the user specific implementation of search permissions
 		// because it leverages the user permission cache.
 		userPerms, err := s.SearchUserPermissions(ctx, usr.GetOrgID(), options)
@@ -780,36 +785,6 @@ func (s *Service) SearchUsersPermissions(ctx context.Context, usr identity.Reque
 			return nil, err
 		}
 
-		// helper to filter out permissions the signed in users cannot see
-		canView := func() func(userID int64) bool {
-			siuPermissions := usr.GetPermissions()
-			if len(siuPermissions) == 0 {
-				return func(_ int64) bool { return false }
-			}
-			scopes, ok := siuPermissions[accesscontrol.ActionUsersPermissionsRead]
-			if !ok {
-				return func(_ int64) bool { return false }
-			}
-
-			ids := map[int64]bool{}
-			for i := range scopes {
-				if strings.HasSuffix(scopes[i], "*") {
-					return func(_ int64) bool { return true }
-				}
-				parts := strings.Split(scopes[i], ":")
-				if len(parts) != 3 {
-					continue
-				}
-				id, err := strconv.ParseInt(parts[2], 10, 64)
-				if err != nil {
-					continue
-				}
-				ids[id] = true
-			}
-
-			return func(userID int64) bool { return ids[userID] }
-		}()
-
 		// Merge stored (DB) and basic role permissions (RAM)
 		// Assumes that all users with stored permissions have org roles
 		res = map[int64][]accesscontrol.Permission{}
@@ -840,7 +815,40 @@ func (s *Service) SearchUsersPermissions(ctx context.Context, usr identity.Reque
 		}
 	}
 
-	return s.zanzanaResolver.MergeSearch(ctx, usr, usr.GetOrgID(), options, res, s.log), nil
+	merged := s.zanzanaResolver.MergeSearch(ctx, usr, usr.GetOrgID(), options, res, s.log)
+	for userID := range merged {
+		if !canView(userID) {
+			delete(merged, userID)
+		}
+	}
+	return merged, nil
+}
+
+// usersPermissionsReadFilter returns a predicate reporting whether usr may read the
+// permissions of the given user, based on the scopes usr holds for users.permissions:read.
+func usersPermissionsReadFilter(usr identity.Requester) func(userID int64) bool {
+	scopes, ok := usr.GetPermissions()[accesscontrol.ActionUsersPermissionsRead]
+	if !ok {
+		return func(_ int64) bool { return false }
+	}
+
+	ids := map[int64]bool{}
+	for i := range scopes {
+		if strings.HasSuffix(scopes[i], "*") {
+			return func(_ int64) bool { return true }
+		}
+		parts := strings.Split(scopes[i], ":")
+		if len(parts) != 3 {
+			continue
+		}
+		id, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			continue
+		}
+		ids[id] = true
+	}
+
+	return func(userID int64) bool { return ids[userID] }
 }
 
 func (s *Service) SearchUserPermissions(ctx context.Context, orgID int64, searchOptions accesscontrol.SearchOptions) ([]accesscontrol.Permission, error) {
