@@ -179,6 +179,72 @@ func TestReverseProxy(t *testing.T) {
 		}
 	})
 
+	t.Run("Upstream redirects should not be forwarded", func(t *testing.T) {
+		for _, status := range []int{
+			http.StatusMultipleChoices,
+			http.StatusMovedPermanently,
+			http.StatusFound,
+			http.StatusSeeOther,
+			http.StatusTemporaryRedirect,
+			http.StatusPermanentRedirect,
+		} {
+			for _, location := range []string{"/logout", "//evil.example/", "https://evil.example/logout", ""} {
+				t.Run(fmt.Sprintf("status %d location %q", status, location), func(t *testing.T) {
+					upstream := newUpstreamServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						if location != "" {
+							w.Header().Set("Location", location)
+						}
+						w.Header().Set("Refresh", "0; url=/logout")
+						w.WriteHeader(status)
+						_, _ = w.Write([]byte("upstream-body"))
+					}))
+					t.Cleanup(upstream.Close)
+					rec := httptest.NewRecorder()
+					req := httptest.NewRequest(http.MethodGet, upstream.URL, nil)
+
+					rp := NewReverseProxy(log.New("test"), func(req *http.Request) {},
+						WithTransport(&http.Transport{ResponseHeaderTimeout: responseHeaderTimeout}),
+						WithModifyResponse(func(*http.Response) error { return nil }),
+					)
+					rp.ServeHTTP(rec, req)
+
+					resp := rec.Result()
+					require.Equal(t, http.StatusBadGateway, resp.StatusCode)
+					require.Empty(t, resp.Header.Values("Location"))
+					require.Empty(t, resp.Header.Values("Refresh"))
+					require.NotContains(t, rec.Body.String(), "upstream-body")
+					require.NoError(t, resp.Body.Close())
+				})
+			}
+		}
+	})
+
+	t.Run("Location and Refresh headers should be removed from forwarded responses", func(t *testing.T) {
+		for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusNotModified, http.StatusUnauthorized} {
+			t.Run(fmt.Sprintf("status %d", status), func(t *testing.T) {
+				upstream := newUpstreamServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					w.Header().Set("Location", "/logout")
+					w.Header().Set("Refresh", "0; url=/logout")
+					w.WriteHeader(status)
+				}))
+				t.Cleanup(upstream.Close)
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, upstream.URL, nil)
+
+				rp := NewReverseProxy(log.New("test"), func(req *http.Request) {},
+					WithTransport(&http.Transport{ResponseHeaderTimeout: responseHeaderTimeout}),
+				)
+				rp.ServeHTTP(rec, req)
+
+				resp := rec.Result()
+				require.Equal(t, status, resp.StatusCode)
+				require.Empty(t, resp.Header.Values("Location"))
+				require.Empty(t, resp.Header.Values("Refresh"))
+				require.NoError(t, resp.Body.Close())
+			})
+		}
+	})
+
 	t.Run("5xx response status codes should set downstream status source", func(t *testing.T) {
 		testCases := []struct {
 			status         int
