@@ -9,6 +9,7 @@ import (
 	"github.com/google/go-github/v82/github"
 	"golang.org/x/oauth2"
 
+	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	common "github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
 )
 
@@ -69,7 +70,7 @@ func (r *Factory) New(owner, repo string, ghToken common.RawSecureValue, opts ..
 		opt(&options)
 	}
 
-	httpClient := &http.Client{}
+	httpClient := repository.NewOutboundHTTPClient()
 	if r.Client != nil {
 		client := *r.Client
 		httpClient = &client

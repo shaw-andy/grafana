@@ -594,6 +594,12 @@ func (c *ControllerConfig) RepositoryExtras() ([]repository.Extra, error) {
 	// the custom RepositoryExtrasFunc path, which returns early.
 	resources.RegisterFolderMetadataMetrics(c.Registry())
 
+	allowlist, err := repository.NewAllowlist(c.Settings.SectionWithEnvOverrides("provisioning").Key("allowed_git_urls").Strings(","))
+	if err != nil {
+		return nil, fmt.Errorf("invalid allowed_git_urls configuration: %w", err)
+	}
+	repository.SetOutboundAllowlist(allowlist)
+
 	if c.repositoryExtras != nil {
 		return c.repositoryExtras, nil
 	}

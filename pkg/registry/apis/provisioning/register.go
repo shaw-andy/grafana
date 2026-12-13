@@ -369,6 +369,7 @@ func RegisterAPIService(
 	if err != nil {
 		return nil, fmt.Errorf("invalid allowed_git_urls configuration: %w", err)
 	}
+	repository.SetOutboundAllowlist(allowlist)
 	urlValidator := repository.NewURLValidator(allowlist, net.DefaultResolver.LookupIPAddr)
 	repoValidatorOpts := []repository.ValidatorOption{repository.WithURLValidator(urlValidator)}
 
