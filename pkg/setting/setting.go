@@ -49,6 +49,7 @@ const (
 	DefaultSQLExpressionOutputCellLimit         = 100000
 	DefaultSQLExpressionTimeout                 = time.Second * 10
 	DefaultSQLExpressionQueryLengthLimit        = 10000
+	DefaultMathExpressionMemoryLimit     int64  = 1 << 30 // 1 GiB
 )
 
 const (
@@ -1241,7 +1242,7 @@ func (cfg *Cfg) readExpressionsSettings() {
 	cfg.SQLExpressionOutputCellLimit = expressions.Key("sql_expression_output_cell_limit").MustInt64(DefaultSQLExpressionOutputCellLimit)
 	cfg.SQLExpressionTimeout = expressions.Key("sql_expression_timeout").MustDuration(DefaultSQLExpressionTimeout)
 	cfg.SQLExpressionQueryLengthLimit = expressions.Key("sql_expression_query_length_limit").MustInt64(DefaultSQLExpressionQueryLengthLimit)
-	cfg.MathExpressionMemoryLimit = expressions.Key("math_expression_memory_limit").MustInt64(1 << 30) // 1 GiB
+	cfg.MathExpressionMemoryLimit = expressions.Key("math_expression_memory_limit").MustInt64(DefaultMathExpressionMemoryLimit)
 }
 
 type AnnotationCleanupSettings struct {

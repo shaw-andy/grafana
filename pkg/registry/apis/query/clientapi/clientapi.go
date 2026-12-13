@@ -9,6 +9,7 @@ import (
 	data "github.com/grafana/grafana-plugin-sdk-go/experimental/apis/datasource/v0alpha1"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
+	"github.com/grafana/grafana/pkg/setting"
 )
 
 type Response struct {
@@ -26,7 +27,17 @@ type InstanceConfigurationSettings struct {
 	SQLExpressionOutputCellLimit  int64
 	SQLExpressionQueryLengthLimit int64
 	SQLExpressionTimeout          time.Duration
-	ExpressionsEnabled            bool
+	// MathExpressionMemoryLimit is nil when the provider does not configure it.
+	// Callers must then apply the default rather than 0, because 0 disables the limit.
+	MathExpressionMemoryLimit *int64
+	ExpressionsEnabled        bool
+}
+
+func (s InstanceConfigurationSettings) GetMathExpressionMemoryLimit() int64 {
+	if s.MathExpressionMemoryLimit == nil {
+		return setting.DefaultMathExpressionMemoryLimit
+	}
+	return *s.MathExpressionMemoryLimit
 }
 
 type Instance interface {
