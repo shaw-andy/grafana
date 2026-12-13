@@ -300,7 +300,7 @@ func (fr *FileReader) handleMissingDashboardFiles(ctx context.Context, provision
 		// so afterwards the dashboard is considered unprovisioned.
 		for _, dashboardID := range dashboardsToDelete {
 			fr.log.Debug("unprovisioning provisioned dashboard. missing on disk", "id", dashboardID)
-			err := fr.dashboardProvisioningService.UnprovisionDashboard(ctx, dashboardID)
+			err := fr.dashboardProvisioningService.UnprovisionDashboard(ctx, dashboardID, fr.Cfg.OrgID)
 			if err != nil {
 				fr.log.Error("failed to unprovision dashboard", "dashboard_id", dashboardID, "error", err)
 			}
@@ -390,7 +390,7 @@ func (fr *FileReader) saveDashboard(ctx context.Context, path string, folderID i
 
 func (fr *FileReader) getProvisionedDashboardsByPath(ctx context.Context, service dashboards.DashboardProvisioningService, name string) (
 	map[string]*dashboards.DashboardProvisioning, error) {
-	arr, err := service.GetProvisionedDashboardData(ctx, name)
+	arr, err := service.GetProvisionedDashboardData(ctx, name, fr.Cfg.OrgID)
 	if err != nil {
 		return nil, err
 	}

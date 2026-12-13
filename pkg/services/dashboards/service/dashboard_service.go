@@ -585,26 +585,21 @@ func readQuotaConfig(cfg *setting.Cfg) (*quota.Map, error) {
 	return limits, nil
 }
 
-func (dr *DashboardServiceImpl) GetProvisionedDashboardData(ctx context.Context, name string) ([]*dashboards.DashboardProvisioning, error) {
-	orgs, err := dr.orgService.Search(ctx, &org.SearchOrgsQuery{})
+func (dr *DashboardServiceImpl) GetProvisionedDashboardData(ctx context.Context, name string, orgID int64) ([]*dashboards.DashboardProvisioning, error) {
+	// Only the provisioner's own org may be searched: manager annotations are user-writable in
+	// other orgs and numeric dashboard IDs are only unique within a single org.
+	res, err := dr.searchProvisionedDashboardsThroughK8s(ctx, &dashboards.FindPersistedDashboardsQuery{
+		ManagedBy:       utils.ManagerKindClassicFP, // nolint:staticcheck
+		ManagerIdentity: name,
+		OrgId:           orgID,
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	results := []*dashboards.DashboardProvisioning{}
-	for _, org := range orgs {
-		res, err := dr.searchProvisionedDashboardsThroughK8s(ctx, &dashboards.FindPersistedDashboardsQuery{
-			ManagedBy:       utils.ManagerKindClassicFP, // nolint:staticcheck
-			ManagerIdentity: name,
-			OrgId:           org.ID,
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		for _, r := range res {
-			results = append(results, &r.DashboardProvisioning)
-		}
+	results := make([]*dashboards.DashboardProvisioning, 0, len(res))
+	for _, r := range res {
+		results = append(results, &r.DashboardProvisioning)
 	}
 
 	return results, nil
@@ -1160,36 +1155,22 @@ func (dr *DashboardServiceImpl) ImportDashboard(ctx context.Context, dto *dashbo
 
 // UnprovisionDashboard removes info about dashboard being provisioned. Used after provisioning configs are changed
 // and provisioned dashboards are left behind but not deleted.
-func (dr *DashboardServiceImpl) UnprovisionDashboard(ctx context.Context, dashboardId int64) error {
-	orgs, err := dr.orgService.Search(ctx, &org.SearchOrgsQuery{})
+func (dr *DashboardServiceImpl) UnprovisionDashboard(ctx context.Context, dashboardId int64, orgId int64) error {
+	ctx, _ = identity.WithServiceIdentity(ctx, orgId)
+	dash, err := dr.getDashboardThroughK8s(ctx, &dashboards.GetDashboardQuery{OrgID: orgId, ID: dashboardId})
 	if err != nil {
 		return err
 	}
 
-	for _, org := range orgs {
-		ctx, _ = identity.WithServiceIdentity(ctx, org.ID)
-		dash, err := dr.getDashboardThroughK8s(ctx, &dashboards.GetDashboardQuery{OrgID: org.ID, ID: dashboardId})
-		if err != nil {
-			// if we can't find it in this org, try the next one
-			continue
-		}
-
-		_, err = dr.saveProvisionedDashboardThroughK8s(ctx, &dashboards.SaveDashboardCommand{
-			OrgID:     org.ID,
-			PluginID:  dash.PluginID,
-			FolderUID: dash.FolderUID,
-			FolderID:  dash.FolderID, // nolint:staticcheck
-			UpdatedAt: time.Now(),
-			Dashboard: dash.Data,
-		}, nil, true)
-		if err != nil {
-			return err
-		}
-
-		return nil
-	}
-
-	return dashboards.ErrDashboardNotFound
+	_, err = dr.saveProvisionedDashboardThroughK8s(ctx, &dashboards.SaveDashboardCommand{
+		OrgID:     orgId,
+		PluginID:  dash.PluginID,
+		FolderUID: dash.FolderUID,
+		FolderID:  dash.FolderID, // nolint:staticcheck
+		UpdatedAt: time.Now(),
+		Dashboard: dash.Data,
+	}, nil, true)
+	return err
 }
 
 func (dr *DashboardServiceImpl) GetDashboardsByPluginID(ctx context.Context, query *dashboards.GetDashboardsByPluginIDQuery) ([]*dashboards.Dashboard, error) {

@@ -50,9 +50,9 @@ func (_m *FakeDashboardProvisioning) DeleteProvisionedDashboard(ctx context.Cont
 	return r0
 }
 
-// GetProvisionedDashboardData provides a mock function with given fields: ctx, name
-func (_m *FakeDashboardProvisioning) GetProvisionedDashboardData(ctx context.Context, name string) ([]*DashboardProvisioning, error) {
-	ret := _m.Called(ctx, name)
+// GetProvisionedDashboardData provides a mock function with given fields: ctx, name, orgID
+func (_m *FakeDashboardProvisioning) GetProvisionedDashboardData(ctx context.Context, name string, orgID int64) ([]*DashboardProvisioning, error) {
+	ret := _m.Called(ctx, name, orgID)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetProvisionedDashboardData")
@@ -60,19 +60,19 @@ func (_m *FakeDashboardProvisioning) GetProvisionedDashboardData(ctx context.Con
 
 	var r0 []*DashboardProvisioning
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string) ([]*DashboardProvisioning, error)); ok {
-		return rf(ctx, name)
+	if rf, ok := ret.Get(0).(func(context.Context, string, int64) ([]*DashboardProvisioning, error)); ok {
+		return rf(ctx, name, orgID)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, string) []*DashboardProvisioning); ok {
-		r0 = rf(ctx, name)
+	if rf, ok := ret.Get(0).(func(context.Context, string, int64) []*DashboardProvisioning); ok {
+		r0 = rf(ctx, name, orgID)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]*DashboardProvisioning)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
-		r1 = rf(ctx, name)
+	if rf, ok := ret.Get(1).(func(context.Context, string, int64) error); ok {
+		r1 = rf(ctx, name, orgID)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -200,17 +200,17 @@ func (_m *FakeDashboardProvisioning) SaveProvisionedDashboard(ctx context.Contex
 	return r0, r1
 }
 
-// UnprovisionDashboard provides a mock function with given fields: ctx, dashboardID
-func (_m *FakeDashboardProvisioning) UnprovisionDashboard(ctx context.Context, dashboardID int64) error {
-	ret := _m.Called(ctx, dashboardID)
+// UnprovisionDashboard provides a mock function with given fields: ctx, dashboardID, orgID
+func (_m *FakeDashboardProvisioning) UnprovisionDashboard(ctx context.Context, dashboardID int64, orgID int64) error {
+	ret := _m.Called(ctx, dashboardID, orgID)
 
 	if len(ret) == 0 {
 		panic("no return value specified for UnprovisionDashboard")
 	}
 
 	var r0 error
-	if rf, ok := ret.Get(0).(func(context.Context, int64) error); ok {
-		r0 = rf(ctx, dashboardID)
+	if rf, ok := ret.Get(0).(func(context.Context, int64, int64) error); ok {
+		r0 = rf(ctx, dashboardID, orgID)
 	} else {
 		r0 = ret.Error(0)
 	}

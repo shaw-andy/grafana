@@ -171,7 +171,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			cfg.Options["path"] = defaultDashboards
 			cfg.Folder = "Team A"
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(nil, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(nil, nil).Once()
 			fakeService.On("SaveFolderForProvisionedDashboards", mock.Anything, mock.Anything, configName).Return(&folder.Folder{ID: 1}, nil).Once()
 			fakeService.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{ID: 2}, nil).Times(2)
 			reader, err := NewDashboardFileReader(cfg, logger, fakeService, fakeStore, folderSvc, cfgT)
@@ -186,7 +186,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			cfg.Options["path"] = oneDashboard
 
 			inserted := 0
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(nil, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(nil, nil).Once()
 			fakeService.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).
 				Return(&dashboards.Dashboard{}, nil).Once().
 				Run(func(args mock.Arguments) {
@@ -227,7 +227,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 				},
 			}
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(provisionedDashboard, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(provisionedDashboard, nil).Once()
 
 			reader, err := NewDashboardFileReader(cfg, logger, fakeService, fakeStore, folderSvc, cfgT)
 			require.NoError(t, err)
@@ -253,7 +253,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 				},
 			}
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(provisionedDashboard, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(provisionedDashboard, nil).Once()
 			fakeService.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil).Once()
 
 			reader, err := NewDashboardFileReader(cfg, logger, fakeService, fakeStore, folderSvc, cfgT)
@@ -288,7 +288,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 				},
 			}
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(provisionedDashboard, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(provisionedDashboard, nil).Once()
 
 			reader, err := NewDashboardFileReader(cfg, logger, fakeService, fakeStore, folderSvc, cfgT)
 			require.NoError(t, err)
@@ -314,7 +314,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 				},
 			}
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(provisionedDashboard, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(provisionedDashboard, nil).Once()
 			fakeService.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil).Once()
 
 			reader, err := NewDashboardFileReader(cfg, logger, fakeService, fakeStore, folderSvc, cfgT)
@@ -328,7 +328,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			setup()
 			cfg.Options["path"] = containingID
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(nil, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(nil, nil).Once()
 			fakeService.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil).Once()
 
 			reader, err := NewDashboardFileReader(cfg, logger, fakeService, fakeStore, folderSvc, cfgT)
@@ -343,7 +343,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			cfg.Options["path"] = foldersFromFilesStructure
 			cfg.Options["foldersFromFilesStructure"] = true
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(nil, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(nil, nil).Once()
 			fakeService.On("SaveFolderForProvisionedDashboards", mock.Anything, mock.Anything, configName).Return(&folder.Folder{}, nil).Times(4)
 			fakeService.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil).Times(5)
 
@@ -366,7 +366,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			const folderThreeUID = "folderThree-uid"
 
 			var folderCreateCalls []*folder.CreateFolderCommand
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(nil, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(nil, nil).Once()
 			fakeService.On("SaveFolderForProvisionedDashboards", mock.Anything, mock.MatchedBy(func(cmd *folder.CreateFolderCommand) bool {
 				return cmd.Title == "folderOne" && cmd.ParentUID == ""
 			}), configName).Run(func(args mock.Arguments) {
@@ -438,7 +438,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			cfg.Options["path"] = foldersFromFilesStructure
 			cfg.Options["foldersFromFilesStructure"] = true
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(nil, nil).Twice()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(nil, nil).Twice()
 			// Folders are pre-seeded in the fake with non-hash UIDs; provisioning must not create folders.
 			// UpdateFolderWithManagedByAnnotation is called for each pre-existing folder that lacks ManagedBy.
 			fakeService.On("UpdateFolderWithManagedByAnnotation", mock.Anything, mock.Anything, configName).
@@ -463,7 +463,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			cfg.Options["path"] = foldersFromFilesStructure
 			cfg.Options["foldersFromFilesStructure"] = true
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(nil, nil).Once()
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(nil, nil).Once()
 			fakeService.On("SaveFolderForProvisionedDashboards", mock.Anything, mock.Anything, configName).Return(&folder.Folder{}, nil).Times(4)
 			fakeService.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil).Times(5)
 
@@ -513,7 +513,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			cfg1 := &config{Name: "1", Type: "file", OrgID: 1, Folder: "f1", Options: map[string]any{"path": containingID}}
 			cfg2 := &config{Name: "2", Type: "file", OrgID: 1, Folder: "f2", Options: map[string]any{"path": containingID}}
 
-			fakeService.On("GetProvisionedDashboardData", mock.Anything, mock.AnythingOfType("string")).Return(nil, nil).Times(2)
+			fakeService.On("GetProvisionedDashboardData", mock.Anything, mock.AnythingOfType("string"), mock.Anything).Return(nil, nil).Times(2)
 			fakeService.On("SaveFolderForProvisionedDashboards", mock.Anything, mock.Anything, mock.Anything).Return(&folder.Folder{}, nil).Times(2)
 			fakeService.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil).Times(2)
 
@@ -647,7 +647,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 			},
 		}
 
-		fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).Return(provisionedDashboard, nil).Once()
+		fakeService.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(provisionedDashboard, nil).Once()
 		reader, err := NewDashboardFileReader(cfg, logger, fakeService, fakeStore, folderSvc, cfgT)
 		require.NoError(t, err)
 		resolvedPath := reader.resolvedPath()
@@ -686,8 +686,8 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 
 			fakeForUnprovision := &dashboards.FakeDashboardProvisioning{}
 			defer fakeForUnprovision.AssertExpectations(t)
-			fakeForUnprovision.On("GetProvisionedDashboardData", mock.Anything, configName).Return(provisionedDashboard, nil).Once()
-			fakeForUnprovision.On("UnprovisionDashboard", mock.Anything, mock.Anything).Return(nil).Once()
+			fakeForUnprovision.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(provisionedDashboard, nil).Once()
+			fakeForUnprovision.On("UnprovisionDashboard", mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 			fakeForUnprovision.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil).Once()
 
 			cfg.DisableDeletion = true
@@ -705,7 +705,7 @@ func TestIntegrationDashboardFileReader(t *testing.T) {
 
 			fakeForDelete := &dashboards.FakeDashboardProvisioning{}
 			defer fakeForDelete.AssertExpectations(t)
-			fakeForDelete.On("GetProvisionedDashboardData", mock.Anything, configName).Return(provisionedDashboard, nil).Once()
+			fakeForDelete.On("GetProvisionedDashboardData", mock.Anything, configName, mock.Anything).Return(provisionedDashboard, nil).Once()
 			fakeForDelete.On("SaveProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(&dashboards.Dashboard{}, nil).Once()
 			fakeForDelete.On("DeleteProvisionedDashboard", mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 
