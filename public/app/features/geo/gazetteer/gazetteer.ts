@@ -180,29 +180,96 @@ export function frameAsGazetter(frame: DataFrame, opts: { path: string; keys?: s
 
 const registry: KeyValue<Gazetteer> = {};
 
+function getBuildPath(): string {
+  return window.__grafana_build_path__ ?? 'public/build/';
+}
+
 export const GAZETTEER_OPTIONS = {
   countries: {
     label: 'Countries',
     description: 'Lookup countries by name, two letter code, or three letter code',
     get path() {
-      return `${window.__grafana_build_path__}gazetteer/countries.json`;
+      return `${getBuildPath()}gazetteer/countries.json`;
     },
   },
   usaStates: {
     label: 'USA States',
     description: 'Lookup states by name or 2-letter code',
     get path() {
-      return `${window.__grafana_build_path__}gazetteer/usa-states.json`;
+      return `${getBuildPath()}gazetteer/usa-states.json`;
     },
   },
   airports: {
     label: 'Airports',
     description: 'Lookup airports by id or code',
     get path() {
-      return `${window.__grafana_build_path__}gazetteer/airports.geojson`;
+      return `${getBuildPath()}gazetteer/airports.geojson`;
     },
   },
 };
+
+const LEGACY_GAZETTEER_PREFIX = 'public/gazetteer/';
+const GAZETTEER_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
+
+interface ResolvedGazetteerURL {
+  url: string;
+  credentials: RequestCredentials;
+}
+
+function hasDotSegment(path: string): boolean {
+  const pathOnly = path.split(/[?#]/)[0];
+  return pathOnly.split(/[\/\\]/).some((segment) => {
+    let decoded = segment;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return true;
+    }
+    return decoded === '.' || decoded === '..';
+  });
+}
+
+/**
+ * Gazetteer paths come from saved dashboard JSON, so they are only fetched when they point at a
+ * file in the bundled gazetteer folder or at an explicit external http(s) URL. Any other path on
+ * this Grafana server (e.g. /logout) would otherwise be requested with the viewer's session.
+ */
+function resolveGazetteerURL(path: string): ResolvedGazetteerURL | undefined {
+  if (hasDotSegment(path)) {
+    return undefined;
+  }
+
+  const buildPath = getBuildPath();
+  const isLegacy = path.startsWith(LEGACY_GAZETTEER_PREFIX);
+  const raw = isLegacy ? `${buildPath}gazetteer/${path.slice(LEGACY_GAZETTEER_PREFIX.length)}` : path;
+
+  let url: URL;
+  let builtinDir: URL;
+  try {
+    url = new URL(raw, window.location.href);
+    builtinDir = new URL(`${buildPath}gazetteer/`, window.location.href);
+  } catch {
+    return undefined;
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return undefined;
+  }
+
+  if (url.origin === builtinDir.origin && url.pathname.startsWith(builtinDir.pathname)) {
+    const fileName = url.pathname.slice(builtinDir.pathname.length);
+    if (GAZETTEER_FILE_NAME.test(fileName)) {
+      return { url: `${buildPath}gazetteer/${fileName}`, credentials: 'same-origin' };
+    }
+    return undefined;
+  }
+
+  if (/^https?:\/\//i.test(raw) && url.origin !== window.location.origin) {
+    return { url: url.href, credentials: 'omit' };
+  }
+
+  return undefined;
+}
 
 /**
  * Given a path to a file return a cached lookup function
@@ -213,17 +280,22 @@ export async function getGazetteer(path?: string): Promise<Gazetteer> {
     path = GAZETTEER_OPTIONS.countries.path;
   }
 
-  // Rewrite legacy relative paths (e.g. "public/gazetteer/usa-states.json") saved by older
-  // dashboards to the correct absolute build URL, matching how geojsonLayer resolves URLs.
-  if (!path.startsWith('http') && path.startsWith('public/gazetteer/')) {
-    path = `${window.__grafana_build_path__}gazetteer/${path.slice('public/gazetteer/'.length)}`;
+  const resolved = resolveGazetteerURL(path);
+  if (!resolved) {
+    return {
+      path,
+      error: 'Gazetteer must be a built-in gazetteer or an external http(s) URL',
+      find: (k) => undefined,
+      examples: (v) => [],
+    };
   }
+  path = resolved.url;
 
   let lookup = registry[path];
   if (!lookup) {
     try {
       // block the async function
-      const response = await fetch(path);
+      const response = await fetch(path, { credentials: resolved.credentials });
       const data = await response.json();
       lookup = loadGazetteer(path, data);
     } catch (err) {
