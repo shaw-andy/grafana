@@ -75,7 +75,7 @@ func (c *fakeAccessClient) BatchCheck(_ context.Context, _ authtypes.AuthInfo, r
 	return authtypes.BatchCheckResponse{Results: results}, nil
 }
 
-// fakeFolderResolver returns folders[uid]
+// fakeFolderResolver returns folders[uid], or ErrDashboardNotFound for UIDs not in folders.
 type fakeFolderResolver struct {
 	folders map[string]string
 	err     error
@@ -91,7 +91,11 @@ func (f *fakeFolderResolver) ResolveFolder(_ context.Context, _ string, dashboar
 	if f.err != nil {
 		return "", f.err
 	}
-	return f.folders[dashboardUID], nil
+	folder, ok := f.folders[dashboardUID]
+	if !ok {
+		return "", fmt.Errorf("dashboard %q: %w", dashboardUID, ErrDashboardNotFound)
+	}
+	return folder, nil
 }
 
 func TestCanAccessAnnotation(t *testing.T) {
@@ -144,7 +148,7 @@ func TestCanAccessAnnotation(t *testing.T) {
 		assert.Equal(t, folderUID, captured.Folder, "folder must be propagated for inheritance checks")
 	})
 
-	t.Run("dashboard annotation - missing dashboard returns empty folder", func(t *testing.T) {
+	t.Run("dashboard annotation - missing dashboard is checked without a folder on read", func(t *testing.T) {
 		missing := "gone"
 		anno := &annotationV0.Annotation{
 			ObjectMeta: metav1.ObjectMeta{Name: "orphan", Namespace: ns},
@@ -153,6 +157,38 @@ func TestCanAccessAnnotation(t *testing.T) {
 		allowed, err := canAccessAnnotation(ctx, testTracer, accessClient, dashClient, ns, anno, utils.VerbGet)
 		require.NoError(t, err)
 		require.True(t, allowed)
+		assert.Equal(t, missing, captured.Name)
+		assert.Equal(t, "", captured.Folder)
+	})
+
+	t.Run("dashboard annotation - create on missing dashboard is denied without a check", func(t *testing.T) {
+		missing := "not-created-yet"
+		anno := &annotationV0.Annotation{
+			ObjectMeta: metav1.ObjectMeta{Name: "planted", Namespace: ns},
+			Spec:       annotationV0.AnnotationSpec{DashboardUID: &missing},
+		}
+		checked := false
+		allowAll := &fakeAccessClient{fn: func(_ authtypes.BatchCheckItem) bool {
+			checked = true
+			return true
+		}}
+		allowed, err := canAccessAnnotation(ctx, testTracer, allowAll, dashClient, ns, anno, utils.VerbCreate)
+		require.NoError(t, err)
+		require.False(t, allowed)
+		assert.False(t, checked, "an unresolved dashboard must not be checked as a root-folder create")
+	})
+
+	t.Run("dashboard annotation - create on root-folder dashboard is checked with empty folder", func(t *testing.T) {
+		rootDash := "root-dash"
+		rootClient := newFakeFolderResolver(map[string]string{rootDash: ""})
+		anno := &annotationV0.Annotation{
+			ObjectMeta: metav1.ObjectMeta{Name: "on-root", Namespace: ns},
+			Spec:       annotationV0.AnnotationSpec{DashboardUID: &rootDash},
+		}
+		allowed, err := canAccessAnnotation(ctx, testTracer, accessClient, rootClient, ns, anno, utils.VerbCreate)
+		require.NoError(t, err)
+		require.True(t, allowed)
+		assert.Equal(t, rootDash, captured.Name)
 		assert.Equal(t, "", captured.Folder)
 	})
 

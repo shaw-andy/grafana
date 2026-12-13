@@ -2,6 +2,7 @@ package annotation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -15,7 +16,12 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 )
 
-// DashboardFolderResolver returns the parent folder UID for a dashboard, or "" if not found.
+// ErrDashboardNotFound is returned by DashboardFolderResolver when the dashboard does not exist.
+// It must not be collapsed into an empty folder: on create, RBAC treats an empty folder as General.
+var ErrDashboardNotFound = errors.New("dashboard not found")
+
+// DashboardFolderResolver returns the parent folder UID for a dashboard ("" for the root folder),
+// or an error wrapping ErrDashboardNotFound if the dashboard does not exist.
 // Must run under service identity so the caller's missing dashboards:read does not block authz.
 type DashboardFolderResolver interface {
 	ResolveFolder(ctx context.Context, namespace, dashboardUID string) (string, error)
@@ -81,11 +87,17 @@ func canAccessAnnotations(ctx context.Context, tracer trace.Tracer, accessClient
 			item.Resource = "annotations"
 			item.Name = "organization"
 		} else {
+			folder, found := folderByDash[*anno.Spec.DashboardUID]
+			// Creating against a dashboard that does not exist would otherwise be checked as a
+			// General-folder create, letting the annotation land on a dashboard created later elsewhere.
+			if !found && verb == utils.VerbCreate {
+				continue
+			}
 			item.Group = "dashboard.grafana.app"
 			item.Resource = "dashboards"
 			item.Subresource = "annotations"
 			item.Name = *anno.Spec.DashboardUID
-			item.Folder = folderByDash[*anno.Spec.DashboardUID]
+			item.Folder = folder
 		}
 
 		checks = append(checks, item)
@@ -112,6 +124,7 @@ func canAccessAnnotations(ctx context.Context, tracer trace.Tracer, accessClient
 }
 
 // resolveDashboardFolders maps dashboard UID -> parent folder UID for unique dashboards in items.
+// Dashboards that do not exist are left out of the map.
 func resolveDashboardFolders(ctx context.Context, tracer trace.Tracer, folderResolver DashboardFolderResolver, namespace string, items []annotationV0.Annotation) (map[string]string, error) {
 	ctx, span := tracer.Start(ctx, "annotation.authz.resolveDashboardFolders")
 	defer span.End()
@@ -131,6 +144,9 @@ func resolveDashboardFolders(ctx context.Context, tracer trace.Tracer, folderRes
 	out := make(map[string]string, len(uids))
 	for uid := range uids {
 		folder, err := folderResolver.ResolveFolder(ctx, namespace, uid)
+		if errors.Is(err, ErrDashboardNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve folder for dashboard %q: %w", uid, err)
 		}
