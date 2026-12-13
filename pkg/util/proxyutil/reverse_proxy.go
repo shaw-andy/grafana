@@ -3,6 +3,7 @@ package proxyutil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httputil"
@@ -91,6 +92,8 @@ func wrapDirector(d func(*http.Request)) func(req *http.Request) {
 var deletedHeaders = []string{
 	"Alt-Svc",
 	"Close",
+	"Location",
+	"Refresh",
 	"Server",
 	"Set-Cookie",
 	"Strict-Transport-Security",
@@ -99,6 +102,14 @@ var deletedHeaders = []string{
 // modifyResponse enforces certain constraints on http.Response.
 func modifyResponse(logger glog.Logger) func(resp *http.Response) error {
 	return func(resp *http.Response) error {
+		// A relative Location from upstream would be resolved by the browser against
+		// Grafana and followed with the user's session cookie, so redirects are never
+		// passed through. Returning an error makes the proxy discard the upstream
+		// response and reply with 502 via errorHandler.
+		if isRedirect(resp.StatusCode) {
+			return fmt.Errorf("upstream returned redirect status %d, redirects are not forwarded", resp.StatusCode)
+		}
+
 		for _, header := range deletedHeaders {
 			resp.Header.Del(header)
 		}
@@ -109,6 +120,10 @@ func modifyResponse(logger glog.Logger) func(resp *http.Response) error {
 		requestmeta.WithStatusSource(resp.Request.Context(), resp.StatusCode)
 		return nil
 	}
+}
+
+func isRedirect(status int) bool {
+	return status >= 300 && status <= 399 && status != http.StatusNotModified
 }
 
 type timeoutError interface {
