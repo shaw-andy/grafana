@@ -67,6 +67,54 @@ function escape(str) {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+// Server routes that change the viewer's session or data on a plain GET.
+const STATE_CHANGING_PATH = /(^|\/)(logout|profile\/switch-org\/[^/]*|api\/snapshots-delete\/[^/]*)$/;
+
+function normalizePath(pathname) {
+  let path = pathname;
+  for (let i = 0; i < 3; i++) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(path);
+    } catch {
+      break;
+    }
+    if (decoded === path) {
+      break;
+    }
+    path = decoded;
+  }
+  try {
+    path = new URL(path.replace(/\\/g, '/'), 'http://n').pathname;
+  } catch {}
+  return path.toLowerCase().replace(/\/+$/, '');
+}
+
+// Span values come from whoever can write spans, so they must not become links that
+// carry the viewer's session cookie back to this server. Returns the exact href that was
+// checked, or undefined when the value should render as text.
+function safeLinkHref(value) {
+  let href;
+  let url;
+  try {
+    href = encodeURI(value);
+    url = new URL(href, window.location.href);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return undefined;
+  }
+  // Cookies are scoped by host, not by port or scheme.
+  if (url.hostname.toLowerCase() === window.location.hostname.toLowerCase()) {
+    return undefined;
+  }
+  if (STATE_CHANGING_PATH.test(normalizePath(url.pathname))) {
+    return undefined;
+  }
+  return href;
+}
+
 export default function jsonMarkup(doc, styleFile) {
   let indent = '';
   const style = Stylize(styleFile);
@@ -97,6 +145,16 @@ export default function jsonMarkup(doc, styleFile) {
       return indent ? '"' + value + '"' : value;
     }
 
+    function renderString(value) {
+      return (
+        '<span ' +
+        style('json-markup-string') +
+        '>' +
+        wrapString(escape(value.replace(/\n/g, '\n' + indent))) +
+        '</span>'
+      );
+    }
+
     switch (type(obj)) {
       case 'boolean':
         return '<span ' + style('json-markup-bool') + '>' + obj + '</span>';
@@ -110,23 +168,22 @@ export default function jsonMarkup(doc, styleFile) {
       case 'null':
         return '<span ' + style('json-markup-null') + '>null</span>';
 
-      case 'string':
-        return (
-          '<span ' +
-          style('json-markup-string') +
-          '>' +
-          wrapString(escape(obj.replace(/\n/g, '\n' + indent))) +
-          '</span>'
-        );
+      case 'link': {
+        const href = safeLinkHref(obj);
+        if (href !== undefined) {
+          return (
+            '<span ' +
+            style('json-markup-string') +
+            '>' +
+            wrapString('<a href="' + escape(href) + '">' + escape(obj) + '</a>') +
+            '</span>'
+          );
+        }
+        return renderString(obj);
+      }
 
-      case 'link':
-        return (
-          '<span ' +
-          style('json-markup-string') +
-          '>' +
-          wrapString('<a href="' + encodeURI(obj) + '">' + escape(obj) + '</a>') +
-          '</span>'
-        );
+      case 'string':
+        return renderString(obj);
 
       case 'array':
         return forEach(obj, '[', ']', visit);

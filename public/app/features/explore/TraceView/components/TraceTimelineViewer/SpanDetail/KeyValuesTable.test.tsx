@@ -364,14 +364,42 @@ describe('KeyValuesTable tests', () => {
   it('renders a link in json and properly escapes it', () => {
     setup({
       data: [
-        { key: 'jsonkey', value: JSON.stringify({ hello: 'https://example.com"id=x tabindex=1 onfocus=alert(1)' }) },
+        { key: 'jsonkey', value: JSON.stringify({ hello: 'https://example.com/"id=x tabindex=1 onfocus=alert(1)' }) },
       ],
     });
     const link = screen.getByText(/https:\/\/example.com/);
     expect(link.tagName).toBe('A');
     expect(link.attributes.getNamedItem('href')?.value).toBe(
-      'https://example.com%22id=x%20tabindex=1%20onfocus=alert(1)'
+      'https://example.com/%22id=x%20tabindex=1%20onfocus=alert(1)'
     );
+    expect(link.attributes).toHaveLength(1);
+  });
+
+  it('renders an unparseable url in json as escaped text', () => {
+    setup({
+      data: [
+        { key: 'jsonkey', value: JSON.stringify({ hello: 'https://example.com"id=x tabindex=1 onfocus=alert(1)' }) },
+      ],
+    });
+    const text = screen.getByText(/https:\/\/example.com/);
+    expect(text.tagName).toBe('SPAN');
+    expect(text).toHaveTextContent('"https://example.com"id=x tabindex=1 onfocus=alert(1)"');
+    expect(document.querySelector('[onfocus]')).toBeNull();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('does not link values that point back to this Grafana server', () => {
+    setup({
+      data: [
+        { key: 'logout', value: `${window.location.origin}/logout` },
+        { key: 'switch', value: `http://${window.location.hostname}:8080/profile/switch-org/2` },
+        { key: 'elsewhere', value: 'https://grafana.example/grafana/%6Cogout' },
+        { key: 'external', value: 'https://example.com/trace/abc' },
+      ],
+    });
+    expect(screen.getByText(`${window.location.origin}/logout`).tagName).toBe('SPAN');
+    expect(screen.getByText('https://grafana.example/grafana/%6Cogout').tagName).toBe('SPAN');
+    expect(screen.getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(['https://example.com/trace/abc']);
   });
 
   it('properly escapes json values', () => {
