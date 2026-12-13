@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/grafana/dskit/backoff"
 	"github.com/grafana/dskit/services"
 
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/apimachinery/validation"
 	"github.com/grafana/grafana/pkg/infra/log"
@@ -2449,6 +2451,9 @@ func (s *server) GetQuotaUsage(ctx context.Context, req *resourcepb.QuotaUsageRe
 			Code:    http.StatusNotImplemented,
 		}}, nil
 	}
+	if errRsp := s.authorizeQuotaUsage(ctx, req.Key); errRsp != nil {
+		return &resourcepb.QuotaUsageResponse{Error: errRsp}, nil
+	}
 	nsr := NamespacedResource{
 		Namespace: req.Key.Namespace,
 		Group:     req.Key.Group,
@@ -2475,6 +2480,61 @@ func (s *server) GetQuotaUsage(ctx context.Context, req *resourcepb.QuotaUsageRe
 	}
 
 	return rsp, nil
+}
+
+// authorizeQuotaUsage requires the caller to be allowed to list the kind whose
+// usage is requested, because the usage is the number of stored objects.
+func (s *server) authorizeQuotaUsage(ctx context.Context, key *resourcepb.ResourceKey) *resourcepb.ErrorResult {
+	if key == nil || key.Namespace == "" || key.Group == "" || key.Resource == "" ||
+		strings.Contains(key.Group, "/") || strings.Contains(key.Resource, "/") {
+		return NewBadRequestError("namespace, group and resource are required")
+	}
+	user, ok := claims.AuthInfoFrom(ctx)
+	if !ok || user == nil {
+		return &resourcepb.ErrorResult{
+			Message: "no user found in context",
+			Code:    http.StatusUnauthorized,
+		}
+	}
+	// Service callers, such as the quotas API, authorize the user themselves.
+	if claims.IsIdentityType(user.GetIdentityType(), claims.TypeAccessPolicy) {
+		return nil
+	}
+	if !claims.NamespaceMatches(user.GetNamespace(), key.Namespace) {
+		return &resourcepb.ErrorResult{
+			Message: "namespace mismatch",
+			Code:    http.StatusForbidden,
+		}
+	}
+
+	forbidden := &resourcepb.ErrorResult{
+		Message: "not allowed to list " + key.Group + "/" + key.Resource,
+		Code:    http.StatusForbidden,
+	}
+
+	// The storage access client allows kinds outside its RBAC allow-list without
+	// asking the permission service, so its answer is only trusted for kinds it
+	// always enforces. Other kinds are limited to in-process org admins.
+	if !alwaysEnforced(key.Group, key.Resource) {
+		requester, err := identity.GetRequester(ctx)
+		if err != nil || requester.GetOrgRole() != identity.RoleAdmin {
+			return forbidden
+		}
+	}
+
+	a, err := s.access.Check(ctx, user, claims.CheckRequest{
+		Verb:      utils.VerbList,
+		Group:     key.Group,
+		Resource:  key.Resource,
+		Namespace: key.Namespace,
+	}, "")
+	if err != nil {
+		return AsErrorResult(err)
+	}
+	if !a.Allowed {
+		return forbidden
+	}
+	return nil
 }
 
 func (s *server) getPartialObject(ctx context.Context, key *resourcepb.ResourceKey, rv int64) (utils.GrafanaMetaAccessor, *resourcepb.ErrorResult) {
