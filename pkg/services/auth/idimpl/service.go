@@ -81,14 +81,16 @@ func (s *Service) SignIdentity(ctx context.Context, id identity.Requester) (stri
 	result, err, _ := s.si.Do(cacheKey, func() (any, error) {
 		cachedToken, err := s.cache.Get(ctx, cacheKey)
 		if err == nil {
-			s.metrics.tokenSigningFromCacheCounter.Inc()
-			s.logger.FromContext(ctx).Debug("Cached token found", "id", id.GetID())
-
 			tokenClaims, err := s.extractTokenClaims(string(cachedToken))
 			if err != nil {
 				return resultType{}, err
 			}
-			return resultType{token: string(cachedToken), idClaims: tokenClaims}, nil
+			if tokenClaims.Subject == id.GetID() {
+				s.metrics.tokenSigningFromCacheCounter.Inc()
+				s.logger.FromContext(ctx).Debug("Cached token found", "id", id.GetID())
+				return resultType{token: string(cachedToken), idClaims: tokenClaims}, nil
+			}
+			s.logger.FromContext(ctx).Warn("Cached id token subject does not match identity, signing new token", "id", id.GetID())
 		}
 
 		s.metrics.tokenSigningCounter.Inc()
@@ -206,8 +208,10 @@ func getAudience(orgID int64) jwt.Audience {
 	return jwt.Audience{fmt.Sprintf("org:%d", orgID)}
 }
 
+// The token subject is always the identity id, so the id must be part of the key even for
+// identity types whose GetCacheKey omits it (e.g. access policies).
 func (s *Service) getCacheKey(ident identity.Requester) string {
-	return cachePrefix + ident.GetCacheKey() + string(ident.GetOrgRole()) + hashGroups(s.resolveGroupsClaim(ident))
+	return cachePrefix + ident.GetCacheKey() + "-" + ident.GetID() + "-" + string(ident.GetOrgRole()) + hashGroups(s.resolveGroupsClaim(ident))
 }
 
 func shouldLogErr(err error) bool {
