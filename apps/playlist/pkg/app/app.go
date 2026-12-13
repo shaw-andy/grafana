@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"fmt"
 
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
@@ -58,6 +60,21 @@ func New(cfg app.Config) (app.App, error) {
 
 	playlistValidator := &simple.Validator{
 		ValidateFunc: func(ctx context.Context, req *app.AdmissionRequest) error {
+			if req.Action != resource.AdmissionActionCreate && req.Action != resource.AdmissionActionUpdate {
+				return nil
+			}
+			var interval string
+			switch playlist := req.Object.(type) {
+			case *playlistv0alpha1.Playlist:
+				interval = playlist.Spec.Interval
+			case *playlistv1.Playlist:
+				interval = playlist.Spec.Interval
+			default:
+				return fmt.Errorf("unexpected playlist object type %T", req.Object)
+			}
+			if _, err := ParsePlaylistInterval(interval); err != nil {
+				return k8serrors.NewBadRequest(err.Error())
+			}
 			return nil
 		},
 	}

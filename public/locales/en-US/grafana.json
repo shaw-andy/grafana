@@ -13634,6 +13634,9 @@
         }
       }
     },
+    "playlist-srv": {
+      "invalid-interval": "Playlist interval \"{{interval}}\" is not valid. Use a duration of at least 1s, such as 30s or 5m."
+    },
     "playlist-table-rows": {
       "aria-label-playlist-item": "Playlist item, {{itemType}}, {{itemValue}}",
       "multiple-dashboards-found": "Multiple items found: {{items}}",
