@@ -367,18 +367,7 @@ func TestGetProvisionedDashboardData(t *testing.T) {
 	provisioningTimestamp := int64(1234567)
 	k8sCliMock.On("GetNamespace", mock.Anything, mock.Anything).Return("default")
 	repo := "test"
-	k8sCliMock.On("Search", mock.Anything, int64(1),
-		mock.MatchedBy(func(req *resourcepb.ResourceSearchRequest) bool {
-			// make sure the kind is added to the query
-			return req.Options.Fields[0].Values[0] == string(utils.ManagerKindClassicFP) && // nolint:staticcheck
-				req.Options.Fields[1].Values[0] == repo
-		})).Return(&resourcepb.ResourceSearchResponse{
-		Results: &resourcepb.ResourceTable{
-			Columns: []*resourcepb.ResourceTableColumnDefinition{},
-			Rows:    []*resourcepb.ResourceTableRow{},
-		},
-		TotalHits: 0,
-	}, nil).Once()
+	// only the provisioner's org may be searched; a search in org 1 would fail the mock
 	k8sCliMock.On("Search", mock.Anything, int64(2), mock.MatchedBy(func(req *resourcepb.ResourceSearchRequest) bool {
 		// make sure the kind is added to the query
 		return req.Options.Fields[0].Values[0] == string(utils.ManagerKindClassicFP) && // nolint:staticcheck
@@ -440,7 +429,7 @@ func TestGetProvisionedDashboardData(t *testing.T) {
 		},
 		TotalHits: 1,
 	}, nil).Once()
-	dashes, err := service.GetProvisionedDashboardData(ctx, repo)
+	dashes, err := service.GetProvisionedDashboardData(ctx, repo, 2)
 	require.NoError(t, err)
 	require.Len(t, dashes, 1)
 	require.Equal(t, dashes[0], &dashboards.DashboardProvisioning{
@@ -691,7 +680,7 @@ func TestUnprovisionDashboard(t *testing.T) {
 		},
 		TotalHits: 1,
 	}, nil)
-	err := service.UnprovisionDashboard(ctx, 1)
+	err := service.UnprovisionDashboard(ctx, 1, 1)
 	require.NoError(t, err)
 	k8sCliMock.AssertExpectations(t)
 }
