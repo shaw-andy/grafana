@@ -4,6 +4,7 @@ import { type JSX } from 'react';
 import { type GrafanaTheme2 } from '@grafana/data';
 import { sanitizeUrl } from '@grafana/data/internal';
 import { t } from '@grafana/i18n';
+import { config } from '@grafana/runtime';
 import { Icon, Tooltip, useStyles2 } from '@grafana/ui';
 
 const MARKDOWN_LINK_REGEX = /\[([^\]]+)\]\(([^)\s]+)\)/g;
@@ -104,7 +105,7 @@ function renderExternalLinkOrText(
   const safeUrl = getSafeExternalUrl(url);
 
   if (!safeUrl) {
-    return label;
+    return <span key={key}>{label}</span>;
   }
 
   return (
@@ -127,7 +128,46 @@ function getSafeExternalUrl(url: string): string | undefined {
     return undefined;
   }
 
-  return sanitizedUrl;
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(sanitizedUrl);
+  } catch {
+    return undefined;
+  }
+
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    return undefined;
+  }
+
+  // Links to this Grafana server would be sent with the viewer's session cookie (e.g. logout or org switch)
+  // while the label hides the destination. Cookies are not scoped by scheme or port, so only the host is compared.
+  if (isGrafanaHost(parsedUrl.hostname)) {
+    return undefined;
+  }
+
+  return parsedUrl.href;
+}
+
+function normalizeHostname(hostname: string): string {
+  return hostname.toLowerCase().replace(/\.$/, '');
+}
+
+function getGrafanaHostnames(): string[] {
+  const hostnames = [window.location.hostname];
+
+  try {
+    hostnames.push(new URL(config.appUrl).hostname);
+  } catch {
+    // appUrl may be empty or relative; the current location still covers this server.
+  }
+
+  return hostnames.map(normalizeHostname).filter((hostname) => hostname !== '');
+}
+
+function isGrafanaHost(hostname: string): boolean {
+  const target = normalizeHostname(hostname);
+
+  return getGrafanaHostnames().some((grafanaHost) => target === grafanaHost || target.endsWith(`.${grafanaHost}`));
 }
 
 const getStyles = (theme: GrafanaTheme2) => ({
