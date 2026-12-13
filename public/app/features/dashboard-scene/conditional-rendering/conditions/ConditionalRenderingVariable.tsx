@@ -1,3 +1,4 @@
+import { RE2JS } from 're2js';
 import { type ReactElement, useEffect, useMemo, useState } from 'react';
 
 import { parseFlags } from '@grafana/data';
@@ -29,13 +30,31 @@ import { checkGroup, getObject, getObjectType } from './utils';
 type VariableConditionValueOperator = '=' | '!=' | '=~' | '!~';
 
 /**
- * Builds a RegExp from a user-entered value, honouring RE2-style inline flags
- * such as `(?i)` that JavaScript's RegExp does not support natively (the same
- * syntax accepted elsewhere in Grafana). Throws on genuinely invalid patterns.
+ * Builds a regex from a user-entered value, honouring RE2-style inline flags
+ * such as `(?i)` (the same syntax accepted elsewhere in Grafana). Throws on
+ * invalid patterns.
+ *
+ * The pattern comes from the saved dashboard and is evaluated in every viewer's
+ * browser, so it must not use the backtracking JavaScript RegExp engine: a
+ * pattern such as `(a+)+$` would freeze the tab. RE2 matches in linear time.
  */
-function buildValueRegExp(value: string): RegExp {
+function buildValueRegExp(value: string): RE2JS {
   const { cleaned, flags } = parseFlags(value);
-  return new RegExp(cleaned, flags);
+  let re2Flags = 0;
+
+  if (flags.includes('i')) {
+    re2Flags |= RE2JS.CASE_INSENSITIVE;
+  }
+
+  if (flags.includes('m')) {
+    re2Flags |= RE2JS.MULTILINE;
+  }
+
+  if (flags.includes('s')) {
+    re2Flags |= RE2JS.DOTALL;
+  }
+
+  return RE2JS.compile(cleaned, re2Flags);
 }
 
 interface ConditionalRenderingVariableState extends SceneObjectState {

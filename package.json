@@ -395,6 +395,7 @@
     "pluralize": "^8.0.0",
     "prismjs": "1.30.0",
     "re-resizable": "6.11.2",
+    "re2js": "2.10.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "react-draggable": "4.5.0",
