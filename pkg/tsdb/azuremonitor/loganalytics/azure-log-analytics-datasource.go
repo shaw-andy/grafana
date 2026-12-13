@@ -811,21 +811,53 @@ func getTracesQueryUrl(azurePortalUrl string) (string, error) {
 	return portalUrl, nil
 }
 
+// maxCorrelationPages bounds how many pages of the transactions API are fetched for a single query.
+const maxCorrelationPages = 20
+
+// correlationNextPageURL returns the next page to fetch, or nil when paging should stop. Links that
+// are empty, unparsable, or point anywhere other than the configured Azure Monitor host are not followed.
+func correlationNextPageURL(current *url.URL, azMonURL *url.URL, nextLink *string) *url.URL {
+	if nextLink == nil || strings.TrimSpace(*nextLink) == "" {
+		return nil
+	}
+	link, err := url.Parse(*nextLink)
+	if err != nil {
+		backend.Logger.Warn("Ignoring unparsable correlation API next page link", "err", err)
+		return nil
+	}
+	next := current.ResolveReference(link)
+	if next.Scheme != azMonURL.Scheme || !strings.EqualFold(next.Host, azMonURL.Host) {
+		backend.Logger.Warn("Ignoring correlation API next page link to a different host", "host", next.Host)
+		return nil
+	}
+	next.User = nil
+	next.Fragment = ""
+	return next
+}
+
 func getCorrelationWorkspaces(ctx context.Context, baseResource string, resourcesMap map[string]bool, dsInfo types.DatasourceInfo, operationId string) (map[string]bool, error) {
 	azMonService := dsInfo.Services["Azure Monitor"]
-	correlationUrl := azMonService.URL + fmt.Sprintf("%s/providers/microsoft.insights/transactions/%s", baseResource, operationId)
+	if !strings.HasPrefix(baseResource, "/") {
+		return nil, backend.DownstreamError(fmt.Errorf("invalid resource ID %q: expected a path starting with /", baseResource))
+	}
+	azMonURL, err := url.Parse(azMonService.URL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Azure Monitor URL: %w", err)
+	}
+	// JoinPath keeps the resource ID and operation ID inside the path so they cannot change the request host.
+	correlationURL := azMonURL.JoinPath(baseResource, "providers/microsoft.insights/transactions", operationId)
 
-	callCorrelationAPI := func(url string) (AzureCorrelationAPIResponse, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBuffer([]byte{}))
+	callCorrelationAPI := func(target *url.URL) (AzureCorrelationAPIResponse, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 		if err != nil {
 			return AzureCorrelationAPIResponse{}, fmt.Errorf("%v: %w", "failed to create request", err)
 		}
-		req.URL.Path = url
 		req.Header.Set("Content-Type", "application/json")
 		values := req.URL.Query()
-		values.Add("api-version", "2019-10-17-preview")
+		if values.Get("api-version") == "" {
+			values.Set("api-version", "2019-10-17-preview")
+		}
 		req.URL.RawQuery = values.Encode()
-		req.Method = "GET"
 
 		_, span := tracing.DefaultTracer().Start(ctx, "azure traces correlation request", trace.WithAttributes(
 			attribute.String("target", req.URL.String()),
@@ -872,21 +904,21 @@ func getCorrelationWorkspaces(ctx context.Context, baseResource string, resource
 		return data, nil
 	}
 
-	var nextLink *string
-	var correlationResponse AzureCorrelationAPIResponse
-
-	correlationResponse, err := callCorrelationAPI(correlationUrl)
-	if err != nil {
-		return nil, err
-	}
-	nextLink = correlationResponse.Properties.NextLink
-
-	for nextLink != nil {
-		correlationResponse, err := callCorrelationAPI(correlationUrl)
+	visited := make(map[string]bool)
+	for page, pageURL := 0, correlationURL; pageURL != nil; page++ {
+		if page >= maxCorrelationPages {
+			backend.Logger.Warn("Stopped following correlation API pages", "maxPages", maxCorrelationPages)
+			break
+		}
+		visited[pageURL.String()] = true
+		correlationResponse, err := callCorrelationAPI(pageURL)
 		if err != nil {
 			return nil, err
 		}
-		nextLink = correlationResponse.Properties.NextLink
+		pageURL = correlationNextPageURL(pageURL, azMonURL, correlationResponse.Properties.NextLink)
+		if pageURL != nil && visited[pageURL.String()] {
+			break
+		}
 	}
 
 	// Remove the base element as that's where the query is run anyway
