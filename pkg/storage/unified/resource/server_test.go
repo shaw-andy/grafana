@@ -853,7 +853,7 @@ func TestGetQuotaUsage(t *testing.T) {
 			_ = s.Stop(ctx)
 		})
 
-		resp, err := s.GetQuotaUsage(ctx, &resourcepb.QuotaUsageRequest{
+		resp, err := s.GetQuotaUsage(identity.WithServiceIdentityContext(ctx, 123), &resourcepb.QuotaUsageRequest{
 			Key: &resourcepb.ResourceKey{
 				Namespace: "stacks-123",
 				Group:     "dashboard.grafana.app",
@@ -896,7 +896,7 @@ func TestGetQuotaUsage(t *testing.T) {
 			_ = s.Stop(ctx)
 		})
 
-		resp, err := s.GetQuotaUsage(ctx, &resourcepb.QuotaUsageRequest{
+		resp, err := s.GetQuotaUsage(identity.WithServiceIdentityContext(ctx, 123), &resourcepb.QuotaUsageRequest{
 			Key: &resourcepb.ResourceKey{
 				Namespace: "stacks-123",
 				Group:     "dashboard.grafana.app",
@@ -907,6 +907,114 @@ func TestGetQuotaUsage(t *testing.T) {
 		require.NotNil(t, resp.Error)
 		assert.Equal(t, int32(http.StatusInternalServerError), resp.Error.Code)
 		assert.Equal(t, "stats blew up", resp.Error.Message)
+	})
+}
+
+func TestGetQuotaUsageAuthorization(t *testing.T) {
+	newServer := func(t *testing.T, access authlib.AccessClient) ResourceServer {
+		t.Helper()
+		tmpFile := filepath.Join(t.TempDir(), "overrides.yaml")
+		require.NoError(t, os.WriteFile(tmpFile, []byte(`overrides:
+  "123":
+    quotas:
+      secret.grafana.app/securevalues:
+        limit: 40
+      dashboard.grafana.app/dashboards:
+        limit: 500
+`), 0644))
+		overridesService, err := NewOverridesService(t.Context(), log.NewNopLogger(), prometheus.NewRegistry(), tracing.NewNoopTracerService(), ReloadOptions{
+			FilePath: tmpFile,
+		})
+		require.NoError(t, err)
+
+		searchClient := newFakeResourceIndexClient()
+		searchClient.statsResponse = &resourcepb.ResourceStatsResponse{
+			Stats: []*resourcepb.ResourceStatsResponse_Stats{{Count: 7}},
+		}
+		s, err := NewResourceServer(ResourceServerOptions{
+			Backend:          &mockStorageBackend{},
+			SearchClient:     searchClient,
+			OverridesService: overridesService,
+			AccessClient:     access,
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = s.Stop(t.Context()) })
+		return s
+	}
+	user := func(role identity.RoleType, namespace string) context.Context {
+		return identity.WithRequester(t.Context(), &identity.StaticRequester{
+			Type:      authlib.TypeUser,
+			UserID:    42,
+			UserUID:   "user-42",
+			OrgID:     123,
+			OrgRole:   role,
+			Namespace: namespace,
+		})
+	}
+	usage := func(t *testing.T, s ResourceServer, ctx context.Context, group, res string) *resourcepb.QuotaUsageResponse {
+		t.Helper()
+		resp, err := s.GetQuotaUsage(ctx, &resourcepb.QuotaUsageRequest{
+			Key: &resourcepb.ResourceKey{Namespace: "stacks-123", Group: group, Resource: res},
+		})
+		require.NoError(t, err)
+		return resp
+	}
+	requireCode := func(t *testing.T, resp *resourcepb.QuotaUsageResponse, code int) {
+		t.Helper()
+		require.NotNil(t, resp.Error)
+		require.Equal(t, int32(code), resp.Error.Code)
+		require.Zero(t, resp.Usage)
+		require.Zero(t, resp.Limit)
+	}
+
+	// The storage access client answers allowed for kinds outside its RBAC
+	// allow-list, so an allow-all client stands in for it here.
+	allowAll := authlib.FixedAccessClient(true)
+
+	t.Run("non-admin user cannot count a kind storage does not enforce", func(t *testing.T) {
+		s := newServer(t, allowAll)
+		for _, role := range []identity.RoleType{identity.RoleViewer, identity.RoleEditor} {
+			requireCode(t, usage(t, s, user(role, "stacks-123"), "secret.grafana.app", "securevalues"), http.StatusForbidden)
+			requireCode(t, usage(t, s, user(role, "stacks-123"), "advisor.grafana.app", "checks"), http.StatusForbidden)
+		}
+	})
+
+	t.Run("org admin can count a kind storage does not enforce", func(t *testing.T) {
+		resp := usage(t, newServer(t, allowAll), user(identity.RoleAdmin, "stacks-123"), "secret.grafana.app", "securevalues")
+		require.Nil(t, resp.Error)
+		require.Equal(t, int64(7), resp.Usage)
+		require.Equal(t, int64(40), resp.Limit)
+	})
+
+	t.Run("user needs list permission on an enforced kind", func(t *testing.T) {
+		resp := usage(t, newServer(t, allowAll), user(identity.RoleViewer, "stacks-123"), "dashboard.grafana.app", "dashboards")
+		require.Nil(t, resp.Error)
+		require.Equal(t, int64(7), resp.Usage)
+
+		requireCode(t, usage(t, newServer(t, authlib.FixedAccessClient(false)), user(identity.RoleViewer, "stacks-123"), "dashboard.grafana.app", "dashboards"), http.StatusForbidden)
+		requireCode(t, usage(t, newServer(t, authlib.FixedAccessClient(false)), user(identity.RoleAdmin, "stacks-123"), "secret.grafana.app", "securevalues"), http.StatusForbidden)
+	})
+
+	t.Run("user cannot count another namespace", func(t *testing.T) {
+		requireCode(t, usage(t, newServer(t, allowAll), user(identity.RoleAdmin, "stacks-999"), "dashboard.grafana.app", "dashboards"), http.StatusForbidden)
+	})
+
+	t.Run("request without identity is refused", func(t *testing.T) {
+		requireCode(t, usage(t, newServer(t, allowAll), t.Context(), "dashboard.grafana.app", "dashboards"), http.StatusUnauthorized)
+	})
+
+	t.Run("group or resource with a separator is refused", func(t *testing.T) {
+		s := newServer(t, allowAll)
+		ctx := user(identity.RoleViewer, "stacks-123")
+		requireCode(t, usage(t, s, ctx, "secret.grafana.app/securevalues", "x"), http.StatusBadRequest)
+		requireCode(t, usage(t, s, ctx, "dashboard.grafana.app", "dashboards/../securevalues"), http.StatusBadRequest)
+		requireCode(t, usage(t, s, ctx, "", "dashboards"), http.StatusBadRequest)
+	})
+
+	t.Run("service identity is trusted", func(t *testing.T) {
+		resp := usage(t, newServer(t, authlib.FixedAccessClient(false)), identity.WithServiceIdentityContext(t.Context(), 123), "secret.grafana.app", "securevalues")
+		require.Nil(t, resp.Error)
+		require.Equal(t, int64(7), resp.Usage)
 	})
 }
 
