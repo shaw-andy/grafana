@@ -133,6 +133,11 @@ func (c *jobsConnector) handleGetJob(ctx context.Context, urlPath, name, prefix 
 		return
 	}
 
+	if err := c.authorizeHistoricJobsRead(ctx, ns); err != nil {
+		responder.Error(err)
+		return
+	}
+
 	if idx > 0 {
 		jobUID := urlPath[idx+len(prefix):]
 		if !ValidUUID(jobUID) {
@@ -420,6 +425,19 @@ func (c *jobsConnector) authorizeAdminJob(ctx context.Context, cfg *provisioning
 		Group:     provisioning.GROUP,
 		Resource:  provisioning.RepositoryResourceInfo.GetName(),
 		Namespace: cfg.Namespace,
+	}, "")
+}
+
+// authorizeHistoricJobsRead checks that the requesting user may read completed
+// job history. Finished jobs carry paths, resource names, commit messages and
+// git URLs for any folder, so this uses the admin-only historicjobs:read rather
+// than jobs:read, which is granted to Editor.
+func (c *jobsConnector) authorizeHistoricJobsRead(ctx context.Context, namespace string) error {
+	return c.access.WithFallbackRole(identity.RoleAdmin).Check(ctx, authlib.CheckRequest{
+		Verb:      utils.VerbGet,
+		Group:     provisioning.GROUP,
+		Resource:  provisioning.HistoricJobResourceInfo.GetName(),
+		Namespace: namespace,
 	}, "")
 }
 
