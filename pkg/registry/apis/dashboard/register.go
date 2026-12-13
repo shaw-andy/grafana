@@ -568,13 +568,14 @@ func (b *DashboardsAPIBuilder) validateLibraryPanelFolder(ctx context.Context, o
 // validateDelete checks if a dashboard can be deleted
 func (b *DashboardsAPIBuilder) validateDelete(ctx context.Context, a admission.Attributes) error {
 	obj := a.GetOperationOptions()
-	deleteOptions, ok := obj.(*metav1.DeleteOptions)
-	if !ok {
+	if _, ok := obj.(*metav1.DeleteOptions); !ok {
 		return fmt.Errorf("expected v1.DeleteOptions")
 	}
 
-	// Skip validation for forced deletions (grace period = 0)
-	if deleteOptions.GracePeriodSeconds != nil && *deleteOptions.GracePeriodSeconds == 0 {
+	// Internal cleanup (e.g. removing dashboards whose provisioning config is gone) must be able to
+	// delete provisioned dashboards. DeleteOptions come from the client, so only the caller identity
+	// can grant that bypass.
+	if identity.IsServiceIdentity(ctx) {
 		return nil
 	}
 	// Skip validation for DeleteCollection requests (DELETE .../dashboards)

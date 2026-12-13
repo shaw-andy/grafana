@@ -1925,7 +1925,8 @@ func (dr *DashboardServiceImpl) deleteDashboardThroughK8s(ctx context.Context, c
 		cmd.UID = result.UID
 	}
 
-	// use a grace period of 0 to indicate to skip the check of deleting provisioned dashboards
+	// The grace period does not bypass the provisioned dashboard check in admission; callers that must
+	// delete provisioned dashboards have to run with a service identity.
 	var gracePeriod *int64
 	if !validateProvisionedDashboard {
 		noGracePeriod := int64(0)
