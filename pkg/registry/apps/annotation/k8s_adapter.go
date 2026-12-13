@@ -353,6 +353,10 @@ func (s *k8sRESTAdapter) Update(ctx context.Context,
 		return nil, false, err
 	}
 
+	if err := validateFieldSizes(resource); err != nil {
+		return nil, false, err
+	}
+
 	// Check authz on both existing and new body: prevents privilege escalation via scope changes.
 	allowed, err := canAccessAnnotation(ctx, s.tracer, s.accessClient, s.folderResolver, namespace, existing, utils.VerbUpdate)
 	if err != nil {
@@ -528,7 +532,47 @@ func (s *k8sRESTAdapter) validateAnnotation(anno *annotationV0.Annotation) error
 		return err
 	}
 
+	if err := validateFieldSizes(anno); err != nil {
+		return err
+	}
+
 	return validateMetadata(anno)
+}
+
+// validateFieldSizes bounds the free-form fields every backend persists. The
+// Postgres store keeps them in unbounded text columns, so this is the only cap.
+func validateFieldSizes(a *annotationV0.Annotation) error {
+	if len(a.Spec.Text) > maxTextLength {
+		return apierrors.NewBadRequest(fmt.Sprintf(
+			"%v: text length (%d) exceeds the maximum allowed (%d)", ErrInvalidInput, len(a.Spec.Text), maxTextLength))
+	}
+
+	// Estimated as the JSON array length, matching the legacy SQL writer's tag check.
+	tagsLength := 2
+	for i, t := range a.Spec.Tags {
+		tagsLength += len(t) + 2
+		if i > 0 {
+			tagsLength++
+		}
+	}
+	if tagsLength > maxTagsLength {
+		return apierrors.NewBadRequest(fmt.Sprintf(
+			"%v: tags length (%d) exceeds the maximum allowed (%d)", ErrInvalidInput, tagsLength, maxTagsLength))
+	}
+
+	for _, scope := range a.Spec.Scopes {
+		if len(scope) > maxScopeLength {
+			return apierrors.NewBadRequest(fmt.Sprintf(
+				"%v: scope length (%d) exceeds the maximum allowed (%d)", ErrInvalidInput, len(scope), maxScopeLength))
+		}
+	}
+
+	if data, ok := GetLegacyData(a); ok && len(data) > maxLegacyDataLength {
+		return apierrors.NewBadRequest(fmt.Sprintf(
+			"%v: data length (%d) exceeds the maximum allowed (%d)", ErrInvalidInput, len(data), maxLegacyDataLength))
+	}
+
+	return nil
 }
 
 func (s *k8sRESTAdapter) validateScopeCount(a *annotationV0.Annotation) error {
