@@ -90,18 +90,15 @@ function installHostileDataSource() {
 
 function expectFiniteEmptyPageFollow(probe: HostileRulesProbe) {
   const requests = probe.requests();
-  expect(requests).toBeGreaterThan(0);
-  expect(requests).toBeLessThan(EMPTY_PAGE_REQUEST_CUTOFF);
-
   const sentTokens = probe.sentTokens();
   const issuedTokens = probe.issuedTokens();
+
+  expect(requests).toBeGreaterThan(0);
   expect(sentTokens[0]).toBeNull();
-  if (sentTokens.length > 1) {
-    expect(sentTokens[1]).toBe(issuedTokens[0]);
-  }
   sentTokens.slice(1).forEach((sent, index) => {
     expect(sent).toBe(issuedTokens[index]);
   });
+  expect(requests).toBeLessThan(EMPTY_PAGE_REQUEST_CUTOFF);
 }
 
 const intersection = installControllableIntersectionObserver();
