@@ -135,6 +135,37 @@ func TestDashboardAPIBuilder_Validate(t *testing.T) {
 			expectedError: false,
 		},
 		{
+			name: "should block deletion of dashboard whose manager disallows edits",
+			inputObj: &dashv1.Dashboard{
+				Spec:       common.Unstructured{},
+				TypeMeta:   metav1.TypeMeta{Kind: "Dashboard"},
+				ObjectMeta: metav1.ObjectMeta{Name: "test"},
+			},
+			deletionOptions: metav1.DeleteOptions{GracePeriodSeconds: nil},
+			managerAnnotations: map[string]string{
+				utils.AnnoKeyManagerKind:     string(utils.ManagerKindKubectl),
+				utils.AnnoKeyManagerIdentity: "some-identity",
+			},
+			checkRan:      true,
+			expectedError: true,
+		},
+		{
+			name: "should allow deletion of dashboard whose manager allows edits",
+			inputObj: &dashv1.Dashboard{
+				Spec:       common.Unstructured{},
+				TypeMeta:   metav1.TypeMeta{Kind: "Dashboard"},
+				ObjectMeta: metav1.ObjectMeta{Name: "test"},
+			},
+			deletionOptions: metav1.DeleteOptions{GracePeriodSeconds: nil},
+			managerAnnotations: map[string]string{
+				utils.AnnoKeyManagerKind:        string(utils.ManagerKindKubectl),
+				utils.AnnoKeyManagerIdentity:    "some-identity",
+				utils.AnnoKeyManagerAllowsEdits: "true",
+			},
+			checkRan:      true,
+			expectedError: false,
+		},
+		{
 			name: "should still run the check for delete if grace period is not 0",
 			inputObj: &dashv1.Dashboard{
 				Spec:       common.Unstructured{},
@@ -198,6 +229,81 @@ func TestDashboardAPIBuilder_Validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDashboardAPIBuilder_ValidateUpdateRespectsStoredEditLock(t *testing.T) {
+	editorCtx := identity.WithRequester(context.Background(), &user.SignedInUser{
+		UserID: 2, OrgID: 1, OrgRole: identity.RoleEditor,
+	})
+	serviceCtx, _ := identity.WithServiceIdentity(context.Background(), 1)
+
+	locked := func(kind utils.ManagerKind, allowsEdits bool) map[string]string {
+		return map[string]string{
+			utils.AnnoKeyManagerKind:        string(kind),
+			utils.AnnoKeyManagerIdentity:    "file-provider",
+			utils.AnnoKeyManagerAllowsEdits: fmt.Sprintf("%t", allowsEdits),
+		}
+	}
+
+	tests := []struct {
+		name          string
+		ctx           context.Context
+		stored        map[string]string
+		expectBlocked bool
+	}{
+		{name: "classic file manager without edits is locked", ctx: editorCtx, stored: locked(utils.ManagerKindClassicFP, false), expectBlocked: true}, //nolint:staticcheck
+		{name: "kubectl manager without edits is locked", ctx: editorCtx, stored: locked(utils.ManagerKindKubectl, false), expectBlocked: true},
+		{name: "terraform manager without edits is locked", ctx: editorCtx, stored: locked(utils.ManagerKindTerraform, false), expectBlocked: true},
+		{name: "plugin manager without edits is locked", ctx: editorCtx, stored: locked(utils.ManagerKindPlugin, false), expectBlocked: true},
+		{name: "manager that allows edits is not locked", ctx: editorCtx, stored: locked(utils.ManagerKindClassicFP, true)}, //nolint:staticcheck
+		{name: "unmanaged dashboard is not locked", ctx: editorCtx, stored: nil},
+		{name: "repo manager is left to unified storage", ctx: editorCtx, stored: locked(utils.ManagerKindRepo, false)},
+		{name: "unknown manager kind is not locked", ctx: editorCtx, stored: locked(utils.ManagerKind("some-other-manager"), false)},
+		{name: "service identity can update a locked dashboard", ctx: serviceCtx, stored: locked(utils.ManagerKindClassicFP, false)}, //nolint:staticcheck
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stored, err := utils.MetaAccessor(newDashboardUnstructured("test", tt.stored))
+			require.NoError(t, err)
+			err = checkManagerAllowsEdits(tt.ctx, stored)
+			if tt.expectBlocked {
+				require.Error(t, err)
+				require.True(t, apierrors.IsBadRequest(err))
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+
+	t.Run("update that strips or unlocks the manager is still rejected", func(t *testing.T) {
+		dash := func(annotations map[string]string, title string) *dashv1.Dashboard {
+			return &dashv1.Dashboard{
+				TypeMeta:   metav1.TypeMeta{Kind: "Dashboard"},
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "stacks-123", Annotations: annotations},
+				Spec:       common.Unstructured{Object: map[string]interface{}{"title": title}},
+			}
+		}
+		old := dash(locked(utils.ManagerKindClassicFP, false), "operator")                                  //nolint:staticcheck
+		for _, newAnnotations := range []map[string]string{nil, locked(utils.ManagerKindClassicFP, true)} { //nolint:staticcheck
+			updated := dash(newAnnotations, "changed")
+			b := &DashboardsAPIBuilder{}
+			err := b.Validate(editorCtx, admission.NewAttributesRecord(
+				updated,
+				old,
+				dashv1.DashboardResourceInfo.GroupVersionKind(),
+				"stacks-123",
+				"test",
+				dashv1.DashboardResourceInfo.GroupVersionResource(),
+				"",
+				admission.Update,
+				&metav1.UpdateOptions{},
+				false,
+				&user.SignedInUser{},
+			), nil)
+			require.Error(t, err)
+			require.True(t, apierrors.IsBadRequest(err))
+		}
+	})
 }
 
 func TestDashboardAPIBuilder_StandaloneLibraryPanelAdmissionEnforcesAccess(t *testing.T) {
