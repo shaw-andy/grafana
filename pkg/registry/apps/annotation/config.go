@@ -19,6 +19,15 @@ const (
 	// defaultMaxScopeCount caps how many scopes can be attached to a single
 	// annotation. 0 means no scopes are allowed.
 	defaultMaxScopeCount = 5
+
+	// Field size caps applied to every create and update. maxTextLength and
+	// maxLegacyDataLength match the MySQL TEXT columns of the legacy annotation
+	// table; maxTagsLength is the highest [annotations] tags_length the legacy
+	// SQL writer accepts.
+	maxTextLength       = 64 * 1024
+	maxLegacyDataLength = 64 * 1024
+	maxTagsLength       = 4096
+	maxScopeLength      = 1024
 	// defaultFolderCacheTTL is how long a resolved dashboard->folder mapping is cached.
 	defaultFolderCacheTTL = 30 * time.Second
 )
