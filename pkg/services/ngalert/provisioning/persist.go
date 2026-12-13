@@ -58,6 +58,8 @@ type RuleStore interface {
 	GetAlertRulesGroupByRuleUID(ctx context.Context, query *models.GetAlertRulesGroupByRuleUIDQuery) ([]*models.AlertRule, error)
 	GetAlertRuleVersions(ctx context.Context, orgID int64, guid string) ([]*models.AlertRuleVersion, error)
 	ListDeletedRules(ctx context.Context, orgID int64) ([]*models.AlertRule, error)
+	ListDeletedRuleNamespaces(ctx context.Context, orgID int64) ([]string, error)
+	ListDeletedRulesInNamespaces(ctx context.Context, orgID int64, namespaceUIDs []string) ([]*models.AlertRule, error)
 }
 
 // QuotaChecker represents the ability to evaluate whether quotas are met.

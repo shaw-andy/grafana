@@ -344,10 +344,42 @@ func (st DBstore) GetAlertRuleVersionFolders(ctx context.Context, orgID int64, g
 // It ensures that only the latest version of each rule is included and filters out invalid or duplicated versions.
 // Returns a slice of *models.AlertRule  or an error if the operation fails.
 func (st DBstore) ListDeletedRules(ctx context.Context, orgID int64) ([]*ngmodels.AlertRule, error) {
+	return st.listDeletedRules(ctx, orgID, nil)
+}
+
+// ListDeletedRulesInNamespaces is like ListDeletedRules but only reads deleted rules whose last
+// namespace is one of namespaceUIDs, so rule bodies in other folders are never loaded.
+func (st DBstore) ListDeletedRulesInNamespaces(ctx context.Context, orgID int64, namespaceUIDs []string) ([]*ngmodels.AlertRule, error) {
+	if len(namespaceUIDs) == 0 {
+		return []*ngmodels.AlertRule{}, nil
+	}
+	return st.listDeletedRules(ctx, orgID, namespaceUIDs)
+}
+
+// ListDeletedRuleNamespaces returns the distinct namespace UIDs of deleted rules in the organization
+// without reading the rule bodies.
+func (st DBstore) ListDeletedRuleNamespaces(ctx context.Context, orgID int64) ([]string, error) {
+	namespaces := make([]string, 0)
+	err := st.SQLStore.WithDbSession(ctx, func(sess *db.Session) error {
+		return sess.Table(alertRuleVersion{}).
+			Where("rule_org_id = ? AND rule_uid = ''", orgID).
+			Distinct("rule_namespace_uid").
+			Find(&namespaces)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return namespaces, nil
+}
+
+func (st DBstore) listDeletedRules(ctx context.Context, orgID int64, namespaceUIDs []string) ([]*ngmodels.AlertRule, error) {
 	alertRules := make([]*ngmodels.AlertRule, 0)
 	err := st.SQLStore.WithDbSession(ctx, func(sess *db.Session) error {
-		// take only the latest versions of each rule by GUID
-		rows, err := sess.Table(alertRuleVersion{}).Where("rule_org_id = ? AND rule_uid = ''", orgID).Desc("created", "id").Rows(alertRuleVersion{})
+		q := sess.Table(alertRuleVersion{}).Where("rule_org_id = ? AND rule_uid = ''", orgID)
+		if namespaceUIDs != nil {
+			q = q.In("rule_namespace_uid", namespaceUIDs)
+		}
+		rows, err := q.Desc("created", "id").Rows(alertRuleVersion{})
 		if err != nil {
 			return err
 		}
@@ -1592,6 +1624,25 @@ func (st DBstore) Count(ctx context.Context, orgID int64) (int64, error) {
 		return nil
 	})
 	return r.Count, err
+}
+
+// CountDeletedRules counts deleted rules retained for restore. If orgID is 0 it counts across all organizations.
+func (st DBstore) CountDeletedRules(ctx context.Context, orgID int64) (int64, error) {
+	//nolint:staticcheck // not yet migrated to OpenFeature
+	if st.FeatureToggles == nil || !st.FeatureToggles.IsEnabledGlobally(featuremgmt.FlagAlertRuleRestore) {
+		return 0, nil
+	}
+	var count int64
+	err := st.SQLStore.WithDbSession(ctx, func(sess *sqlstore.DBSession) error {
+		q := sess.Table(alertRuleVersion{}).Where("rule_uid = ''")
+		if orgID != 0 {
+			q = q.And("rule_org_id = ?", orgID)
+		}
+		c, err := q.Count()
+		count = c
+		return err
+	})
+	return count, err
 }
 
 func (st DBstore) GetRuleGroupInterval(ctx context.Context, orgID int64, namespaceUID string, ruleGroup string) (int64, error) {
