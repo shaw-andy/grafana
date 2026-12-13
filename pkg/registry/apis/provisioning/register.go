@@ -499,7 +499,7 @@ func (b *APIBuilder) GetAuthorizer() authorizer.Authorizer {
 //   - CRUD: repositories:create/read/write/delete
 //   - Subresources: files (any auth), refs (editor), resources/history/status (admin)
 //   - Test: repositories:write
-//   - Jobs subresource: jobs:create/read
+//   - Jobs subresource: jobs:create (POST), historicjobs:read (GET)
 //
 // Connections:
 //   - CRUD: connections:create/read/write/delete
@@ -645,8 +645,18 @@ func (b *APIBuilder) authorizeRepositorySubresource(ctx context.Context, a autho
 			Namespace: a.GetNamespace(),
 		}, ""))
 
-	// Jobs subresource - check jobs permissions with the verb (editors can manage jobs)
+	// Jobs subresource. Only POST creates a job; every other request reads completed
+	// job history (the historicjobs data, including paths, resource names and git URLs
+	// from any folder), so it requires the admin-only historicjobs:read.
 	case "jobs":
+		if a.GetVerb() != apiutils.VerbCreate {
+			return toAuthorizerDecision(b.accessWithAdmin.Check(ctx, authlib.CheckRequest{
+				Verb:      apiutils.VerbGet,
+				Group:     provisioning.GROUP,
+				Resource:  provisioning.HistoricJobResourceInfo.GetName(),
+				Namespace: a.GetNamespace(),
+			}, ""))
+		}
 		return toAuthorizerDecision(b.accessWithEditor.Check(ctx, authlib.CheckRequest{
 			Verb:      a.GetVerb(),
 			Group:     provisioning.GROUP,
