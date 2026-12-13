@@ -11,7 +11,8 @@ var dbName = "frames"
 
 // FramesDBProvider is a go-mysql-server DatabaseProvider that provides access to a set of Frames.
 type FramesDBProvider struct {
-	db mysql.Database
+	db              mysql.Database
+	aggregateBudget aggregateBudget
 }
 
 func (p *FramesDBProvider) Database(_ *mysql.Context, _ string) (mysql.Database, error) {
@@ -20,6 +21,13 @@ func (p *FramesDBProvider) Database(_ *mysql.Context, _ string) (mysql.Database,
 
 func (p *FramesDBProvider) HasDatabase(_ *mysql.Context, _ string) bool {
 	return true
+}
+
+// Function replaces built-in string-building functions with versions that
+// refuse to allocate oversized results. go-mysql-server consults the provider
+// before its built-in registry.
+func (p *FramesDBProvider) Function(_ *mysql.Context, name string) (mysql.Function, bool) {
+	return boundedStringFunction(name, &p.aggregateBudget)
 }
 
 func (p *FramesDBProvider) AllDatabases(_ *mysql.Context) []mysql.Database {
