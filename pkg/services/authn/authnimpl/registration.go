@@ -113,6 +113,14 @@ func ProvideRegistration(
 	// Pass nil for k8sClient - it will be handled gracefully in the SCIMSettingsUtil
 	userSync := sync.ProvideUserSync(userService, userProtectionService, authInfoService, quotaService, tracer, features, cfg, nil)
 	orgSync := sync.ProvideOrgSync(userService, orgService, accessControlService, cfg, tracer)
+
+	// Provisioning validation must run before any hook that writes to the user record,
+	// otherwise a sign-in that is rejected here would still have modified the account.
+	//nolint:staticcheck // not yet migrated to OpenFeature
+	if features.IsEnabledGlobally(featuremgmt.FlagEnableSCIM) {
+		authnSvc.RegisterPostAuthHook(userSync.ValidateUserProvisioningHook, 5)
+	}
+
 	authnSvc.RegisterPostAuthHook(userSync.SyncUserHook, 10)
 	authnSvc.RegisterPostAuthHook(userSync.EnableUserHook, 20)
 	authnSvc.RegisterPostAuthHook(orgSync.SyncOrgRolesHook, 40)
@@ -123,11 +131,6 @@ func ProvideRegistration(
 	// Surface external groups as the identity's groups under the flag (see hook doc).
 	// After FetchSyncedUserHook (100) so it overrides stored team memberships.
 	authnSvc.RegisterPostAuthHook(sync.ProvideGroupsClaimSync(cfg).SyncGroupsClaimHook, 115)
-
-	//nolint:staticcheck // not yet migrated to OpenFeature
-	if features.IsEnabledGlobally(featuremgmt.FlagEnableSCIM) {
-		authnSvc.RegisterPostAuthHook(userSync.ValidateUserProvisioningHook, 30)
-	}
 
 	rbacSync := sync.ProvideRBACSync(cfg, accessControlService, tracer, permRegistry)
 	authnSvc.RegisterPostAuthHook(rbacSync.SyncCloudRoles, 110)

@@ -199,6 +199,8 @@ func (s *UserSync) ValidateUserProvisioningHook(ctx context.Context, currentIden
 		return nil
 	}
 
+	s.alignDefaultOrgID(ctx, currentIdentity)
+
 	effectiveReject := s.shouldRejectNonProvisionedUsers(ctx, currentIdentity)
 
 	if !effectiveReject {
@@ -222,7 +224,9 @@ func (s *UserSync) ValidateUserProvisioningHook(ctx context.Context, currentIden
 	usr, authInfo, err := s.getUser(ctx, currentIdentity)
 	if err != nil {
 		if errors.Is(err, user.ErrUserNotFound) {
-			return nil
+			// A user created during sync is never provisioned, so reject before it is created.
+			log.Error("Failed to authenticate user, user is not provisioned")
+			return errUserNotProvisioned.Errorf("user is not provisioned")
 		}
 		log.Error("Failed to fetch user for validation", "error", err)
 		return errUnableToRetrieveUserOrAuthInfo.Errorf("unable to retrieve user or authInfo for validation")
@@ -288,6 +292,17 @@ func (s *UserSync) shouldRejectNonProvisionedUsers(ctx context.Context, currentI
 	return effectiveRejectNonProvisionedUsers
 }
 
+// Auth proxy and LDAP key the asserted role by DefaultOrgID but never set OrgID,
+// so GetOrgRole() looks up key 0 and resolves to RoleNone. Align OrgID to DefaultOrgID so the
+// asserted role is written to the k8s user's Spec.Role on create/update.
+func (s *UserSync) alignDefaultOrgID(ctx context.Context, id *authn.Identity) {
+	if id.OrgID == 0 &&
+		(id.AuthenticatedBy == login.AuthProxyAuthModule || id.AuthenticatedBy == login.LDAPAuthModule) &&
+		s.openFeatureClient.Boolean(ctx, featuremgmt.FlagKubernetesUsersRedirect, false, openfeature.TransactionContext(ctx)) {
+		id.OrgID = s.cfg.DefaultOrgID()
+	}
+}
+
 // SyncUserHook syncs a user with the database
 func (s *UserSync) SyncUserHook(ctx context.Context, id *authn.Identity, _ *authn.Request) error {
 	ctx, span := s.tracer.Start(ctx, "user.sync.SyncUserHook")
@@ -297,14 +312,7 @@ func (s *UserSync) SyncUserHook(ctx context.Context, id *authn.Identity, _ *auth
 		return nil
 	}
 
-	// Auth proxy and LDAP key the asserted role by DefaultOrgID but never set OrgID,
-	// so GetOrgRole() looks up key 0 and resolves to RoleNone. Align OrgID to DefaultOrgID so the
-	// asserted role is written to the k8s user's Spec.Role on create/update.
-	if id.OrgID == 0 &&
-		(id.AuthenticatedBy == login.AuthProxyAuthModule || id.AuthenticatedBy == login.LDAPAuthModule) &&
-		s.openFeatureClient.Boolean(ctx, featuremgmt.FlagKubernetesUsersRedirect, false, openfeature.TransactionContext(ctx)) {
-		id.OrgID = s.cfg.DefaultOrgID()
-	}
+	s.alignDefaultOrgID(ctx, id)
 
 	// Does user exist in the database?
 	usr, userAuth, err := s.getUser(ctx, id)
