@@ -362,17 +362,26 @@ export default function KeyValuesTable(props: KeyValuesTableProps) {
         <tbody className={styles.body}>
           {data.map((row, i) => {
             let html = '';
+            let jsonTable: ReactNode;
+            // Code and text values come straight from the datasource, so they must render as text, never as markup.
             if (row.type === 'code') {
-              html = `<pre style="border: none; background: none">${row.value}</pre>`;
+              jsonTable = (
+                <div className={styles.jsonTable}>
+                  <pre style={{ border: 'none', background: 'none' }}>{String(row.value)}</pre>
+                </div>
+              );
             } else if (row.type === 'text') {
-              html = `<span style="white-space: pre-wrap;">${row.value}</span>`;
+              jsonTable = (
+                <div className={styles.jsonTable}>
+                  <span style={{ whiteSpace: 'pre-wrap' }}>{String(row.value)}</span>
+                </div>
+              );
             } else {
               html = jsonMarkup(parseIfComplexJson(row.value));
+              jsonTable = (
+                <div className={styles.jsonTable} dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />
+              );
             }
-
-            const jsonTable = (
-              <div className={styles.jsonTable} dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />
-            );
             const links = linksGetter?.(data, i) ?? [];
             let valueMarkup =
               links.length > 1 ? (
