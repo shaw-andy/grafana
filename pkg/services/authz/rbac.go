@@ -15,7 +15,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 	"k8s.io/client-go/rest"
 
 	authnlib "github.com/grafana/authlib/authn"
@@ -292,12 +291,13 @@ func newRemoteRBACClient(clientCfg *authzClientSettings, tracer trace.Tracer, re
 		return nil, fmt.Errorf("failed to initialize token exchange client: %w", err)
 	}
 
-	transportCreds := insecure.NewCredentials()
-	if clientCfg.certFile != "" {
-		transportCreds, err = credentials.NewClientTLSFromFile(clientCfg.certFile, "")
-		if err != nil {
-			return nil, fmt.Errorf("failed to load TLS credentials: %w", err)
-		}
+	// Every call carries an access token, so the connection must be encrypted.
+	if clientCfg.certFile == "" {
+		return nil, errors.New("remote authorization requires [authorization] cert_file to be set")
+	}
+	transportCreds, err := credentials.NewClientTLSFromFile(clientCfg.certFile, "")
+	if err != nil {
+		return nil, fmt.Errorf("failed to load TLS credentials: %w", err)
 	}
 
 	authzRequestDuration := promauto.With(reg).NewHistogramVec(prometheus.HistogramOpts{
