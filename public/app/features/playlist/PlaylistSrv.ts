@@ -1,8 +1,10 @@
 import { type Location } from 'history';
 import { pickBy } from 'lodash';
 
-import { locationUtil, urlUtil, rangeUtil } from '@grafana/data';
+import { AppEvents, locationUtil, urlUtil, rangeUtil } from '@grafana/data';
+import { t } from '@grafana/i18n';
 import { locationService } from '@grafana/runtime';
+import { appEvents } from 'app/core/app_events';
 import { StateManagerBase } from 'app/core/services/StateManagerBase';
 
 import { type Playlist } from '../../api/clients/playlist/v1';
@@ -19,6 +21,23 @@ const queryParamsToPreserve: { [key: string]: boolean } = {
   '_dash.hideLinks': true,
   '_dash.hidePlaylistNav': true,
 };
+
+const MIN_INTERVAL_MS = 1000;
+// Browsers run a timer immediately when its delay does not fit in a signed 32-bit integer.
+const MAX_TIMER_DELAY_MS = 2147483647;
+
+function parsePlaylistInterval(interval: string | undefined): number | undefined {
+  let ms: number;
+  try {
+    ms = rangeUtil.intervalToMs(interval ?? '');
+  } catch {
+    return undefined;
+  }
+  if (!Number.isFinite(ms) || ms < MIN_INTERVAL_MS) {
+    return undefined;
+  }
+  return Math.min(ms, MAX_TIMER_DELAY_MS);
+}
 
 export interface PlaylistSrvState {
   isPlaying: boolean;
@@ -96,6 +115,20 @@ export class PlaylistSrv extends StateManagerBase<PlaylistSrvState> {
   async start(playlist: Playlist) {
     this.stop();
 
+    const interval = parsePlaylistInterval(playlist.spec?.interval);
+    if (interval === undefined) {
+      appEvents.emit(AppEvents.alertError, [
+        t(
+          'playlist.playlist-srv.invalid-interval',
+          'Playlist interval "{{interval}}" is not valid. Use a duration of at least 1s, such as 30s or 5m.',
+          {
+            interval: playlist.spec?.interval ?? '',
+          }
+        ),
+      ]);
+      return;
+    }
+
     this.startUrl = window.location.href;
     this.index = 0;
 
@@ -110,7 +143,7 @@ export class PlaylistSrv extends StateManagerBase<PlaylistSrvState> {
       return;
     }
 
-    this.interval = rangeUtil.intervalToMs(playlist.spec?.interval);
+    this.interval = interval;
 
     const items = await loadDashboards(playlist.spec?.items);
     for (const item of items) {
