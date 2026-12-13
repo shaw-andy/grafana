@@ -1,8 +1,9 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { VariableHide } from '@grafana/data';
 import { selectors } from '@grafana/e2e-selectors';
+import { config } from '@grafana/runtime';
 import {
   CustomVariable,
   LocalValueVariable,
@@ -18,6 +19,7 @@ import { toControlSourceRef } from '../utils/predefinedVariables';
 
 import { DashboardScene } from './DashboardScene';
 import { SectionVariableControls, VariableControls, VariableValueSelectWrapper } from './VariableControls';
+import { expectNoSessionChangingActivation } from './variableDescriptionSession.harness';
 import { AutoGridLayoutManager } from './layout-auto-grid/AutoGridLayoutManager';
 import { DefaultGridLayoutManager } from './layout-default/DefaultGridLayoutManager';
 import { RowItem } from './layout-rows/RowItem';
@@ -200,6 +202,46 @@ describe('VariableControls', () => {
 
     expect(await screen.findByText('folderVar')).toBeInTheDocument();
     expect(screen.getByLabelText("Folder variable, inherited from this dashboard's folder")).toBeInTheDocument();
+  });
+
+  it('does not let a viewer follow a disguised logout link from the variable bar', async () => {
+    config.appUrl = `${window.location.origin}/`;
+    config.appSubUrl = '';
+    const dashboard = buildScene([
+      new TextBoxVariable({
+        name: 'region',
+        description: `See the [documentation](${window.location.origin}/logout) for this variable.`,
+      }),
+    ]);
+    dashboard.activate();
+
+    render(<VariableControls dashboard={dashboard} />);
+
+    fireEvent.focus(await screen.findByLabelText('Variable description'));
+
+    expect(await screen.findByText('documentation')).toBeInTheDocument();
+    expectNoSessionChangingActivation();
+  });
+
+  it('does not let a viewer follow a disguised organization switch from section variables', async () => {
+    config.appUrl = `${window.location.origin}/`;
+    config.appSubUrl = '';
+    const variableSet = new SceneVariableSet({
+      variables: [
+        new CustomVariable({
+          name: 'region',
+          query: 'a,b',
+          description: `See the [documentation](${window.location.origin}/profile/switch-org/2) for this variable.`,
+        }),
+      ],
+    });
+
+    render(<SectionVariableControls variableSet={variableSet} />);
+
+    fireEvent.focus(await screen.findByLabelText('Variable description'));
+
+    expect(await screen.findByText('documentation')).toBeInTheDocument();
+    expectNoSessionChangingActivation();
   });
 
   it('should prefer variablesOverride over dashboard variables', async () => {
