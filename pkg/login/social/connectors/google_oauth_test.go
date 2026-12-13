@@ -1074,24 +1074,41 @@ func TestIsHDAllowed(t *testing.T) {
 			email:                "mycompany.com",
 			allowedDomains:       []string{},
 			expectedErrorMessage: "",
+			validateHD:           true,
 		},
 		{
 			name:                 "should not fail if email is from allowed domain",
 			email:                "mycompany.com",
 			allowedDomains:       []string{"grafana.com", "mycompany.com", "example.com"},
 			expectedErrorMessage: "",
+			validateHD:           true,
+		},
+		{
+			name:                 "should not fail if the hd claim matches an allowed domain in a different case",
+			email:                "MyCompany.com",
+			allowedDomains:       []string{"grafana.com", "mycompany.com"},
+			expectedErrorMessage: "",
+			validateHD:           true,
 		},
 		{
 			name:                 "should fail if email is not from allowed domain",
 			email:                "mycompany.com",
 			allowedDomains:       []string{"grafana.com", "example.com"},
 			expectedErrorMessage: "the hd claim found in the ID token is not present in the allowed domains",
+			validateHD:           true,
+		},
+		{
+			name:                 "should fail if the hd claim is missing",
+			email:                "",
+			allowedDomains:       []string{"grafana.com", "example.com"},
+			expectedErrorMessage: "the hd claim found in the ID token is not present in the allowed domains",
+			validateHD:           true,
 		},
 		{
 			name:           "should not fail if the HD validation is disabled and the email not being from an allowed domain",
 			email:          "mycompany.com",
 			allowedDomains: []string{"grafana.com", "example.com"},
-			validateHD:     true,
+			validateHD:     false,
 		},
 	}
 
