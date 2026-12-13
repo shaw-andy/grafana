@@ -1,6 +1,7 @@
 package logsdrilldown
 
 import (
+	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	restclient "k8s.io/client-go/rest"
 
@@ -24,6 +25,10 @@ type LogsDrilldownAppInstaller struct {
 
 func (l *LogsDrilldownAppInstaller) GetAuthorizer() authorizer.Authorizer {
 	return GetAuthorizer()
+}
+
+func (l *LogsDrilldownAppInstaller) AdmissionPlugin() admission.Factory {
+	return newAdmissionFactory(l.AppInstaller.AdmissionPlugin())
 }
 
 func RegisterAppInstaller(
