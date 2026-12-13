@@ -96,7 +96,7 @@ func (r *dashboardFolderResolver) ResolveFolder(ctx context.Context, namespace, 
 		dash, err := r.client.Get(svcCtx, namespace, dashboardUID)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
-				return "", nil
+				return "", fmt.Errorf("dashboard %q: %w", dashboardUID, ErrDashboardNotFound)
 			}
 			return "", err
 		}

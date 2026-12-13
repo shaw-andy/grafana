@@ -109,12 +109,16 @@ func TestDashboardFolderResolver_ResolveFolder(t *testing.T) {
 		assert.Equal(t, 2, countGets(fakeDyn), "every call should hit the apiserver when caching is disabled")
 	})
 
-	t.Run("missing dashboard returns empty folder", func(t *testing.T) {
-		resolver, _ := newTestDashboardFolderResolver(true)
+	t.Run("missing dashboard returns not found", func(t *testing.T) {
+		resolver, fakeDyn := newTestDashboardFolderResolver(true)
 
 		folder, err := resolver.ResolveFolder(ctx, ns, "missing-uid")
-		require.NoError(t, err)
+		require.ErrorIs(t, err, ErrDashboardNotFound)
 		assert.Equal(t, "", folder)
+
+		_, err = resolver.ResolveFolder(ctx, ns, "missing-uid")
+		require.ErrorIs(t, err, ErrDashboardNotFound)
+		assert.Equal(t, 2, countGets(fakeDyn), "not found must not be cached")
 	})
 
 	t.Run("concurrent calls for the same dashboard groups into one fetch", func(t *testing.T) {
