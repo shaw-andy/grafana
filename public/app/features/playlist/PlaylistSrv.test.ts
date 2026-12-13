@@ -171,4 +171,81 @@ describe('PlaylistSrv', () => {
     const hasStartPage = entries.some((entry: { pathname: string }) => entry.pathname === '/playlists/play/foo');
     expect(hasStartPage).toBe(false);
   });
+
+  describe('non-positive interval', () => {
+    // HTML timers run a non-positive delay immediately: a timeout below 0 is
+    // clamped to 0, then the callback is queued with no wait. Nested timers are
+    // only clamped to 4ms after five levels, and a full page load resets that.
+    const queued: Array<{ delay: number; run: () => void }> = [];
+
+    beforeEach(() => {
+      queued.length = 0;
+      jest.spyOn(window, 'setTimeout').mockImplementation(((cb: TimerHandler, delay?: number, ...args: unknown[]) => {
+        queued.push({
+          delay: typeof delay === 'number' && Number.isFinite(delay) ? delay : 0,
+          run: () => {
+            if (typeof cb === 'function') {
+              cb(...args);
+            }
+          },
+        });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof window.setTimeout);
+      jest.spyOn(window, 'setInterval').mockImplementation(((cb: TimerHandler, delay?: number, ...args: unknown[]) => {
+        queued.push({
+          delay: typeof delay === 'number' && Number.isFinite(delay) ? delay : 0,
+          run: () => {
+            if (typeof cb === 'function') {
+              cb(...args);
+            }
+          },
+        });
+        return 0 as unknown as ReturnType<typeof setInterval>;
+      }) as typeof window.setInterval);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    function runNonPositiveDelays() {
+      const ran = new Set<number>();
+      for (let step = 0; step < 30; step++) {
+        const index = queued.findIndex((timer, i) => !ran.has(i) && timer.delay <= 0);
+        if (index < 0) {
+          return;
+        }
+        ran.add(index);
+        queued[index].run();
+      }
+    }
+
+    it.each(['0s', '0ms', '0.0s', '-1s', '-1ms', '-1'])(
+      'does not rotate dashboards or reload the play page when the interval is %s',
+      async (interval) => {
+        const playlist: Playlist = {
+          ...mockPlaylist,
+          spec: {
+            ...mockPlaylist.spec!,
+            interval,
+          },
+        };
+
+        await srv.start(playlist).catch(() => undefined);
+
+        const history = locationService.getHistory();
+        const pathAfterStart = history.location.pathname;
+
+        runNonPositiveDelays();
+
+        expect({
+          path: history.location.pathname,
+          reloadedPlayPage: hrefMock.mock.calls.some((call) => call[0] === initialUrl),
+        }).toEqual({
+          path: pathAfterStart,
+          reloadedPlayPage: false,
+        });
+      }
+    );
+  });
 });
