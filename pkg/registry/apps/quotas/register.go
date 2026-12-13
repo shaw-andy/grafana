@@ -1,6 +1,7 @@
 package quotas
 
 import (
+	authlib "github.com/grafana/authlib/types"
 	"github.com/grafana/grafana/apps/quotas/pkg/apis"
 	"github.com/grafana/grafana/pkg/storage/unified/resource"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
@@ -33,12 +34,14 @@ func RegisterAppInstaller(
 	cfg *setting.Cfg,
 	features featuremgmt.FeatureToggles,
 	resourceClient resource.ResourceClient,
+	accessClient authlib.AccessClient,
 ) (*QuotasAppInstaller, error) {
 	installer := &QuotasAppInstaller{
 		cfg: cfg,
 	}
 	specificConfig := &quotasapp.QuotasAppConfig{
 		ResourceClient: resourceClient,
+		AccessClient:   accessClient,
 	}
 	provider := simple.NewAppProvider(apis.LocalManifest(), specificConfig, quotasapp.New)
 
