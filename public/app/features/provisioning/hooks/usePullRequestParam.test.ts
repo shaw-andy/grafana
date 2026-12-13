@@ -66,16 +66,34 @@ describe('usePullRequestParam', () => {
   });
 
   describe('URL fields', () => {
-    it('sanitizes javascript: URLs', () => {
+    it('rejects javascript: URLs', () => {
       setParams({
         pull_request_url: 'javascript:alert(1)',
         new_pull_request_url: 'javascript:alert(2)',
         repo_url: 'javascript:alert(3)',
       });
       const { result } = renderHook(() => usePullRequestParam());
-      expect(result.current.prURL).toBe('about:blank');
-      expect(result.current.newPrURL).toBe('about:blank');
-      expect(result.current.repoURL).toBe('about:blank');
+      expect(result.current.prURL).toBeUndefined();
+      expect(result.current.newPrURL).toBeUndefined();
+      expect(result.current.repoURL).toBeUndefined();
+    });
+
+    it.each([
+      ['root-relative path', '/logout'],
+      ['parent-relative path', '../logout'],
+      ['protocol-relative URL', `//${window.location.host}/logout`],
+      ['same-origin URL', `${window.location.origin}/logout`],
+      ['same host over another scheme', `ftp://${window.location.hostname}/logout`],
+      ['same host on another port', `http://${window.location.hostname}:8443/logout`],
+      ['same host with a trailing dot', `http://${window.location.hostname}./logout`],
+      ['same host behind userinfo', `https://github.com@${window.location.host}/logout`],
+      ['malformed percent-encoding', 'https://github.com/%E0%A4%A'],
+    ])('rejects a %s', (_label, value) => {
+      setParams({ pull_request_url: value, new_pull_request_url: value, repo_url: value });
+      const { result } = renderHook(() => usePullRequestParam());
+      expect(result.current.prURL).toBeUndefined();
+      expect(result.current.newPrURL).toBeUndefined();
+      expect(result.current.repoURL).toBeUndefined();
     });
 
     it('preserves valid URLs', () => {
