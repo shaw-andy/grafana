@@ -15,6 +15,30 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+// MaxOutputBytes bounds the total size of the string, JSON and binary values
+// a SQL expression may return.
+const MaxOutputBytes int64 = 64 << 20
+
+func variableLengthSize(v interface{}) int64 {
+	switch t := v.(type) {
+	case string:
+		return int64(len(t))
+	case *string:
+		if t != nil {
+			return int64(len(*t))
+		}
+	case json.RawMessage:
+		return int64(len(t))
+	case *json.RawMessage:
+		if t != nil {
+			return int64(len(*t))
+		}
+	case []byte:
+		return int64(len(t))
+	}
+	return 0
+}
+
 // TODO: Should this accept a row limit and converters, like sqlutil.FrameFromRows?
 func convertToDataFrame(ctx *mysql.Context, iter mysql.RowIter, schema mysql.Schema, maxOutputCells int64) (*data.Frame, error) {
 	f := &data.Frame{}
@@ -31,6 +55,8 @@ func convertToDataFrame(ctx *mysql.Context, iter mysql.RowIter, schema mysql.Sch
 	}
 
 	cellCount := int64(0)
+	outputBytes := int64(0)
+	rowVals := make([]interface{}, len(schema))
 
 	// Iterate through the rows and append data to fields
 	for {
@@ -63,6 +89,7 @@ func convertToDataFrame(ctx *mysql.Context, iter mysql.RowIter, schema mysql.Sch
 			}
 		}
 
+		rowBytes := int64(0)
 		for i, val := range row {
 			// Run val through mysql.Type.Convert to normalize underlying value
 			// of the interface
@@ -79,6 +106,22 @@ func convertToDataFrame(ctx *mysql.Context, iter mysql.RowIter, schema mysql.Sch
 				return nil, fmt.Errorf("unexpected type for column %s: %w", schema[i].Name, err)
 			}
 
+			rowBytes += variableLengthSize(fV)
+			rowVals[i] = fV
+		}
+
+		// The cell limit alone does not bound memory: a single cell can hold an
+		// arbitrarily large string.
+		outputBytes += rowBytes
+		if outputBytes > MaxOutputBytes {
+			f.AppendNotices(data.Notice{
+				Severity: data.NoticeSeverityWarning,
+				Text:     fmt.Sprintf("Query exceeded max output size (%d bytes). Only %d bytes returned.", MaxOutputBytes, outputBytes-rowBytes),
+			})
+			return f, nil
+		}
+
+		for i, fV := range rowVals {
 			f.Fields[i].Append(fV)
 		}
 	}
