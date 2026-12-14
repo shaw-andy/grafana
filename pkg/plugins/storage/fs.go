@@ -73,7 +73,10 @@ func (fs *FS) Extract(ctx context.Context, pluginID string, dirNameFunc DirNameG
 
 func (fs *FS) extractFiles(_ context.Context, pluginArchive *zip.ReadCloser, pluginID string, dirNameFunc DirNameGeneratorFunc) (pluginDir string, err error) {
 	pluginDirName := dirNameFunc(pluginID)
-	installDir := filepath.Join(fs.pluginsDir, pluginDirName)
+	installDir, err := pluginInstallDir(fs.pluginsDir, pluginDirName)
+	if err != nil {
+		return "", err
+	}
 	if _, lstatErr := os.Lstat(installDir); !os.IsNotExist(lstatErr) {
 		fs.log.Debugf("Removing existing installation of plugin %s", installDir)
 		if err := os.RemoveAll(installDir); err != nil {
@@ -202,6 +205,25 @@ func (fs *FS) extractFiles(_ context.Context, pluginArchive *zip.ReadCloser, plu
 		if err := checkSymlinkTarget(root, name, target); err != nil {
 			return "", fmt.Errorf("%v: %w", "failed to extract symlink", err)
 		}
+	}
+
+	return installDir, nil
+}
+
+// pluginInstallDir returns the directory a plugin is installed to. The name comes from the plugin
+// id, which reaches here from install requests and from the dependencies listed in plugin.json, and
+// the directory it names is removed before extraction, so it must be one path element that stays
+// directly under pluginsDir.
+func pluginInstallDir(pluginsDir, dirName string) (string, error) {
+	if dirName == "" || dirName == "." || dirName == ".." ||
+		strings.ContainsAny(dirName, `/\`) || filepath.VolumeName(dirName) != "" || filepath.IsAbs(dirName) {
+		return "", ErrInvalidPluginDirName{Name: dirName}
+	}
+
+	installDir := filepath.Join(pluginsDir, dirName)
+	rel, err := filepath.Rel(filepath.Clean(pluginsDir), installDir)
+	if err != nil || rel != dirName {
+		return "", ErrInvalidPluginDirName{Name: dirName}
 	}
 
 	return installDir, nil
