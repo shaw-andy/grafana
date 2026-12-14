@@ -8,6 +8,7 @@ import { TextLink, useStyles2 } from '@grafana/ui';
 import { attachSkeleton, type SkeletonComponent } from '@grafana/ui/unstable';
 
 import { type NewsItem } from '../types';
+import { getExternalImageUrl } from '../utils';
 
 interface NewsItemProps {
   showImage?: boolean;
@@ -23,6 +24,7 @@ function NewsComponent({ showImage, onClick, data, index, className, headingLeve
   const visualRefreshEnabled = useFlagGrafanaVisualDesignRefresh();
   const styles = useStyles2(getStyles, visualRefreshEnabled);
   const newsItem = data.get(index);
+  const imageUrl = getExternalImageUrl(newsItem.ogImage);
   const title = (
     <TextLink href={textUtil.sanitizeUrl(newsItem.link)} external inline={false} onClick={onClick}>
       {newsItem.title}
@@ -38,7 +40,7 @@ function NewsComponent({ showImage, onClick, data, index, className, headingLeve
 
   return (
     <article aria-labelledby={titleId} className={cx(styles.item, className)}>
-      {showImage && newsItem.ogImage && (
+      {showImage && imageUrl && (
         <a
           tabIndex={-1}
           href={textUtil.sanitizeUrl(newsItem.link)}
@@ -48,7 +50,7 @@ function NewsComponent({ showImage, onClick, data, index, className, headingLeve
           aria-hidden
           onClick={onClick}
         >
-          <img src={newsItem.ogImage} alt={newsItem.title} />
+          <img src={imageUrl} alt={newsItem.title} />
         </a>
       )}
       <div className={styles.body}>
