@@ -2,13 +2,17 @@ import { useState, useEffect } from 'react';
 
 import { AppEvents, LoadingState } from '@grafana/data';
 import { t } from '@grafana/i18n';
-import { config, getBackendSrv, isFetchError, reportInteraction } from '@grafana/runtime';
+import { config, isFetchError, reportInteraction } from '@grafana/runtime';
 import { Spinner, Stack } from '@grafana/ui';
 import { appEvents } from 'app/core/app_events';
 import { Page } from 'app/core/components/Page/Page';
 import { type GrafanaRouteComponentProps } from 'app/core/navigation/types';
 import { ExportFormat } from 'app/features/dashboard/api/types';
 import { isDashboardV1Resource, isDashboardV2Resource } from 'app/features/dashboard/api/utils';
+import {
+  fetchCommunityDashboard,
+  isGnetDashboardId,
+} from 'app/features/dashboard/dashgrid/DashboardLibrary/api/dashboardLibraryApi';
 
 import { type DashboardInputs, DashboardSource } from '../../types';
 import { detectExportFormat, extractV1Inputs, extractV2Inputs } from '../utils/inputs';
@@ -49,8 +53,8 @@ export function DashboardImportK8s({ queryParams }: Props) {
   // Handle gcom dashboard ID from query params on mount
   useEffect(() => {
     const { gcomDashboardId } = queryParams;
-    if (gcomDashboardId) {
-      fetchGcomDashboard(gcomDashboardId);
+    if (isGnetDashboardId(gcomDashboardId)) {
+      fetchGcomDashboard(String(gcomDashboardId));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -61,7 +65,7 @@ export function DashboardImportK8s({ queryParams }: Props) {
     setState((prev) => ({ ...prev, status: LoadingState.Loading }));
 
     try {
-      const response = await getBackendSrv().get(`/api/gnet/dashboards/${id}`);
+      const response = await fetchCommunityDashboard(id);
       const dashboard = response.json;
       const format = detectExportFormat(dashboard);
       const inputs =
@@ -72,7 +76,7 @@ export function DashboardImportK8s({ queryParams }: Props) {
         dashboard,
         dashboardUid: undefined,
         inputs,
-        meta: { updatedAt: response.updatedAt, orgName: response.orgName },
+        meta: { updatedAt: response.updatedAt ?? '', orgName: response.orgName ?? '' },
         source: DashboardSource.Gcom,
         format,
       });
