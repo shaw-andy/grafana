@@ -23,7 +23,8 @@ type Provisioning struct {
 func ProvideProvisioning() *Provisioning {
 	// It's fine to compile a regexp here. The function is only called once per instance of APIBuilder, of which there should only ever be 1.
 	// Assumption: APIVERSION has no leading or trailing slashes.
-	webhookRegexp := regexp.MustCompile("^/apis/" + regexp.QuoteMeta(provisioning.APIVERSION) + "/namespaces/[^/]+/repositories/[^/]+/(webhook|render/.*)$")
+	// Only the webhook is admitted anonymously: its handler verifies the payload signature itself.
+	webhookRegexp := regexp.MustCompile("^/apis/" + regexp.QuoteMeta(provisioning.APIVERSION) + "/namespaces/[^/]+/repositories/[^/]+/webhook$")
 	return &Provisioning{webhookRegexp}
 }
 
