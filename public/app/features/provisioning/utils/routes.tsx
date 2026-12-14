@@ -149,6 +149,21 @@ export function getProvisioningRoutes(): RouteDescriptor[] {
 function RedirectToProvisioningPreview() {
   const { slug = '', '*': rest = '' } = useParams();
   const location = useLocation();
+  // The router has already decoded the params, so dot segments here would be resolved by Navigate
+  // and could move the redirect outside the preview route.
+  const segments = rest.split(/[\\/]/);
+  if (slug === '.' || slug === '..' || segments.some((segment) => segment === '.' || segment === '..')) {
+    return <Navigate replace to={PROVISIONING_URL} />;
+  }
+  const path = rest
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
   // Preserve query params (ref, pull_request_url) from old PR comment links
-  return <Navigate replace to={`${PROVISIONING_PREVIEW_URL}/${slug}/preview/${rest}${location.search}`} />;
+  return (
+    <Navigate
+      replace
+      to={`${PROVISIONING_PREVIEW_URL}/${encodeURIComponent(slug)}/preview/${path}${location.search}`}
+    />
+  );
 }
