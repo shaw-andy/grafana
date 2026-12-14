@@ -97,7 +97,7 @@ func (w *safeMacaronWrapper) CloseNotify() <-chan bool {
 // 2. elevates the current user permissions to Editor if both conditions are met: RBAC is enabled, user does not have Editor role.
 // This is needed to bypass the plugin authorization, which still relies on the legacy roles.
 // This elevation can be considered safe because all upstream calls are protected by the RBAC on web request router level.
-func (p *AlertingProxy) createProxyContext(ctx *contextmodel.ReqContext, request *http.Request, response *response.NormalResponse) *contextmodel.ReqContext {
+func (p *AlertingProxy) createProxyContext(ctx *contextmodel.ReqContext, request *http.Request, response http.ResponseWriter) *contextmodel.ReqContext {
 	cpy := *ctx
 	cpyMCtx := *cpy.Context
 	cpyMCtx.Resp = web.NewResponseWriter(ctx.Req.Method, &safeMacaronWrapper{response})
@@ -114,6 +114,50 @@ func (p *AlertingProxy) createProxyContext(ctx *contextmodel.ReqContext, request
 		cpy.SignedInUser = &newUser
 	}
 	return &cpy
+}
+
+// maxUpstreamResponseBytes bounds how much of a datasource response the alerting proxy buffers in memory.
+// The datasource host controls the body size, so without a bound it can exhaust Grafana's memory.
+const maxUpstreamResponseBytes = 4 << 20
+
+var errUpstreamResponseTooLarge = fmt.Errorf("datasource response exceeds the %d byte limit", maxUpstreamResponseBytes)
+
+// limitedResponseWriter buffers the proxied datasource response and fails writes once the limit is reached,
+// which makes the reverse proxy stop reading the upstream body.
+type limitedResponseWriter struct {
+	*response.NormalResponse
+	limit    int
+	exceeded bool
+}
+
+// WriteHeader refuses a response whose declared length is over the limit before any of its body is read.
+func (w *limitedResponseWriter) WriteHeader(statusCode int) {
+	if n, err := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64); err == nil && n > int64(w.limit) {
+		w.exceeded = true
+	}
+	w.NormalResponse.WriteHeader(statusCode)
+}
+
+func (w *limitedResponseWriter) Write(b []byte) (int, error) {
+	if w.exceeded || len(w.Body())+len(b) > w.limit {
+		w.exceeded = true
+		return 0, errUpstreamResponseTooLarge
+	}
+	return w.NormalResponse.Write(b)
+}
+
+// proxy runs fn and swallows the http.ErrAbortHandler panic that httputil.ReverseProxy raises
+// under an HTTP server when a write fails, but only when that failure is the size limit.
+func (w *limitedResponseWriter) proxy(fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r == http.ErrAbortHandler && w.exceeded {
+				return
+			}
+			panic(r)
+		}
+	}()
+	fn()
 }
 
 type AlertingProxy struct {
@@ -139,21 +183,31 @@ func (p *AlertingProxy) withReq(
 	}
 	// this response will be populated by the response from the datasource
 	resp := response.CreateNormalResponse(make(http.Header), nil, 0)
-	proxyContext := p.createProxyContext(ctx, req, resp)
+	limited := &limitedResponseWriter{NormalResponse: resp, limit: maxUpstreamResponseBytes}
+	proxyContext := p.createProxyContext(ctx, req, limited)
 
 	datasourceID := web.Params(ctx.Req)[":DatasourceID"]
+	var recipient int64
 	if datasourceID != "" {
-		recipient, err := strconv.ParseInt(web.Params(ctx.Req)[":DatasourceID"], 10, 64)
+		recipient, err = strconv.ParseInt(datasourceID, 10, 64)
 		if err != nil {
 			return ErrResp(http.StatusBadRequest, err, "DatasourceID is invalid")
 		}
-		p.DataProxy.ProxyDatasourceRequestWithID(proxyContext, recipient)
-	} else {
-		datasourceUID := web.Params(ctx.Req)[":DatasourceUID"]
-		if datasourceUID == "" {
-			return ErrResp(http.StatusBadRequest, err, "DatasourceUID is empty")
+	}
+	datasourceUID := web.Params(ctx.Req)[":DatasourceUID"]
+	if datasourceID == "" && datasourceUID == "" {
+		return ErrResp(http.StatusBadRequest, err, "DatasourceUID is empty")
+	}
+
+	limited.proxy(func() {
+		if datasourceID != "" {
+			p.DataProxy.ProxyDatasourceRequestWithID(proxyContext, recipient)
+		} else {
+			p.DataProxy.ProxyDatasourceRequestWithUID(proxyContext, datasourceUID)
 		}
-		p.DataProxy.ProxyDatasourceRequestWithUID(proxyContext, datasourceUID)
+	})
+	if limited.exceeded {
+		return ErrResp(http.StatusBadGateway, errUpstreamResponseTooLarge, "")
 	}
 
 	status := resp.Status()
