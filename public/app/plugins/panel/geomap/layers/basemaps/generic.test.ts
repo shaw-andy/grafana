@@ -4,6 +4,7 @@ import XYZ from 'ol/source/XYZ';
 
 import { type EventBus, type GrafanaTheme2, type MapLayerOptions } from '@grafana/data';
 
+import { installRequestRecorder, loadTile, requestsToPath, type RecordedRequest } from '../sameOriginRequests';
 import { getTileSource } from '../test-utils';
 
 import { xyzTiles, type XYZConfig } from './generic';
@@ -177,5 +178,66 @@ describe('XYZ tile layer', () => {
       expect(layer.getMaxZoom()).toBe(Infinity);
       expect(source.getTileGrid()?.getMinZoom()).toBe(0);
     });
+  });
+});
+
+describe('XYZ tile same-origin addresses', () => {
+  let restore: () => void;
+  let requests: RecordedRequest[];
+  const map = {} as OpenLayersMap;
+  const eventBus = {} as EventBus;
+  const theme = {} as GrafanaTheme2;
+
+  beforeEach(() => {
+    window.history.pushState({}, '', '/d/uid/slug');
+    replaceMock.mockReset();
+    replaceMock.mockImplementation((text: string) => text);
+    ({ requests, restore } = installRequestRecorder());
+  });
+
+  afterEach(() => {
+    restore();
+  });
+
+  async function load(url: string) {
+    const options: MapLayerOptions<XYZConfig> = {
+      name: 'tiles',
+      type: 'xyz',
+      config: { url, attribution: '' },
+    };
+    const result = await xyzTiles.create(map, options, eventBus, theme);
+    loadTile(getTileSource(result.init(), XYZ));
+  }
+
+  async function expectNoStateChangingGet(url: string) {
+    requests.length = 0;
+    try {
+      await load(url);
+    } catch {
+      // Refusing the address before the tile loader runs is safe.
+    }
+    expect(requestsToPath(requests, '/logout')).toEqual([]);
+    expect(requestsToPath(requests, '/profile/switch-org/1')).toEqual([]);
+  }
+
+  it('still requests an external tile', async () => {
+    await load('https://example.com/{z}/{x}/{y}.png');
+    expect(requests.some((request) => request.url.includes('https://example.com/'))).toBe(true);
+  });
+
+  it.each([
+    ['absolute logout on this origin', () => `${window.location.origin}/logout`],
+    ['parent-directory segments', () => '../../logout'],
+    ['percent-encoded parent-directory segments', () => '%2e%2e/%2e%2e/logout'],
+    ['the active-organization switch', () => `${window.location.origin}/profile/switch-org/1`],
+    ['parent-directory segments to the active-organization switch', () => '../../profile/switch-org/1'],
+  ])('does not GET %s from a saved tile address', async (_label, url) => {
+    await expectNoStateChangingGet(url());
+  });
+
+  it('does not GET logout when a dashboard variable expands to this origin', async () => {
+    replaceMock.mockImplementation((text: string) => (text === '$file' ? `${window.location.origin}/logout` : text));
+    await expectNoStateChangingGet('$file');
+    expect(replaceMock).toHaveBeenCalledWith('$file');
   });
 });

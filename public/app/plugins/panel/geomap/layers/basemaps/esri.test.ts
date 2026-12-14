@@ -4,6 +4,7 @@ import XYZ from 'ol/source/XYZ';
 
 import { type EventBus, type GrafanaTheme2, type MapLayerHandler, type MapLayerOptions } from '@grafana/data';
 
+import { installRequestRecorder, loadTile, requestsToPath, type RecordedRequest } from '../sameOriginRequests';
 import { getTileSource } from '../test-utils';
 
 import { esriLayers, type ESRIXYZConfig } from './esri';
@@ -60,5 +61,19 @@ describe('esri (ArcGIS MapServer) basemap', () => {
     const layer = handler.init();
     expect(layer).toBeInstanceOf(TileLayer);
     expect(getTileSource(layer, XYZ)).toBeInstanceOf(XYZ);
+  });
+
+  it('does not GET logout from a custom MapServer address on this origin', async () => {
+    window.history.pushState({}, '', '/d/uid/slug');
+    const recorder: { requests: RecordedRequest[]; restore: () => void } = installRequestRecorder();
+    try {
+      const source = await initSource({ server: 'custom', url: `${window.location.origin}/logout` });
+      loadTile(source);
+    } catch {
+      // Refusing the address before the tile loader runs is safe.
+    } finally {
+      recorder.restore();
+    }
+    expect(requestsToPath(recorder.requests, '/logout')).toEqual([]);
   });
 });
