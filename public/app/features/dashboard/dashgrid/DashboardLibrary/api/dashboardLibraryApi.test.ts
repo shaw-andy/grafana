@@ -282,8 +282,36 @@ describe('dashboardLibraryApi', () => {
 
       const result = await fetchCommunityDashboard(gnetId);
 
-      expect(mockGet).toHaveBeenCalledWith('/api/gnet/dashboards/12345');
+      expect(mockGet).toHaveBeenCalledWith('/api/gnet/dashboards/12345', undefined, undefined, {
+        validatePath: true,
+      });
       expect(result).toEqual(mockResponse);
+    });
+
+    it('accepts a numeric id passed as a string', async () => {
+      mockGet.mockResolvedValue({ json: { title: 'Test Dashboard' } });
+
+      await fetchCommunityDashboard('1860');
+
+      expect(mockGet).toHaveBeenCalledWith('/api/gnet/dashboards/1860', undefined, undefined, {
+        validatePath: true,
+      });
+    });
+
+    it.each([
+      '../../../logout',
+      '../../../profile/switch-org/2',
+      '%2e%2e%2f%2e%2e%2flogout',
+      '1860/../../../logout',
+      '1860?x=1',
+      '1860#x',
+      '-1',
+      '1.5',
+      '',
+      ' 1860',
+    ])('rejects %p without calling the backend', async (gnetId) => {
+      await expect(fetchCommunityDashboard(gnetId)).rejects.toThrow('Invalid Grafana.com dashboard ID');
+      expect(mockGet).not.toHaveBeenCalled();
     });
 
     it('should handle dashboard without dependencies', async () => {
