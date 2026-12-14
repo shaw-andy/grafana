@@ -319,6 +319,10 @@ func tagSet[T any](fn func(T) int64, list []T) map[int64]struct{} {
 }
 
 func (r *xormRepositoryImpl) Get(ctx context.Context, query annotations.ItemQuery, accessResources *accesscontrol.AccessResources) ([]*annotations.ItemDTO, error) {
+	if len(query.Tags) > annotations.MaxTagFilters {
+		return nil, annotations.ErrTooManyTagFilters.Errorf("annotation query has %d tag filters (max allowed %d)", len(query.Tags), annotations.MaxTagFilters)
+	}
+
 	var sql bytes.Buffer
 	params := make([]interface{}, 0)
 	items := make([]*annotations.ItemDTO, 0)
