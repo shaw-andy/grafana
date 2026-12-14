@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -495,6 +496,11 @@ func (s *Service) CreateSnapshot(ctx context.Context, signedInUser *user.SignedI
 		return nil, fmt.Errorf("initializing snapshot with GMS for session %s: %w", cmd.SessionUID, err)
 	}
 
+	localDir, err := s.snapshotLocalDir(initResp.SnapshotID)
+	if err != nil {
+		return nil, fmt.Errorf("initializing snapshot with GMS for session %s: %w", cmd.SessionUID, err)
+	}
+
 	// save snapshot to the db
 	snapshot := cloudmigration.CloudMigrationSnapshot{
 		UID:                 util.GenerateShortUID(),
@@ -504,7 +510,7 @@ func (s *Service) CreateSnapshot(ctx context.Context, signedInUser *user.SignedI
 		GMSSnapshotUID:      initResp.SnapshotID,
 		Metadata:            initResp.Metadata,
 		EncryptionAlgo:      initResp.Algo,
-		LocalDir:            filepath.Join(s.cfg.CloudMigration.SnapshotFolder, "grafana", "snapshots", initResp.SnapshotID),
+		LocalDir:            localDir,
 		ResourceStorageType: s.cfg.CloudMigration.ResourceStorageType,
 	}
 
@@ -901,6 +907,11 @@ func (s *Service) deleteLocalFiles(snapshots []cloudmigration.CloudMigrationSnap
 	var err error
 	for _, snapshot := range snapshots {
 		if snapshot.LocalDir != "" {
+			if !s.isInsideSnapshotsDir(snapshot.LocalDir) {
+				err = fmt.Errorf("snapshot local directory %q is outside the snapshot folder", snapshot.LocalDir)
+				s.log.Error("refusing to delete migration snapshot files", "snapshotUid", snapshot.UID, "localDir", snapshot.LocalDir)
+				continue
+			}
 			err = os.RemoveAll(snapshot.LocalDir)
 			if err != nil {
 				// in this case we only log the error, don't return it to continue with the process
@@ -909,4 +920,43 @@ func (s *Service) deleteLocalFiles(snapshots []cloudmigration.CloudMigrationSnap
 		}
 	}
 	return err
+}
+
+func (s *Service) snapshotsDir() string {
+	return filepath.Join(s.cfg.CloudMigration.SnapshotFolder, "grafana", "snapshots")
+}
+
+// snapshotLocalDir returns the directory for a snapshot id received from GMS.
+// The id is remote input and the directory is later removed recursively, so it
+// must be exactly one path segment below the snapshots directory.
+func (s *Service) snapshotLocalDir(snapshotID string) (string, error) {
+	if snapshotID == "" || snapshotID == "." || snapshotID == ".." ||
+		strings.ContainsAny(snapshotID, `/\`+"\x00") ||
+		filepath.IsAbs(snapshotID) || filepath.VolumeName(snapshotID) != "" ||
+		filepath.Base(snapshotID) != snapshotID {
+		return "", fmt.Errorf("invalid snapshot id %q", snapshotID)
+	}
+
+	localDir := filepath.Join(s.snapshotsDir(), snapshotID)
+	if !s.isInsideSnapshotsDir(localDir) {
+		return "", fmt.Errorf("invalid snapshot id %q", snapshotID)
+	}
+	return localDir, nil
+}
+
+// isInsideSnapshotsDir reports whether dir resolves to a path strictly below the snapshots directory.
+func (s *Service) isInsideSnapshotsDir(dir string) bool {
+	root, err := filepath.Abs(s.snapshotsDir())
+	if err != nil {
+		return false
+	}
+	target, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
