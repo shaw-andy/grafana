@@ -12,6 +12,7 @@ import { LOG_LINE_BODY_FIELD_NAME } from '../fieldSelector/logFields';
 import { HighlightedLogRenderer } from './HighlightedLogRenderer';
 import { getStyles } from './LogLine';
 import { useLogListContext } from './LogListContext';
+import { logsSupportHighlighting } from './grammar';
 import { type LogListModel } from './processing';
 
 interface Props {
@@ -36,6 +37,9 @@ export const LogLineDetailsLog = memo(({ log: originalLog, prettifyJSON, syntaxH
     const log = originalLog.clone({ prettifyJSON });
     return log;
   }, [originalLog, prettifyJSON]);
+  // Not every caller renders inside a log list that already applies the highlight budget (e.g. log context).
+  const canHighlight = useMemo(() => logsSupportHighlighting([log]), [log]);
+  const highlight = syntaxHighlighting && canHighlight;
 
   const filterLogLine = useCallback(() => {
     onClickFilterString?.(log.entry, log.dataFrame?.refId);
@@ -119,8 +123,8 @@ export const LogLineDetailsLog = memo(({ log: originalLog, prettifyJSON, syntaxH
             </span>
           ) : (
             <>
-              {!syntaxHighlighting && <span className="field no-highlighting">{log.body}</span>}
-              {syntaxHighlighting && (
+              {!highlight && <span className="field no-highlighting">{log.body}</span>}
+              {highlight && (
                 <span className="field log-syntax-highlight">
                   {<HighlightedLogRenderer tokens={log.highlightedBodyTokens} />}
                 </span>
