@@ -279,7 +279,10 @@ func TestZanzanaPermissionResolver_MergeSearch(t *testing.T) {
 		// "legacy" overlaps an existing scope (must dedup), "zanzana" is new (must be added).
 		r := NewZanzanaPermissionResolver(&fakeZanzanaClient{listResp: &authzv1.ListResponse{Items: []string{"legacy", "zanzana"}}}, mockUserSvc, nil, false)
 
-		got := r.MergeSearch(context.Background(), &user.SignedInUser{OrgID: 1}, 1, accesscontrol.SearchOptions{Action: "dashboards:read", UserID: 2}, base, log.New("test"))
+		siu := &user.SignedInUser{OrgID: 1, Permissions: map[int64]map[string][]string{
+			1: {accesscontrol.ActionUsersPermissionsRead: {accesscontrol.ScopeUsersAll}},
+		}}
+		got := r.MergeSearch(context.Background(), siu, 1, accesscontrol.SearchOptions{Action: "dashboards:read", UserID: 2}, base, log.New("test"))
 
 		require.Contains(t, got, int64(2))
 		require.ElementsMatch(t, []accesscontrol.Permission{
@@ -287,6 +290,83 @@ func TestZanzanaPermissionResolver_MergeSearch(t *testing.T) {
 			{Action: "dashboards:read", Scope: "dashboards:uid:zanzana"},
 		}, got[2])
 	})
+}
+
+type subjectRecordingZanzanaClient struct {
+	fakeZanzanaClient
+	mu       sync.Mutex
+	subjects []string
+}
+
+func (c *subjectRecordingZanzanaClient) List(_ context.Context, req *authzv1.ListRequest) (*authzv1.ListResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.subjects = append(c.subjects, req.Subject)
+	return &authzv1.ListResponse{Items: []string{req.Subject + "-dash"}}, nil
+}
+
+func (c *subjectRecordingZanzanaClient) recorded() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.subjects...)
+}
+
+func TestZanzanaPermissionResolver_SearchUsersPermissions_RequiresPermissionsRead(t *testing.T) {
+	// The caller can read users 2 and 3 (users:read) but only user 2's permissions.
+	siu := &user.SignedInUser{OrgID: 1, Permissions: map[int64]map[string][]string{
+		1: {accesscontrol.ActionUsersPermissionsRead: {accesscontrol.Scope("users", "id", "2")}},
+	}}
+	allowedSubject := authlib.NewTypeID(authlib.TypeUser, "user_2_uid")
+
+	t.Run("all-users search skips users outside users.permissions:read", func(t *testing.T) {
+		mockUserSvc := usertest.NewMockService(t)
+		mockUserSvc.On("Search", mock.Anything, mock.Anything).Return(&user.SearchUserQueryResult{
+			Users: []*user.UserSearchHitDTO{
+				{ID: 2, UID: "user_2_uid"},
+				{ID: 3, UID: "user_3_uid"},
+			},
+			TotalCount: 2,
+		}, nil)
+		zClient := &subjectRecordingZanzanaClient{}
+		r := NewZanzanaPermissionResolver(zClient, mockUserSvc, nil, false)
+
+		got, err := r.SearchUsersPermissions(context.Background(), siu, 1, accesscontrol.SearchOptions{Action: "dashboards:read"})
+		require.NoError(t, err)
+		require.Contains(t, got, int64(2))
+		require.NotContains(t, got, int64(3))
+		require.Equal(t, []string{allowedSubject}, zClient.recorded())
+	})
+
+	t.Run("single-user search for a user outside users.permissions:read is not resolved", func(t *testing.T) {
+		mockUserSvc := usertest.NewMockService(t)
+		zClient := &subjectRecordingZanzanaClient{}
+		r := NewZanzanaPermissionResolver(zClient, mockUserSvc, nil, false)
+
+		got, err := r.SearchUsersPermissions(context.Background(), siu, 1, accesscontrol.SearchOptions{Action: "dashboards:read", UserID: 3})
+		require.NoError(t, err)
+		require.Empty(t, got)
+		require.Empty(t, zClient.recorded())
+	})
+}
+
+func TestService_SearchUsersPermissions_SingleUserRequiresPermissionsRead(t *testing.T) {
+	store := &actest.FakeStore{
+		ExpectedUsersPermissions: map[int64][]accesscontrol.Permission{
+			3: {{Action: "dashboards:read", Scope: "dashboards:uid:legacy"}},
+		},
+		ExpectedUsersRoles: map[int64][]string{3: {"Viewer"}},
+	}
+	zClient := &subjectRecordingZanzanaClient{}
+	svc := setupServiceWithFakeStore(t, store, zClient, usertest.NewMockService(t))
+
+	siu := &user.SignedInUser{OrgID: 1, Permissions: map[int64]map[string][]string{
+		1: {accesscontrol.ActionUsersPermissionsRead: {accesscontrol.Scope("users", "id", "2")}},
+	}}
+
+	got, err := svc.SearchUsersPermissions(context.Background(), siu, accesscontrol.SearchOptions{Action: "dashboards:read", UserID: 3})
+	require.NoError(t, err)
+	require.Empty(t, got)
+	require.Empty(t, zClient.recorded())
 }
 
 func setupServiceWithFakeStore(t *testing.T, store accesscontrol.Store, zClient zanzana.Client, userSvc user.Service) *Service {
@@ -447,8 +527,10 @@ func TestService_SearchUsersPermissions_MergesLegacyAndZanzana(t *testing.T) {
 	svc := setupServiceWithFakeStore(t, store, zClient, mockUserSvc)
 
 	siu := &user.SignedInUser{
-		OrgID:       1,
-		Permissions: map[int64]map[string][]string{},
+		OrgID: 1,
+		Permissions: map[int64]map[string][]string{
+			1: {accesscontrol.ActionUsersPermissionsRead: {accesscontrol.Scope("users", "id", "2")}},
+		},
 	}
 
 	options := accesscontrol.SearchOptions{
@@ -485,8 +567,10 @@ func TestService_SearchUsersPermissions_UsesLegacyWhenZanzanaFails(t *testing.T)
 	svc := setupServiceWithFakeStore(t, store, zClient, mockUserSvc)
 
 	siu := &user.SignedInUser{
-		OrgID:       1,
-		Permissions: map[int64]map[string][]string{},
+		OrgID: 1,
+		Permissions: map[int64]map[string][]string{
+			1: {accesscontrol.ActionUsersPermissionsRead: {accesscontrol.Scope("users", "id", "2")}},
+		},
 	}
 
 	options := accesscontrol.SearchOptions{
