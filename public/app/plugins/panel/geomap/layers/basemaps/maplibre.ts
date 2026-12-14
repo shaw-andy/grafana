@@ -3,6 +3,8 @@ import { apply } from 'ol-mapbox-style';
 
 import { type MapLayerRegistryItem } from '@grafana/data';
 
+import { resolveMapLayerUrl } from '../../utils/mapUrl';
+
 // MapLibre Style Specification constants
 const LAYER_TYPE_BACKGROUND = 'background';
 const PAINT_BACKGROUND_OPACITY = 'background-opacity';
@@ -26,6 +28,11 @@ function resolveMaplibreConfig(config: Partial<MaplibreConfig> = {}): MaplibreCo
   return { ...config, url: config.url || defaultMaplibreConfig.url };
 }
 
+function resolveStyleUrl(url: string): string | undefined {
+  const trimmed = url.trim();
+  return /^mapbox:\/\//i.test(trimmed) ? trimmed : resolveMapLayerUrl(trimmed);
+}
+
 const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
   id: 'maplibre',
   name: 'MapLibre layer',
@@ -37,6 +44,7 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
   create: async (_map, options) => ({
     init: () => {
       const cfg = resolveMaplibreConfig(options.config);
+      const styleUrl = resolveStyleUrl(cfg.url);
       const layerOpacity = options.opacity ?? 1;
       const noRepeat = options.noRepeat ?? false;
       const layer = new LayerGroup({
@@ -57,13 +65,13 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
       };
 
       // Handle async operations in the background
-      const loadStyle = async () => {
+      const loadStyle = async (url: string) => {
         try {
-          const res = await fetch(cfg.url);
+          const res = await fetch(url);
           if (!res.ok) {
-            console.warn(`Failed to load MapLibre style from ${cfg.url}: ${res.status} ${res.statusText}`);
+            console.warn(`Failed to load MapLibre style from ${url}: ${res.status} ${res.statusText}`);
             // Try fallback approach
-            await tryFallbackApply();
+            await tryFallbackApply(url);
             return;
           }
 
@@ -79,18 +87,18 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
             }
           }
 
-          await apply(layer, style, { styleUrl: cfg.url, accessToken: cfg.accessToken });
+          await apply(layer, style, { styleUrl: url, accessToken: cfg.accessToken });
           applyNoRepeat();
         } catch (error) {
           console.warn('Failed to parse or apply MapLibre style JSON:', error);
           // Try fallback approach
-          await tryFallbackApply();
+          await tryFallbackApply(url);
         }
       };
 
-      const tryFallbackApply = async () => {
+      const tryFallbackApply = async (url: string) => {
         try {
-          await apply(layer, cfg.url, { accessToken: cfg.accessToken });
+          await apply(layer, url, { accessToken: cfg.accessToken });
           applyNoRepeat();
         } catch (fallbackError) {
           console.warn('Failed to load MapLibre style from both JSON and direct URL approaches:', fallbackError);
@@ -98,7 +106,9 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
       };
 
       // Start loading the style asynchronously
-      loadStyle();
+      if (styleUrl) {
+        loadStyle(styleUrl);
+      }
 
       return layer;
     },
