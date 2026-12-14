@@ -57,6 +57,11 @@ func WithURLValidator(urlValidator *URLValidator) ValidatorOption {
 // Validate does structural validation (via Factory.Validate) and configuration checks on the repository object.
 // It does not run a health check or compare against existing repositories.
 func (v *RepositoryValidator) Validate(ctx context.Context, cfg *provisioning.Repository) field.ErrorList {
+	// Checked first and alone: later checks echo the raw URL in their errors.
+	if list := validateURLUserinfo(cfg); len(list) > 0 {
+		return list
+	}
+
 	var list field.ErrorList
 
 	// FIXME: Structural validation (URL, branch, path, etc.) is done here via Factory.Validate().

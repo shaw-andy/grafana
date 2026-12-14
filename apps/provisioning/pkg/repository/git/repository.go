@@ -1147,7 +1147,7 @@ func (r *gitRepository) withGitContext(ctx context.Context, ref string) (context
 		ref = r.gitConfig.Branch
 	}
 	logger = logger.With(slog.Group("git_repository",
-		"url", r.gitConfig.URL,
+		"url", repository.RedactURLUserinfo(r.gitConfig.URL),
 		"ref", ref,
 		"namespace", r.config.Namespace,
 		"repository_name", r.config.Name,

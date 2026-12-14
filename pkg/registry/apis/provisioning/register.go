@@ -907,17 +907,20 @@ func (b *APIBuilder) UpdateAPIGroupInfo(apiGroupInfo *genericapiserver.APIGroupI
 	// so that List re-stamps each item's apiVersion to match the served version.
 	// See grafanaregistry.VersionedStore for details on why this is necessary.
 	if b.gv.Version != provisioning.VERSION {
-		storage[provisioning.RepositoryResourceInfo.StoragePath()] = grafanaregistry.NewVersionedStore(repositoryStorage, b.gv)
 		storage[provisioning.ConnectionResourceInfo.StoragePath()] = grafanaregistry.NewVersionedStore(connectionsStore, b.gv)
 		storage[provisioning.JobResourceInfo.StoragePath()] = grafanaregistry.NewVersionedStore(jobStore, b.gv)
 		b.repoStore = grafanaregistry.NewVersionedStore(repositoryStorage, b.gv)
 		b.connectionStore = grafanaregistry.NewVersionedStore(connectionsStore, b.gv)
 	} else {
-		storage[provisioning.RepositoryResourceInfo.StoragePath()] = repositoryStorage
 		storage[provisioning.ConnectionResourceInfo.StoragePath()] = connectionsStore
 		storage[provisioning.JobResourceInfo.StoragePath()] = jobStore
 		b.repoStore = repositoryStorage
 		b.connectionStore = connectionsStore
+	}
+	// NewVersionedStore only re-stamps items whose version differs from b.gv, so it is
+	// a no-op when serving the storage version.
+	storage[provisioning.RepositoryResourceInfo.StoragePath()] = &urlRedactingRepositoryStore{
+		VersionedStore: grafanaregistry.NewVersionedStore(repositoryStorage, b.gv),
 	}
 	storage[provisioning.RepositoryResourceInfo.StoragePath("status")] = repositoryStatusStorage
 

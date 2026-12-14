@@ -130,7 +130,7 @@ func ParseOwnerRepoGithub(giturl string) (owner string, repo string, err error) 
 
 // Test implements provisioning.Repository.
 func (r *githubRepository) Test(ctx context.Context) (*provisioning.TestResults, error) {
-	url := r.config.URL()
+	url := repository.RedactURLUserinfo(r.config.URL())
 	_, _, err := ParseOwnerRepoGithub(url)
 	if err != nil {
 		return repository.FromFieldError(field.Invalid(
@@ -164,7 +164,7 @@ func (r *githubRepository) Test(ctx context.Context) (*provisioning.TestResults,
 // these as bare Go errors turns recoverable conditions (wrong URL, missing token scope,
 // transient GitHub outage) into opaque HTTP 500s.
 func (r *githubRepository) testResultFromGetDefaultBranchError(err error) *provisioning.TestResults {
-	url := r.config.URL()
+	url := repository.RedactURLUserinfo(r.config.URL())
 	path := field.NewPath("spec", r.config.Spec.Type.String(), "url")
 	code := http.StatusBadRequest
 	var detail string
@@ -329,7 +329,7 @@ func (r *githubRepository) ListRefs(ctx context.Context) ([]provisioning.RefItem
 	}
 
 	for i := range refs {
-		refs[i].RefURL = fmt.Sprintf("%s/tree/%s", r.config.URL(), refs[i].Name)
+		refs[i].RefURL = fmt.Sprintf("%s/tree/%s", repository.RedactURLUserinfo(r.config.URL()), refs[i].Name)
 	}
 
 	return refs, nil
@@ -348,7 +348,7 @@ func encodeGitPath(p string) string {
 }
 
 func (r *githubRepository) ResourceURLs(ctx context.Context, file *repository.FileInfo) (*provisioning.RepositoryURLs, error) {
-	url := r.config.URL()
+	url := repository.RedactURLUserinfo(r.config.URL())
 	branch := r.config.Branch()
 	if file.Path == "" || url == "" {
 		return nil, nil
@@ -366,7 +366,7 @@ func (r *githubRepository) ResourceURLs(ctx context.Context, file *repository.Fi
 	repoPath := safepath.Join(r.config.Path(), file.Path)
 
 	urls := &provisioning.RepositoryURLs{
-		RepositoryURL: r.config.URL(),
+		RepositoryURL: url,
 		SourceURL:     fmt.Sprintf("%s/blob/%s/%s", url, ref, encodeGitPath(repoPath)),
 	}
 
@@ -382,7 +382,7 @@ func (r *githubRepository) ResourceURLs(ctx context.Context, file *repository.Fi
 
 // RefURLs implements RepositoryWithURLs.
 func (r *githubRepository) RefURLs(ctx context.Context, ref string) (*provisioning.RepositoryURLs, error) {
-	url := r.config.URL()
+	url := repository.RedactURLUserinfo(r.config.URL())
 	branch := r.config.Branch()
 	if url == "" || ref == "" {
 		return nil, nil

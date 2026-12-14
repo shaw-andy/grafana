@@ -13,6 +13,7 @@ import (
 
 	authlib "github.com/grafana/authlib/types"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
+	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/services/apiserver/builder"
 	"github.com/grafana/grafana/pkg/util/errhttp"
@@ -191,7 +192,7 @@ func (b *APIBuilder) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 	for i, val := range all {
 		branch := val.Branch()
-		url := val.URL()
+		url := repository.RedactURLUserinfo(val.URL())
 		path := val.Path()
 
 		settings.Items[i] = provisioning.RepositoryView{
