@@ -93,7 +93,7 @@ func TestHTTPServer_DeleteDashboardSnapshot(t *testing.T) {
 		require.NoError(t, res.Body.Close())
 	})
 
-	t.Run("User should be able to delete snapshot if connected dashboard no longer exists", func(t *testing.T) {
+	t.Run("User should not be able to delete another user's snapshot if connected dashboard no longer exists", func(t *testing.T) {
 		svc := dashboards.NewFakeDashboardService(t)
 		svc.On("GetDashboard", mock.Anything, mock.Anything).Return(nil, dashboards.ErrDashboardNotFound)
 
@@ -101,6 +101,41 @@ func TestHTTPServer_DeleteDashboardSnapshot(t *testing.T) {
 		res, err := server.Send(webtest.RequestWithSignedInUser(
 			server.NewRequest(http.MethodDelete, "/api/snapshots/12345", nil),
 			allowedUser,
+		))
+
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusForbidden, res.StatusCode)
+		require.NoError(t, res.Body.Close())
+	})
+
+	t.Run("Creator should be able to delete snapshot if connected dashboard no longer exists", func(t *testing.T) {
+		svc := dashboards.NewFakeDashboardService(t)
+
+		server := setup(t, svc, 1, "")
+		creator := userWithPermissions(1, []accesscontrol.Permission{{Action: dashboardsnapshots.ActionSnapshotsDelete}})
+		creator.IsAnonymous = false
+		creator.UserID = 1
+		res, err := server.Send(webtest.RequestWithSignedInUser(
+			server.NewRequest(http.MethodDelete, "/api/snapshots/12345", nil),
+			creator,
+		))
+
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, res.StatusCode)
+		require.NoError(t, res.Body.Close())
+	})
+
+	t.Run("User with write access to all dashboards should be able to delete snapshot if connected dashboard no longer exists", func(t *testing.T) {
+		svc := dashboards.NewFakeDashboardService(t)
+		svc.On("GetDashboard", mock.Anything, mock.Anything).Return(nil, dashboards.ErrDashboardNotFound).Maybe()
+
+		server := setup(t, svc, 0, "")
+		res, err := server.Send(webtest.RequestWithSignedInUser(
+			server.NewRequest(http.MethodDelete, "/api/snapshots/12345", nil),
+			userWithPermissions(1, []accesscontrol.Permission{
+				{Action: dashboards.ActionDashboardsWrite, Scope: dashboards.ScopeDashboardsAll},
+				{Action: dashboardsnapshots.ActionSnapshotsDelete},
+			}),
 		))
 
 		require.NoError(t, err)

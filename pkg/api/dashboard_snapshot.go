@@ -237,29 +237,12 @@ func (hs *HTTPServer) DeleteDashboardSnapshot(c *contextmodel.ReqContext) respon
 		return response.Error(http.StatusUnauthorized, "OrgID mismatch", nil)
 	}
 
-	// Dashboard can be empty (creation error or external snapshot). This means that the mustInt here returns a 0,
-	// which before RBAC would result in a dashboard which has no ACL. A dashboard without an ACL would fallback
-	// to the user’s org role, which for editors and admins would essentially always be allowed here. With RBAC,
-	// all permissions must be explicit, so the lack of a rule for dashboard 0 means the guardian will reject.
-	dashboardID := queryResult.Dashboard.Get("id").MustInt64()
-	dashboardUID := queryResult.Dashboard.Get("uid").MustString()
-
-	if dashboardID != 0 || dashboardUID != "" {
-		var evaluator ac.Evaluator
-		if dashboardID != 0 {
-			evaluator = ac.EvalPermission(dashboards.ActionDashboardsWrite, dashboards.ScopeDashboardsProvider.GetResourceScope(strconv.FormatInt(dashboardID, 10)))
-		} else {
-			evaluator = ac.EvalPermission(dashboards.ActionDashboardsWrite, dashboards.ScopeDashboardsProvider.GetResourceScopeUID(dashboardUID))
-		}
-		canEdit, err := hs.AccessControl.Evaluate(c.Req.Context(), c.SignedInUser, evaluator)
-		// check for permissions only if the dashboard is found
-		if err != nil && !errors.Is(err, dashboards.ErrDashboardNotFound) {
-			return response.Error(http.StatusInternalServerError, "Error while checking permissions for snapshot", err)
-		}
-
-		if !canEdit && queryResult.UserID != c.UserID && !errors.Is(err, dashboards.ErrDashboardNotFound) {
-			return response.Error(http.StatusForbidden, "Access denied to this snapshot", nil)
-		}
+	canDelete, err := hs.canDeleteDashboardSnapshot(c, queryResult)
+	if err != nil {
+		return response.Error(http.StatusInternalServerError, "Error while checking permissions for snapshot", err)
+	}
+	if !canDelete {
+		return response.Error(http.StatusForbidden, "Access denied to this snapshot", nil)
 	}
 
 	if queryResult.External {
@@ -279,6 +262,36 @@ func (hs *HTTPServer) DeleteDashboardSnapshot(c *contextmodel.ReqContext) respon
 		"message": "Snapshot deleted. It might take an hour before it's cleared from any CDN caches.",
 		"id":      queryResult.ID,
 	})
+}
+
+// canDeleteDashboardSnapshot allows the snapshot's creator, a user who can write the
+// linked dashboard, or a user who can write every dashboard. snapshots:delete alone
+// is not enough: Editors hold it by default for all snapshots in the org. A snapshot
+// without a dashboard reference, or whose dashboard was deleted, falls back to the
+// all-dashboards check so org admins can still clean it up.
+func (hs *HTTPServer) canDeleteDashboardSnapshot(c *contextmodel.ReqContext, snapshot *dashboardsnapshots.DashboardSnapshot) (bool, error) {
+	if snapshot.UserID != 0 && snapshot.UserID == c.UserID {
+		return true, nil
+	}
+
+	ctx := c.Req.Context()
+	dashboardID := snapshot.Dashboard.Get("id").MustInt64()
+	dashboardUID := snapshot.Dashboard.Get("uid").MustString()
+	if dashboardID != 0 || dashboardUID != "" {
+		scope := dashboards.ScopeDashboardsProvider.GetResourceScopeUID(dashboardUID)
+		if dashboardID != 0 {
+			scope = dashboards.ScopeDashboardsProvider.GetResourceScope(strconv.FormatInt(dashboardID, 10))
+		}
+		canEdit, err := hs.AccessControl.Evaluate(ctx, c.SignedInUser, ac.EvalPermission(dashboards.ActionDashboardsWrite, scope))
+		if err != nil && !errors.Is(err, dashboards.ErrDashboardNotFound) {
+			return false, err
+		}
+		if err == nil && canEdit {
+			return true, nil
+		}
+	}
+
+	return hs.AccessControl.Evaluate(ctx, c.SignedInUser, ac.EvalPermission(dashboards.ActionDashboardsWrite, dashboards.ScopeDashboardsAll))
 }
 
 // swagger:route GET /dashboard/snapshots dashboards snapshots searchDashboardSnapshots
