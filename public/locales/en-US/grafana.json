@@ -3697,6 +3697,7 @@
     "timeseries-row": {
       "time-series-data": "Time series data",
       "timestamp": "Timestamp",
+      "truncated": "Showing first {{shown}} of {{total}} points",
       "value": "Value"
     },
     "timestamp": {

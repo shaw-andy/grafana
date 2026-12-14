@@ -12,6 +12,10 @@ import (
 )
 
 const defaultMaxDataPoints float64 = 43200 // 12 hours at 1sec interval
+
+// maxAllowedDataPoints bounds the points per series a query can request. Rule previews
+// render these results in the viewer's browser, so an unbounded value is a DoS vector.
+const maxAllowedDataPoints = defaultMaxDataPoints
 const defaultIntervalMS float64 = 1000
 
 var ErrNoQuery = errors.New("no `expr` property in the query model")
@@ -152,7 +156,8 @@ func (aq *AlertQuery) PatchHysteresisExpression(loadedMetrics map[data.Fingerpri
 	return expr.SetLoadedDimensionsToHysteresisCommand(aq.modelProps, loadedMetrics)
 }
 
-// setMaxDatapoints sets the model maxDataPoints if it's missing or invalid
+// setMaxDatapoints sets the model maxDataPoints if it's missing or invalid,
+// and caps it at maxAllowedDataPoints.
 func (aq *AlertQuery) setMaxDatapoints() error {
 	if aq.modelProps == nil {
 		err := aq.setModelProps()
@@ -167,6 +172,8 @@ func (aq *AlertQuery) setMaxDatapoints() error {
 	maxDataPoints, ok := i.(float64)
 	if !ok || maxDataPoints == 0 {
 		aq.modelProps["maxDataPoints"] = defaultMaxDataPoints
+	} else if maxDataPoints > maxAllowedDataPoints {
+		aq.modelProps["maxDataPoints"] = maxAllowedDataPoints
 	}
 	return nil
 }
