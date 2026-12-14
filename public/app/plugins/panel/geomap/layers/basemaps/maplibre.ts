@@ -3,6 +3,8 @@ import { apply } from 'ol-mapbox-style';
 
 import { type MapLayerRegistryItem } from '@grafana/data';
 
+import { isAllowedLayerUrl } from '../../utils/layerUrl';
+
 // MapLibre Style Specification constants
 const LAYER_TYPE_BACKGROUND = 'background';
 const PAINT_BACKGROUND_OPACITY = 'background-opacity';
@@ -56,8 +58,15 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
         }
       };
 
+      // The style can reference further resources, so every request it makes is checked too
+      const transformRequest = (url: string) =>
+        isAllowedLayerUrl(url) ? url : Promise.reject(new Error(`Blocked MapLibre request to ${url}`));
+
       // Handle async operations in the background
       const loadStyle = async () => {
+        if (!isAllowedLayerUrl(cfg.url)) {
+          return;
+        }
         try {
           const res = await fetch(cfg.url);
           if (!res.ok) {
@@ -79,7 +88,7 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
             }
           }
 
-          await apply(layer, style, { styleUrl: cfg.url, accessToken: cfg.accessToken });
+          await apply(layer, style, { styleUrl: cfg.url, accessToken: cfg.accessToken, transformRequest });
           applyNoRepeat();
         } catch (error) {
           console.warn('Failed to parse or apply MapLibre style JSON:', error);
@@ -90,7 +99,7 @@ const maplibreLayer: MapLayerRegistryItem<Partial<MaplibreConfig>> = {
 
       const tryFallbackApply = async () => {
         try {
-          await apply(layer, cfg.url, { accessToken: cfg.accessToken });
+          await apply(layer, cfg.url, { accessToken: cfg.accessToken, transformRequest });
           applyNoRepeat();
         } catch (fallbackError) {
           console.warn('Failed to load MapLibre style from both JSON and direct URL approaches:', fallbackError);

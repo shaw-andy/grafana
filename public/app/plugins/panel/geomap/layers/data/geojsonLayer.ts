@@ -27,6 +27,7 @@ import { getStyleConfigState } from '../../style/utils';
 import { type FeatureRuleConfig, type FeatureStyleConfig } from '../../types';
 import { checkFeatureMatchesStyleRule } from '../../utils/checkFeatureMatchesStyleRule';
 import { getLayerPropertyInfo } from '../../utils/getFeatures';
+import { resolveGeoJSONUrl } from '../../utils/layerUrl';
 import { getPublicGeoJSONFiles } from '../../utils/utils';
 
 export interface GeoJSONMapperConfig {
@@ -77,13 +78,9 @@ export const geojsonLayer: MapLayerRegistryItem<GeoJSONMapperConfig> = {
 
     // Interpolate variables in the URL
     const interpolatedUrl = getTemplateSrv().replace(config.src || '');
-    const isAbsoluteUrl = interpolatedUrl.startsWith('http');
-    const layerUrl = isAbsoluteUrl
-      ? interpolatedUrl
-      : `${window.__grafana_public_path__}${interpolatedUrl.replace(/^(public\/)/, '')}`;
 
     const source = new VectorSource({
-      url: layerUrl,
+      url: resolveGeoJSONUrl(interpolatedUrl),
       format: new GeoJSON(),
     });
 

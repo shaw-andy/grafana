@@ -1,8 +1,13 @@
+import ImageTile from 'ol/ImageTile';
+import { type LoadFunction } from 'ol/Tile';
+import TileState from 'ol/TileState';
 import TileLayer from 'ol/layer/Tile';
 import XYZ from 'ol/source/XYZ';
 
 import { type MapLayerRegistryItem, textUtil } from '@grafana/data';
 import { getTemplateSrv } from '@grafana/runtime';
+
+import { isAllowedLayerUrl } from '../../utils/layerUrl';
 
 export interface XYZConfig {
   url: string;
@@ -40,6 +45,20 @@ export function resolveXYZConfig<T extends XYZConfig = XYZConfig>(
   return { ...config, url: config.url, attribution: config.attribution ?? '' };
 }
 
+// Checked per tile because placeholders such as {a-c} or {z} can change the host of the template
+const loadExternalTile: LoadFunction = (tile, src) => {
+  if (!isAllowedLayerUrl(src)) {
+    tile.setState(TileState.ERROR);
+    return;
+  }
+  if (tile instanceof ImageTile) {
+    const image = tile.getImage();
+    if (image instanceof HTMLImageElement) {
+      image.src = src;
+    }
+  }
+};
+
 export const xyzTiles: MapLayerRegistryItem<UnresolvedXYZConfig<XYZConfig>> = {
   id: 'xyz',
   name: 'XYZ Tile layer',
@@ -61,6 +80,7 @@ export const xyzTiles: MapLayerRegistryItem<UnresolvedXYZConfig<XYZConfig>> = {
           wrapX: !noRepeat,
           minZoom: cfg.minZoom,
           maxZoom: cfg.maxZoom,
+          tileLoadFunction: loadExternalTile,
         }),
         minZoom: cfg.minZoom,
       });
