@@ -71,6 +71,21 @@ jobs:
           echo "GRAFANA_COMMIT: $GRAFANA_COMMIT"
           echo "github.ref: $GITHUB_REF"
 
+      # The commit check below only proves grafana_commit is in the workflow ref, so the
+      # workflow ref itself must be one that requires review: main or a release-X.Y.Z branch.
+      - name: Verify workflow ref is main or a release branch
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          if [[ "$WORKFLOW_REF" == "refs/heads/main" ]] ||
+            [[ "$WORKFLOW_REF" =~ ^refs/heads/release-[0-9]+\.[0-9]+\.[0-9]+(\+security-[0-9]+)?$ ]]; then
+            echo "Workflow ref $WORKFLOW_REF is allowed to publish"
+          else
+            echo "Error: NPM packages can only be published from main or a release-X.Y.Z branch, not $WORKFLOW_REF" >&2
+            exit 1
+          fi
+        shell: bash
+
       - name: Checkout workflow ref
         uses: actions/checkout@v5
         with:
