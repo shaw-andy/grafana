@@ -5,6 +5,7 @@ import Photo from 'ol-ext/style/Photo';
 
 import { type MapLayerRegistryItem, type PanelData, FieldType, type Field } from '@grafana/data';
 import { t } from '@grafana/i18n';
+import { config } from '@grafana/runtime';
 import { findField } from 'app/features/dimensions/utils';
 import { FrameVectorSource } from 'app/features/geo/utils/frameVectorSource';
 import { getLocationMatchers } from 'app/features/geo/utils/location';
@@ -39,6 +40,51 @@ const blankPixel =
   'data:image/svg+xml;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 let photoLoad: number[] = []; // TODO find a better way to manage this, used to track image load
 
+function normalizeHostname(hostname: string): string {
+  return hostname.toLowerCase().replace(/\.+$/, '');
+}
+
+function grafanaHostnames(): Set<string> {
+  const hosts = new Set([normalizeHostname(window.location.hostname)]);
+  if (!config.appUrl) {
+    return hosts;
+  }
+  try {
+    hosts.add(normalizeHostname(new URL(config.appUrl, window.location.href).hostname));
+  } catch {
+    return hosts;
+  }
+  return hosts;
+}
+
+/**
+ * Image values come from query results, so they must not make the viewer's browser send
+ * credentialed requests to Grafana itself (for example to /logout). Only external http(s)
+ * addresses and inline data images are allowed.
+ */
+export function toSafePhotoSrc(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (/^data:image\//i.test(trimmed)) {
+    return trimmed;
+  }
+  let url: URL;
+  try {
+    url = new URL(trimmed, window.location.href);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return undefined;
+  }
+  if (!url.hostname || grafanaHostnames().has(normalizeHostname(url.hostname))) {
+    return undefined;
+  }
+  return url.href;
+}
+
 /**
  * Map layer configuration for circle overlay
  */
@@ -69,7 +115,7 @@ export const photosLayer: MapLayerRegistryItem<PhotoConfig> = {
       source,
     });
 
-    let images: string[] = [];
+    let images: Array<string | undefined> = [];
 
     vectorLayer.setStyle((feature: FeatureLike) => {
       let src = unknownImage;
@@ -151,13 +197,13 @@ export const photosLayer: MapLayerRegistryItem<PhotoConfig> = {
           if (config.src) {
             const srcField: Field | undefined = findField(frame, config.src);
             if (srcField) {
-              images = srcField?.values;
+              images = srcField.values.map(toSafePhotoSrc);
             }
           } else {
             for (let i = 0; i < frame.fields.length; i++) {
               const field = frame.fields[i];
               if (field.type === FieldType.string) {
-                images = field.values;
+                images = field.values.map(toSafePhotoSrc);
                 break;
               }
             }
