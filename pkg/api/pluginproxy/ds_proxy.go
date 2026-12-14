@@ -345,6 +345,15 @@ func (proxy *DataSourceProxy) validateRequest() error {
 		}
 	}
 
+	// proxyPath is still percent-encoded and is forwarded that way. Routes are
+	// matched against the decoded path so that encoded separators and dot segments,
+	// which the upstream server decodes and resolves, cannot select a route whose
+	// prefix the resolved path does not have.
+	matchPath, err := url.PathUnescape(proxy.proxyPath)
+	if err != nil {
+		return fmt.Errorf("invalid proxy path: %w", err)
+	}
+
 	// found route if there are any
 	for _, route := range proxy.pluginRoutes {
 		// method match
@@ -353,7 +362,7 @@ func (proxy *DataSourceProxy) validateRequest() error {
 		}
 
 		// route match
-		r1, err := plugins.CleanRelativePath(proxy.proxyPath)
+		r1, err := plugins.CleanRelativePath(matchPath)
 		if err != nil {
 			return err
 		}
@@ -364,7 +373,7 @@ func (proxy *DataSourceProxy) validateRequest() error {
 		// issues/116273: When we have an empty input route (or input that becomes relative to "."), we do not want it
 		//   to be ".". This is because the `CleanRelativePath` function will never return "./" prefixes, and as such,
 		//   the common prefix we need is an empty string.
-		if r1 == "." && proxy.proxyPath != "." {
+		if r1 == "." && matchPath != "." {
 			r1 = ""
 		}
 		if r2 == "." && route.Path != "." {
