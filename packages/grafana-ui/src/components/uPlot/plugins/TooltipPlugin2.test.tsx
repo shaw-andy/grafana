@@ -2,9 +2,18 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import type uPlot from 'uplot';
 
-import { createTheme } from '@grafana/data';
+import {
+  createDataFrame,
+  createTheme,
+  FieldType,
+  type GrafanaConfig,
+  type InterpolateFunction,
+  getLinksSupplier,
+  locationUtil,
+} from '@grafana/data';
 import { DashboardCursorSync, ScaleDirection, ScaleOrientation } from '@grafana/schema';
 
+import { VizTooltipFooter } from '../../VizTooltip/VizTooltipFooter';
 import { mockThemeContext } from '../../../themes/ThemeContext';
 import { UPlotConfigBuilder } from '../config/UPlotConfigBuilder';
 
@@ -516,6 +525,134 @@ describe('TooltipPlugin2', () => {
       docRemoveSpy.mockRestore();
 
       view.unmount();
+    });
+  });
+
+  describe('one-click links and viewer session', () => {
+    type Navigation = { href: string; target: string };
+
+    function isSessionChangingSameOrigin(href: string, origin: string): boolean {
+      let url: URL;
+      try {
+        url = new URL(href, origin);
+      } catch {
+        return false;
+      }
+      if (url.origin !== origin) {
+        return false;
+      }
+
+      let pathname = url.pathname;
+      try {
+        pathname = decodeURIComponent(pathname);
+      } catch {
+        // Keep the pathname when it is not valid percent-encoding.
+      }
+      const trimmed = pathname.replace(/\/+$/, '') || '/';
+      if (trimmed === '/logout' || trimmed.endsWith('/logout')) {
+        return true;
+      }
+
+      const orgId = url.searchParams.get('orgId');
+      if (orgId == null || !/^-?\d+$/.test(orgId)) {
+        return false;
+      }
+      return Number(orgId) !== 0;
+    }
+
+    function destinationIsVisible(visible: string, href: string, origin: string): boolean {
+      let url: URL;
+      try {
+        url = new URL(href, origin);
+      } catch {
+        return visible.includes(href);
+      }
+      const address = `${url.pathname}${url.search}`;
+      return visible.includes(href) || visible.includes(address) || visible.includes(url.href);
+    }
+
+    function expectNoHiddenSessionNavigation(navigations: Navigation[], visible: string, origin: string) {
+      const hidden = navigations.filter(
+        (navigation) =>
+          isSessionChangingSameOrigin(navigation.href, origin) &&
+          !destinationIsVisible(visible, navigation.href, origin)
+      );
+      expect(hidden).toEqual([]);
+    }
+
+    async function clickOneClickLink(url: string, replaceVariables: InterpolateFunction) {
+      locationUtil.initialize({
+        config: { appSubUrl: '', disableSanitizeHtml: false } as GrafanaConfig,
+        getVariablesUrlParams: () => ({}),
+        getTimeRangeForUrl: () => ({ from: 'now-1h', to: 'now' }),
+      });
+
+      const frame = createDataFrame({
+        name: 'A',
+        fields: [
+          {
+            name: 'value',
+            type: FieldType.number,
+            values: [1],
+            config: { links: [{ title: 'Details', url, oneClick: true }] },
+          },
+        ],
+      });
+      const supplier = getLinksSupplier(frame, frame.fields[0], {}, replaceVariables);
+      const getDataLinks = jest.fn((_seriesIdx: number, dataIdx: number) => supplier({ valueRowIndex: dataIdx }));
+      const navigations: Navigation[] = [];
+      const open = jest.spyOn(window, 'open').mockImplementation((opened, target) => {
+        navigations.push({
+          href: opened == null ? '' : String(opened),
+          target: target == null ? '' : String(target),
+        });
+        return null;
+      });
+
+      const { setSeriesCallback, initCallback, mockUPlot, setLegendCallback, view } = setUp(undefined, {
+        getDataLinks,
+        render: (_u, _dataIdxs, _seriesIdx, _isPinned, _dismiss, _timeRange, _viaSync, dataLinks) => (
+          <VizTooltipFooter dataLinks={dataLinks} />
+        ),
+      });
+
+      await act(async () => {
+        initCallback(mockUPlot);
+        setLegendCallback(mockUPlot);
+        setSeriesCallback(mockUPlot, 1);
+      });
+
+      const anchors = Array.from(document.querySelectorAll('a')).map((anchor) => anchor.getAttribute('href') ?? '');
+      const visible = [document.body.textContent ?? '', ...anchors].join('\n');
+
+      await act(async () => {
+        mockUPlot.over.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+
+      const origin = window.location.origin;
+      open.mockRestore();
+      view.unmount();
+      return { navigations, visible, origin };
+    }
+
+    const identityReplace: InterpolateFunction = (value) => value ?? '';
+
+    it('does not send the viewer to logout from a one-click plot point unless that address is visible', async () => {
+      const { navigations, visible, origin } = await clickOneClickLink('/logout', identityReplace);
+      expectNoHiddenSessionNavigation(navigations, visible, origin);
+    });
+
+    it('does not switch the viewer organization from a one-click plot point unless that address is visible', async () => {
+      const { navigations, visible, origin } = await clickOneClickLink('/?orgId=2', identityReplace);
+      expectNoHiddenSessionNavigation(navigations, visible, origin);
+    });
+
+    it('does not send the viewer to an absolute same-origin logout address from a one-click plot point unless it is visible', async () => {
+      const { navigations, visible, origin } = await clickOneClickLink(
+        `${window.location.origin}/logout`,
+        identityReplace
+      );
+      expectNoHiddenSessionNavigation(navigations, visible, origin);
     });
   });
 });
