@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 
@@ -134,6 +135,30 @@ func writeErrorResponse(rw http.ResponseWriter, code int, msg string) {
 	}
 }
 
+// The resource proxy sends requests with the data source's Azure credential, so it
+// only forwards the read and query calls the plugin itself makes. Anything else
+// (DELETE, PUT, PATCH, or POST to an arbitrary Resource Manager action) could change
+// Azure resources on behalf of any user who can query the data source.
+func isAllowedResourceRequest(subDataSource, method, targetPath string) bool {
+	switch method {
+	case http.MethodGet:
+		return true
+	case http.MethodPost:
+		if path.Clean(targetPath) != targetPath {
+			return false
+		}
+		switch subDataSource {
+		case azureLogAnalytics:
+			return targetPath == "/usage/basiclogs" || strings.HasSuffix(targetPath, "/query")
+		case azureResourceGraph:
+			return targetPath == "/providers/Microsoft.ResourceGraph/resources"
+		}
+	}
+	return false
+}
+
+var methodOverrideHeaders = []string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"}
+
 func (s *Service) handleResourceReq(subDataSource string) func(rw http.ResponseWriter, req *http.Request) {
 	return func(rw http.ResponseWriter, req *http.Request) {
 		s.logger.Debug("Received resource call", "url", req.URL.String(), "method", req.Method)
@@ -142,6 +167,19 @@ func (s *Service) handleResourceReq(subDataSource string) func(rw http.ResponseW
 		if err != nil {
 			writeErrorResponse(rw, http.StatusBadRequest, err.Error())
 			return
+		}
+
+		if !isAllowedResourceRequest(subDataSource, req.Method, newPath) {
+			writeErrorResponse(rw, http.StatusMethodNotAllowed, fmt.Sprintf("method %s is not allowed for this resource", req.Method))
+			return
+		}
+		// Header keys from the plugin SDK adapter are not always canonicalized, so Header.Del is not enough.
+		for k := range req.Header {
+			for _, h := range methodOverrideHeaders {
+				if strings.EqualFold(k, h) {
+					delete(req.Header, k)
+				}
+			}
 		}
 
 		dsInfo, err := s.getDataSourceFromHTTPReq(req)
@@ -157,6 +195,8 @@ func (s *Service) handleResourceReq(subDataSource string) func(rw http.ResponseW
 			return
 		}
 		req.URL.Path = newPath
+		// Forward exactly the path that was authorized above, not a differently escaped original.
+		req.URL.RawPath = ""
 		req.URL.Host = serviceURL.Host
 		req.URL.Scheme = serviceURL.Scheme
 
