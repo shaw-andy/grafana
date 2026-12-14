@@ -9,6 +9,7 @@ jest.mock('ol-mapbox-style', () => ({
   apply: (...args: unknown[]) => applyMock(...args),
 }));
 
+import { isSameOriginPath } from '../sameOriginRequests';
 import { ensureInstanceOf } from '../test-utils';
 
 import { type MaplibreConfig, maplibreLayers } from './maplibre';
@@ -62,5 +63,24 @@ describe('maplibre basemap', () => {
     const url = 'https://tiles.example.com/style.json';
     await initLayer({ config: { url } });
     expect(fetch).toHaveBeenCalledWith(url);
+  });
+
+  it.each([
+    ['absolute logout on this origin', () => `${window.location.origin}/logout`],
+    ['parent-directory segments', () => '../../logout'],
+    ['percent-encoded parent-directory segments', () => '%2e%2e/%2e%2e/logout'],
+    ['the active-organization switch', () => `${window.location.origin}/profile/switch-org/1`],
+    ['parent-directory segments to the active-organization switch', () => '../../profile/switch-org/1'],
+  ])('does not GET %s from a saved style address', async (_label, url) => {
+    window.history.pushState({}, '', '/d/uid/slug');
+    jest.mocked(fetch).mockClear();
+    try {
+      await initLayer({ config: { url: url() } });
+    } catch {
+      // Refusing the address before fetch runs is safe.
+    }
+    const called = jest.mocked(fetch).mock.calls.map((call) => String(call[0]));
+    expect(called.filter((target) => isSameOriginPath(target, '/logout'))).toEqual([]);
+    expect(called.filter((target) => isSameOriginPath(target, '/profile/switch-org/1'))).toEqual([]);
   });
 });
