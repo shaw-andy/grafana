@@ -17,6 +17,7 @@ import { getStyleConfigState } from '../../style/utils';
 import { type FeatureRuleConfig, type FeatureStyleConfig } from '../../types';
 import { checkFeatureMatchesStyleRule } from '../../utils/checkFeatureMatchesStyleRule';
 import { getLayerPropertyInfo } from '../../utils/getFeatures';
+import { resolveGeoJSONUrl } from '../../utils/layerUrl';
 import { getStyleDimension, getPublicGeoJSONFiles } from '../../utils/utils';
 
 export interface DynamicGeoJSONMapperConfig {
@@ -63,7 +64,7 @@ export const dynamicGeoJSONLayer: MapLayerRegistryItem<DynamicGeoJSONMapperConfi
     const config = { ...defaultOptions, ...options.config };
 
     const source = new VectorSource({
-      url: config.src,
+      url: resolveGeoJSONUrl(config.src),
       format: new GeoJSON(),
     });
 
