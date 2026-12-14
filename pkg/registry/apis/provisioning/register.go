@@ -591,6 +591,17 @@ func (b *APIBuilder) authorizeRepositorySubresource(ctx context.Context, a autho
 			Namespace: a.GetNamespace(),
 		}, ""))
 
+	// Render serves pull-request preview screenshots of the repository's dashboards,
+	// so it requires the same access as reading the repository.
+	case "render":
+		return toAuthorizerDecision(b.accessWithViewer.Check(ctx, authlib.CheckRequest{
+			Verb:      apiutils.VerbGet,
+			Group:     provisioning.GROUP,
+			Resource:  provisioning.RepositoryResourceInfo.GetName(),
+			Name:      a.GetName(),
+			Namespace: a.GetNamespace(),
+		}, ""))
+
 	// Files subresource: allow any authenticated user at route level.
 	// Directory listing checks repositories:read in the connector.
 	// Individual file operations are authorized by DualReadWriter based on the actual resource.

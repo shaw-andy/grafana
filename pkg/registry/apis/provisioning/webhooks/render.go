@@ -56,11 +56,9 @@ func (*renderConnector) NewConnectOptions() (runtime.Object, bool, string) {
 	return nil, true, ""
 }
 
-func (c *renderConnector) Authorize(_ context.Context, a authorizer.Attributes) (decision authorizer.Decision, reason string, err error) {
-	if a.GetResource() == provisioning.RepositoryResourceInfo.GetName() && a.GetSubresource() == "render" {
-		return authorizer.DecisionAllow, "", nil
-	}
-
+// Authorize leaves the render subresource to the builder's repository authorizer,
+// which requires read access to the repository the screenshot belongs to.
+func (c *renderConnector) Authorize(_ context.Context, _ authorizer.Attributes) (decision authorizer.Decision, reason string, err error) {
 	return authorizer.DecisionNoOpinion, "", nil
 }
 
