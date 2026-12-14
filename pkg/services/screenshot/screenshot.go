@@ -107,12 +107,21 @@ func (s *HeadlessScreenshotService) Take(ctx context.Context, opts ScreenshotOpt
 	}
 	u.RawQuery = p.Encode()
 
+	authOpts := rendering.AuthOpts{
+		OrgID:   dashboard.OrgID,
+		OrgRole: org.RoleAdmin,
+	}
+	if opts.UserUID != "" {
+		authOpts = rendering.AuthOpts{
+			OrgID:   dashboard.OrgID,
+			UserUID: opts.UserUID,
+			OrgRole: org.RoleNone,
+		}
+	}
+
 	renderOpts := rendering.Opts{
 		CommonOpts: rendering.CommonOpts{
-			AuthOpts: rendering.AuthOpts{
-				OrgID:   dashboard.OrgID,
-				OrgRole: org.RoleAdmin,
-			},
+			AuthOpts: authOpts,
 			TimeoutOpts: rendering.TimeoutOpts{
 				Timeout: opts.Timeout,
 			},

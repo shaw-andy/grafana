@@ -112,3 +112,16 @@ func TestScreenshotOptions_Hash(t *testing.T) {
 	o.Timeout = DefaultTimeout + 1
 	assert.Equal(t, []byte{0x3b, 0xd1, 0xfb, 0x3f, 0x3, 0x64, 0xba, 0xad}, o.Hash())
 }
+
+func TestScreenshotOptions_HashSeparatesUsers(t *testing.T) {
+	o := ScreenshotOptions{OrgID: 1, DashboardUID: "foo", PanelID: 1}
+	asAdmin := o.Hash()
+
+	o.UserUID = "a"
+	asA := o.Hash()
+	o.UserUID = "b"
+	asB := o.Hash()
+
+	assert.NotEqual(t, asAdmin, asA)
+	assert.NotEqual(t, asA, asB)
+}

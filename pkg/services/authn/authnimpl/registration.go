@@ -53,7 +53,7 @@ func ProvideRegistration(
 		return Registration{}, err
 	}
 
-	authnSvc.RegisterClient(clients.ProvideRender(renderService))
+	authnSvc.RegisterClient(clients.ProvideRenderWithUserService(renderService, userService))
 	authnSvc.RegisterClient(clients.ProvideAPIKey(apikeyService, tracer))
 
 	if cfg.LoginCookieName != "" {

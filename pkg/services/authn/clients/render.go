@@ -11,6 +11,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/login"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/rendering"
+	"github.com/grafana/grafana/pkg/services/user"
 )
 
 var errInvalidRenderKey = errutil.Unauthorized("render-auth.invalid-key", errutil.WithPublicMessage("Invalid Render Key"))
@@ -22,11 +23,18 @@ const (
 var _ authn.ContextAwareClient = new(Render)
 
 func ProvideRender(renderService rendering.Service) *Render {
-	return &Render{renderService}
+	return &Render{renderService: renderService}
+}
+
+// ProvideRenderWithUserService returns a render client that can resolve render
+// keys issued for a user UID to that user's internal ID.
+func ProvideRenderWithUserService(renderService rendering.Service, userService user.Service) *Render {
+	return &Render{renderService: renderService, userService: userService}
 }
 
 type Render struct {
 	renderService rendering.Service
+	userService   user.Service
 }
 
 func (c *Render) Name() string {
@@ -38,6 +46,10 @@ func (c *Render) Authenticate(ctx context.Context, r *authn.Request) (*authn.Ide
 	renderUsr, ok := c.renderService.GetRenderUser(ctx, key)
 	if !ok {
 		return nil, errInvalidRenderKey.Errorf("found no render user for key: %s", key)
+	}
+
+	if renderUsr.UserID <= 0 && renderUsr.UserUID != "" {
+		return c.identityForUserUID(ctx, renderUsr.UserUID)
 	}
 
 	if renderUsr.UserID <= 0 {
@@ -60,6 +72,39 @@ func (c *Render) Authenticate(ctx context.Context, r *authn.Request) (*authn.Ide
 	return &authn.Identity{
 		ID:              strconv.FormatInt(renderUsr.UserID, 10),
 		Type:            claims.TypeUser,
+		LastSeenAt:      time.Now(),
+		AuthenticatedBy: login.RenderModule,
+		ClientParams:    authn.ClientParams{FetchSyncedUser: true, SyncPermissions: true},
+	}, nil
+}
+
+// identityForUserUID never falls back to the render service identity: a render
+// requested on behalf of a user must only see what that user can see.
+func (c *Render) identityForUserUID(ctx context.Context, uid string) (*authn.Identity, error) {
+	if c.userService == nil {
+		return &authn.Identity{
+			ID:              uid,
+			UID:             uid,
+			Type:            claims.TypeUser,
+			LastSeenAt:      time.Now(),
+			AuthenticatedBy: login.RenderModule,
+			ClientParams:    authn.ClientParams{FetchSyncedUser: true, SyncPermissions: true},
+		}, nil
+	}
+
+	usr, err := c.userService.GetByUID(ctx, &user.GetUserByUIDQuery{UID: uid})
+	if err != nil {
+		return nil, errInvalidRenderKey.Errorf("found no user for render key: %w", err)
+	}
+
+	identityType := claims.TypeUser
+	if usr.IsServiceAccount {
+		identityType = claims.TypeServiceAccount
+	}
+	return &authn.Identity{
+		ID:              strconv.FormatInt(usr.ID, 10),
+		UID:             usr.UID,
+		Type:            identityType,
 		LastSeenAt:      time.Now(),
 		AuthenticatedBy: login.RenderModule,
 		ClientParams:    authn.ClientParams{FetchSyncedUser: true, SyncPermissions: true},
