@@ -326,7 +326,11 @@ function runFetchStream(
       throw new Error('query.url is not defined');
     }
 
-    fetch(new Request(query.url)).then((response) => {
+    const url = parseExternalFetchUrl(query.url);
+
+    // The URL is saved by dashboard editors and runs in every viewer's browser, so it must never carry the
+    // viewer's Grafana session; redirects to this server would otherwise still send it.
+    fetch(url, { credentials: 'omit', mode: 'cors' }).then((response) => {
       if (response.body) {
         reader = response.body.getReader();
         reader.read().then(processChunk);
@@ -338,6 +342,22 @@ function runFetchStream(
       console.log('unsubscribing to stream ' + streamId);
     };
   });
+}
+
+export function parseExternalFetchUrl(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    throw new Error('Fetch stream URL must be an absolute http or https URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Fetch stream URL must be an absolute http or https URL');
+  }
+  if (parsed.hostname === window.location.hostname) {
+    throw new Error('Fetch stream URL must not point to this Grafana server');
+  }
+  return parsed.href;
 }
 
 function runTracesStream(
