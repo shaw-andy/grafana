@@ -53,6 +53,8 @@ export interface GnetDashboardResponse {
     orderBy?: string;
     links?: Link[];
   };
+  updatedAt?: string;
+  orgName?: string;
   [key: string]: unknown;
 }
 
@@ -110,11 +112,22 @@ export async function fetchCommunityDashboards(
   };
 }
 
+export function isValidGnetDashboardId(gnetId: unknown): gnetId is number | string {
+  return (typeof gnetId === 'number' || typeof gnetId === 'string') && /^\d+$/.test(String(gnetId));
+}
+
 /**
- * Fetch a single community dashboard's full JSON from Grafana.com
+ * Fetch a single community dashboard's full JSON from Grafana.com.
+ * The id often comes from the page URL, so only numeric ids are accepted: anything else could
+ * steer this same-origin request to a different Grafana route.
  */
-export async function fetchCommunityDashboard(gnetId: number): Promise<GnetDashboardResponse> {
-  return getBackendSrv().get(`/api/gnet/dashboards/${gnetId}`);
+export async function fetchCommunityDashboard(gnetId: number | string): Promise<GnetDashboardResponse> {
+  if (!isValidGnetDashboardId(gnetId)) {
+    throw new Error('Invalid Grafana.com dashboard id');
+  }
+  return getBackendSrv().get(`/api/gnet/dashboards/${encodeURIComponent(String(gnetId))}`, undefined, undefined, {
+    validatePath: true,
+  });
 }
 
 /**
