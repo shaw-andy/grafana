@@ -22,6 +22,8 @@ weight: 1400
 If Users use the same email address in Okta that they use with other authentication providers (such as Grafana.com), you need to do additional configuration to ensure that the users are matched correctly. Please refer to the [Using the same email address to login with different identity providers](../#using-the-same-email-address-to-login-with-different-identity-providers) documentation for more information.
 {{< /admonition >}}
 
+Grafana reads the user's email address from the `email` claim of the Okta ID token and rejects the login unless the token also contains `email_verified` set to `true`. Include the `email` scope in `scopes`.
+
 ## Before you begin
 
 To follow this guide, ensure you have permissions in your Okta workspace to create an OIDC app.

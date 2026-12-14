@@ -3,7 +3,6 @@ package connectors
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -43,6 +42,7 @@ type OktaUserInfoJson struct {
 type OktaClaims struct {
 	ID                string `json:"sub"`
 	Email             string `json:"email"`
+	EmailVerified     bool   `json:"email_verified"`
 	PreferredUsername string `json:"preferred_username"`
 	Name              string `json:"name"`
 }
@@ -115,12 +115,18 @@ func (s *SocialOkta) Reload(ctx context.Context, settings ssoModels.SSOSettings)
 	return nil
 }
 
-func (claims *OktaClaims) extractEmail() string {
-	if claims.Email == "" && claims.PreferredUsername != "" {
-		return claims.PreferredUsername
+// extractEmail only trusts the email claim, because email_verified describes
+// that claim and nothing else; preferred_username is not a verified address.
+func (claims *OktaClaims) extractEmail() (string, error) {
+	if claims.Email == "" {
+		return "", ErrEmailNotFound
 	}
 
-	return claims.Email
+	if !claims.EmailVerified {
+		return "", errEmailNotVerified
+	}
+
+	return claims.Email, nil
 }
 
 func (s *SocialOkta) UserInfo(ctx context.Context, client *http.Client, token *oauth2.Token) (*social.BasicUserInfo, error) {
@@ -164,9 +170,9 @@ func (s *SocialOkta) UserInfo(ctx context.Context, client *http.Client, token *o
 		}
 	}
 
-	email := claims.extractEmail()
-	if email == "" {
-		return nil, errors.New("error getting user info: no email found in access token")
+	email, err := claims.extractEmail()
+	if err != nil {
+		return nil, err
 	}
 
 	var data OktaUserInfoJson
