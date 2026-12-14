@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -150,12 +152,27 @@ func (am *LotexAM) RouteDeleteAlertingConfig(ctx *contextmodel.ReqContext) respo
 	)
 }
 
+// silencePathSegment returns silenceID escaped as a single upstream path segment.
+// Ids containing a percent sign, a separator or a dot segment are rejected because
+// the upstream server or a gateway in front of it may decode the path again and
+// resolve it outside the silence resource.
+func silencePathSegment(silenceID string) (string, error) {
+	if silenceID == "" || silenceID == "." || silenceID == ".." || strings.ContainsAny(silenceID, `/\%`) {
+		return "", fmt.Errorf("invalid silence id %q", silenceID)
+	}
+	return url.PathEscape(silenceID), nil
+}
+
 func (am *LotexAM) RouteDeleteSilence(ctx *contextmodel.ReqContext, silenceID string) response.Response {
+	segment, err := silencePathSegment(silenceID)
+	if err != nil {
+		return ErrResp(http.StatusBadRequest, err, "")
+	}
 	return am.withAMReq(
 		ctx,
 		http.MethodDelete,
 		"silence",
-		[]string{silenceID},
+		[]string{segment},
 		nil,
 		messageExtractor,
 		nil,
@@ -199,11 +216,15 @@ func (am *LotexAM) RouteGetAMAlerts(ctx *contextmodel.ReqContext) response.Respo
 }
 
 func (am *LotexAM) RouteGetSilence(ctx *contextmodel.ReqContext, silenceID string) response.Response {
+	segment, err := silencePathSegment(silenceID)
+	if err != nil {
+		return ErrResp(http.StatusBadRequest, err, "")
+	}
 	return am.withAMReq(
 		ctx,
 		http.MethodGet,
 		"silence",
-		[]string{silenceID},
+		[]string{segment},
 		nil,
 		jsonExtractor(&apimodels.GettableSilence{}),
 		nil,
