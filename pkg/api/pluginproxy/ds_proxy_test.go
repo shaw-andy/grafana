@@ -1430,6 +1430,57 @@ func Test_PathCheck(t *testing.T) {
 	require.Equal(t, routes[1], proxy.matchedRoute)
 }
 
+func TestDataSourceProxy_routeMatchingUsesDecodedPath(t *testing.T) {
+	routes := []*plugins.Route{
+		{
+			Path:    "api/v2/silence",
+			ReqRole: org.RoleEditor,
+			Method:  http.MethodDelete,
+		},
+		{
+			Path:    "",
+			ReqRole: org.RoleAdmin,
+			Method:  "*",
+		},
+	}
+
+	for _, tc := range []struct {
+		proxyPath   string
+		wantRoute   *plugins.Route
+		wantDenied  bool
+		wantInvalid bool
+	}{
+		{proxyPath: "api/v2/silence/0b1d6a5e-7f1e-4d3c-9b2a-1c2d3e4f5a6b", wantRoute: routes[0]},
+		{proxyPath: "api/v2/silence/%2E%2E%2F%2E%2E%2Fv1%2Falerts", wantDenied: true},
+		{proxyPath: "api/v2/silence/%2e%2e/%2e%2e/v1/alerts", wantDenied: true},
+		{proxyPath: "api%2Fv2%2Fsilence%2Fabc", wantRoute: routes[0]},
+		{proxyPath: "api/v2/silence/%zz", wantInvalid: true},
+	} {
+		t.Run(tc.proxyPath, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, "http://localhost/asd", nil)
+			require.NoError(t, err)
+			ctx := &contextmodel.ReqContext{
+				Context:      &web.Context{Req: req},
+				SignedInUser: &user.SignedInUser{OrgRole: org.RoleEditor},
+			}
+			proxy, err := setupDSProxyTest(t, ctx, &datasources.DataSource{UID: "dsUID", JsonData: simplejson.New()}, routes, tc.proxyPath)
+			require.NoError(t, err)
+
+			err = proxy.validateRequest()
+			switch {
+			case tc.wantDenied:
+				require.ErrorIs(t, err, errPluginProxyRouteAccessDenied)
+			case tc.wantInvalid:
+				require.Error(t, err)
+				require.Nil(t, proxy.matchedRoute)
+			default:
+				require.NoError(t, err)
+				require.Equal(t, tc.wantRoute, proxy.matchedRoute)
+			}
+		})
+	}
+}
+
 func setupDSProxyTest(t *testing.T, ctx *contextmodel.ReqContext, ds *datasources.DataSource, routes []*plugins.Route, path string, opts ...func(proxy *DataSourceProxy)) (*DataSourceProxy, error) {
 	t.Helper()
 
