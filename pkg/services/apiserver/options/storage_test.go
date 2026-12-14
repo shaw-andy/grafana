@@ -57,6 +57,32 @@ func TestStorageOptions_Validate(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "with secrets manager grpc client, remote server address and tls disabled",
+			Opts: StorageOptions{
+				StorageType:                              StorageTypeUnifiedGrpc,
+				Address:                                  "localhost:10000",
+				GrpcClientAuthenticationToken:            "1234",
+				GrpcClientAuthenticationTokenExchangeURL: "http://localhost:8080",
+				GrpcClientAuthenticationTokenNamespace:   "*",
+				SecretsManagerGrpcClientEnable:           true,
+				SecretsManagerGrpcServerAddress:          "secrets.example.com:10000",
+			},
+			wantErr: true,
+		},
+		{
+			name: "with secrets manager grpc client, loopback server address and tls disabled",
+			Opts: StorageOptions{
+				StorageType:                              StorageTypeUnifiedGrpc,
+				Address:                                  "localhost:10000",
+				GrpcClientAuthenticationToken:            "1234",
+				GrpcClientAuthenticationTokenExchangeURL: "http://localhost:8080",
+				GrpcClientAuthenticationTokenNamespace:   "*",
+				SecretsManagerGrpcClientEnable:           true,
+				SecretsManagerGrpcServerAddress:          "localhost:10000",
+			},
+			wantErr: false,
+		},
+		{
 			name: "with secrets manager grpc client and server ca file",
 			Opts: StorageOptions{
 				StorageType:                              StorageTypeUnifiedGrpc,
