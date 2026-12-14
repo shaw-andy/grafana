@@ -15,6 +15,8 @@ import (
 	"github.com/grafana/grafana/pkg/services/login"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/rendering"
+	"github.com/grafana/grafana/pkg/services/user"
+	"github.com/grafana/grafana/pkg/services/user/usertest"
 )
 
 func TestRender_Authenticate(t *testing.T) {
@@ -125,6 +127,47 @@ func TestRender_Authenticate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRender_AuthenticateUserUID(t *testing.T) {
+	renderUsr := &rendering.RenderUser{OrgID: 1, UserUID: "editor", OrgRole: string(org.RoleAdmin)}
+
+	newClient := func(t *testing.T, users user.Service) *Render {
+		ctrl := gomock.NewController(t)
+		renderService := rendering.NewMockService(ctrl)
+		renderService.EXPECT().GetRenderUser(gomock.Any(), "123").Return(renderUsr, true)
+		return ProvideRenderWithUserService(renderService, users)
+	}
+	req := &authn.Request{HTTPRequest: &http.Request{Header: map[string][]string{"Cookie": {"renderKey=123"}}}}
+
+	t.Run("render key for a user UID authenticates as that user, not the render service", func(t *testing.T) {
+		c := newClient(t, &usertest.FakeUserService{ExpectedUser: &user.User{ID: 42, UID: "editor"}})
+		identity, err := c.Authenticate(context.Background(), req)
+		assert.NoError(t, err)
+		identity.LastSeenAt = time.Time{}
+		assert.EqualValues(t, authn.Identity{
+			ID:              "42",
+			UID:             "editor",
+			Type:            claims.TypeUser,
+			AuthenticatedBy: login.RenderModule,
+			ClientParams:    authn.ClientParams{FetchSyncedUser: true, SyncPermissions: true},
+		}, *identity)
+	})
+
+	t.Run("render key for a service account UID authenticates as that service account", func(t *testing.T) {
+		c := newClient(t, &usertest.FakeUserService{ExpectedUser: &user.User{ID: 7, UID: "editor", IsServiceAccount: true}})
+		identity, err := c.Authenticate(context.Background(), req)
+		assert.NoError(t, err)
+		assert.Equal(t, claims.TypeServiceAccount, identity.Type)
+		assert.Equal(t, "7", identity.ID)
+	})
+
+	t.Run("render key for an unknown user UID is rejected", func(t *testing.T) {
+		c := newClient(t, &usertest.FakeUserService{ExpectedError: user.ErrUserNotFound})
+		identity, err := c.Authenticate(context.Background(), req)
+		assert.ErrorIs(t, err, errInvalidRenderKey)
+		assert.Nil(t, identity)
+	})
 }
 
 func TestRender_Test(t *testing.T) {

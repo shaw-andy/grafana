@@ -22,6 +22,11 @@ type ScreenshotOptions struct {
 	DashboardUID string
 	PanelID      int64
 
+	// UserUID is the user the panel is rendered as. When empty, the panel is
+	// rendered as the organization admin render service, which can read every
+	// dashboard and query every data source.
+	UserUID string
+
 	// These are optional. From and To must both be set to take effect.
 	// Width, Height, Theme and Timeout inherit their defaults from
 	// DefaultWidth, DefaultHeight, DefaultTheme and DefaultTimeout.
@@ -62,5 +67,10 @@ func (s ScreenshotOptions) Hash() []byte {
 	_, _ = h.Write([]byte(strconv.FormatInt(int64(s.Width), 10)))
 	_, _ = h.Write([]byte(strconv.FormatInt(int64(s.Height), 10)))
 	_, _ = h.Write([]byte(s.Theme))
+	if s.UserUID != "" {
+		// Screenshots taken as one user must never be served to another.
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(s.UserUID))
+	}
 	return h.Sum(nil)
 }

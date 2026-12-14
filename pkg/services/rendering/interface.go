@@ -30,8 +30,10 @@ type TimeoutOpts struct {
 }
 
 type AuthOpts struct {
-	OrgID   int64
-	UserID  int64
+	OrgID  int64
+	UserID int64
+	// UserUID identifies the user to render as when the numeric UserID is not known.
+	UserUID string
 	OrgRole org.RoleType
 }
 

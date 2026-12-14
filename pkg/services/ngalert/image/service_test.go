@@ -68,7 +68,8 @@ func TestScreenshotImageService(t *testing.T) {
 			OrgID:        1,
 			UID:          "foo",
 			DashboardUID: new("foo"),
-			PanelID:      new(int64(1))})
+			PanelID:      new(int64(1)),
+			UpdatedBy:    new(models.FileProvisioningUserUID)})
 		require.NoError(t, err)
 		assert.Equal(t, expected, *image)
 	})
@@ -105,7 +106,8 @@ func TestScreenshotImageService(t *testing.T) {
 			OrgID:        1,
 			UID:          "bar",
 			DashboardUID: new("bar"),
-			PanelID:      new(int64(1))})
+			PanelID:      new(int64(1)),
+			UpdatedBy:    new(models.FileProvisioningUserUID)})
 		require.NoError(t, err)
 		assert.Equal(t, expected, *image)
 	})
@@ -120,7 +122,8 @@ func TestScreenshotImageService(t *testing.T) {
 			OrgID:        1,
 			UID:          "baz",
 			DashboardUID: new("baz"),
-			PanelID:      new(int64(1))})
+			PanelID:      new(int64(1)),
+			UpdatedBy:    new(models.FileProvisioningUserUID)})
 		require.NoError(t, err)
 		assert.Equal(t, expected, *image)
 	})
@@ -141,8 +144,54 @@ func TestScreenshotImageService(t *testing.T) {
 			OrgID:        1,
 			UID:          "qux",
 			DashboardUID: new("qux"),
-			PanelID:      new(int64(1))})
+			PanelID:      new(int64(1)),
+			UpdatedBy:    new(models.FileProvisioningUserUID)})
 		assert.EqualError(t, err, "context deadline exceeded")
 		assert.Nil(t, image)
 	})
+}
+
+func TestScreenshotImageServiceRendersAsRuleAuthor(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	screenshots := screenshot.NewMockScreenshotService(ctrl)
+	s := NewScreenshotImageService(&NoOpCacheService{}, &screenshot.NoOpRateLimiter{}, log.NewNopLogger(),
+		screenshots, 5*time.Second, store.NewFakeImageStore(t), nil)
+
+	t.Run("screenshot is taken as the user who last saved the rule", func(t *testing.T) {
+		screenshots.EXPECT().Take(gomock.Any(), screenshot.ScreenshotOptions{
+			OrgID:        1,
+			DashboardUID: "foo",
+			PanelID:      1,
+			UserUID:      "editor",
+			Timeout:      5 * time.Second,
+		}).Return(&screenshot.Screenshot{Path: "foo.png"}, nil)
+
+		image, err := s.NewImage(context.Background(), &models.AlertRule{
+			OrgID:        1,
+			UID:          "foo",
+			DashboardUID: new("foo"),
+			PanelID:      new(int64(1)),
+			UpdatedBy:    new(models.UserUID("editor"))})
+		require.NoError(t, err)
+		assert.Equal(t, "foo.png", image.Path)
+	})
+
+	for name, updatedBy := range map[string]*models.UserUID{
+		"no recorded user":    nil,
+		"empty user":          new(models.UserUID("")),
+		"changed by alerting": new(models.AlertingUserUID),
+	} {
+		t.Run("no screenshot is taken for "+name, func(t *testing.T) {
+			image, err := s.NewImage(context.Background(), &models.AlertRule{
+				OrgID:        1,
+				UID:          "bar",
+				DashboardUID: new("bar"),
+				PanelID:      new(int64(1)),
+				UpdatedBy:    updatedBy})
+			require.ErrorIs(t, err, ErrNoScreenshotUser)
+			assert.Nil(t, image)
+		})
+	}
 }

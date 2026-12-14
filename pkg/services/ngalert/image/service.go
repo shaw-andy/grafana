@@ -24,6 +24,10 @@ const (
 	screenshotCacheTTL = time.Minute
 )
 
+// ErrNoScreenshotUser is returned when the alert rule has no user that the
+// screenshot can be taken as.
+var ErrNoScreenshotUser = errors.New("alert rule has no user to take the screenshot as")
+
 // DeleteExpiredService is a service to delete expired images.
 type DeleteExpiredService struct {
 	store store.ImageAdminStore
@@ -134,10 +138,17 @@ func (s *ScreenshotImageService) NewImage(ctx context.Context, r *models.AlertRu
 
 	logger = logger.New("dashboard", dashboardUID, "panel", panelID)
 
+	userUID, err := screenshotUserUID(r)
+	if err != nil {
+		logger.Debug("Cannot take screenshot for alert rule", "error", err)
+		return nil, err
+	}
+
 	opts := screenshot.ScreenshotOptions{
 		OrgID:        r.OrgID,
 		DashboardUID: dashboardUID,
 		PanelID:      panelID,
+		UserUID:      userUID,
 		Timeout:      s.screenshotTimeout,
 	}
 
@@ -202,4 +213,19 @@ func (s *ScreenshotImageService) NewImage(ctx context.Context, r *models.AlertRu
 	}
 
 	return &image, nil
+}
+
+// screenshotUserUID returns the user the screenshot must be rendered as, so the
+// image only contains what the person who last saved the rule could see. Only
+// rules provisioned from files, which have no user, are rendered as the
+// organization admin; rules last changed by the system or with no recorded
+// user are not rendered at all.
+func screenshotUserUID(r *models.AlertRule) (string, error) {
+	if r.UpdatedBy == nil || *r.UpdatedBy == "" || *r.UpdatedBy == models.AlertingUserUID {
+		return "", ErrNoScreenshotUser
+	}
+	if *r.UpdatedBy == models.FileProvisioningUserUID {
+		return "", nil
+	}
+	return string(*r.UpdatedBy), nil
 }

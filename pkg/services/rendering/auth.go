@@ -22,6 +22,7 @@ const renderKeyPrefix = "render-%s"
 type RenderUser struct {
 	OrgID   int64  `json:"org_id"`
 	UserID  int64  `json:"user_id"`
+	UserUID string `json:"user_uid,omitempty"`
 	OrgRole string `json:"org_role"`
 }
 
@@ -51,6 +52,7 @@ func setRenderKey(cache *remotecache.RemoteCache, ctx context.Context, opts Auth
 	err := gob.NewEncoder(buf).Encode(&RenderUser{
 		OrgID:   opts.OrgID,
 		UserID:  opts.UserID,
+		UserUID: opts.UserUID,
 		OrgRole: string(opts.OrgRole),
 	})
 	if err != nil {
@@ -130,6 +132,7 @@ func (j *jwtRenderKeyProvider) buildJWTClaims(opts AuthOpts) renderJWT {
 		RenderUser: &RenderUser{
 			OrgID:   opts.OrgID,
 			UserID:  opts.UserID,
+			UserUID: opts.UserUID,
 			OrgRole: string(opts.OrgRole),
 		},
 		RegisteredClaims: jwt.RegisteredClaims{
