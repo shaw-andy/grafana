@@ -404,7 +404,7 @@ func TestIntegrationDeleteSSOSettings(t *testing.T) {
 		require.EqualValues(t, 0, notDeleted)
 	})
 
-	t.Run("delete one record if more valid sso settings are available for a provider", func(t *testing.T) {
+	t.Run("delete all records if more valid sso settings are available for a provider", func(t *testing.T) {
 		setup()
 
 		provider := "azuread"
@@ -413,10 +413,10 @@ func TestIntegrationDeleteSSOSettings(t *testing.T) {
 				"enabled": true,
 			},
 		}
-		// insert sso for the same provider 2 times in the database
-		err := populateSSOSettings(sqlStore, template, provider)
+		// insert sso for the same provider 3 times in the database
+		err := populateSSOSettings(sqlStore, template, provider, provider, provider)
 		require.NoError(t, err)
-		err = populateSSOSettings(sqlStore, template, provider)
+		err = populateSSOSettings(sqlStore, template, "github")
 		require.NoError(t, err)
 
 		err = ssoSettingsStore.Delete(context.Background(), provider)
@@ -424,8 +424,14 @@ func TestIntegrationDeleteSSOSettings(t *testing.T) {
 
 		deleted, notDeleted, err := getSSOSettingsCountByDeleted(sqlStore)
 		require.NoError(t, err)
-		require.EqualValues(t, 1, deleted)
+		require.EqualValues(t, 3, deleted)
 		require.EqualValues(t, 1, notDeleted)
+
+		_, err = ssoSettingsStore.Get(context.Background(), provider)
+		require.ErrorIs(t, err, ssosettings.ErrNotFound)
+
+		err = ssoSettingsStore.Delete(context.Background(), provider)
+		require.ErrorIs(t, err, ssosettings.ErrNotFound)
 	})
 
 	t.Run("return not found if the provider is empty", func(t *testing.T) {
