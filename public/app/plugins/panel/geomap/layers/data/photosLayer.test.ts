@@ -99,3 +99,121 @@ describe('photosLayer', () => {
     expect(photoSrc(layer, first)).toBe('https://example.com/a.png');
   });
 });
+
+/**
+ * Addresses that resolve to this server's logout route. The browser requests the
+ * resolved URL, which can differ from the raw field value after parsing and decoding.
+ */
+const logoutFieldValues = [
+  '/logout',
+  `${window.location.origin}/logout`,
+  '/logout?return=%2F',
+  `//${window.location.host}/logout`,
+  '/log%6Fut',
+];
+
+function decodePath(path: string): string {
+  let current = path;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const next = decodeURIComponent(current);
+      if (next === current) {
+        break;
+      }
+      current = next;
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
+/** True when loading this image address would GET this origin's logout route. */
+function requestsViewerLogout(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw, window.location.href);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return false;
+  }
+  if (url.origin !== window.location.origin) {
+    return false;
+  }
+  const path = decodePath(url.pathname).replace(/\/+$/, '') || '/';
+  return path === '/logout';
+}
+
+function recordImageSourceAssignments(run: () => void): string[] {
+  const requested: string[] = [];
+  const proto = HTMLImageElement.prototype;
+  const srcDesc = Object.getOwnPropertyDescriptor(proto, 'src');
+  if (!srcDesc?.set || !srcDesc.get || !srcDesc.configurable) {
+    throw new Error('HTMLImageElement.prototype.src cannot be observed');
+  }
+  Object.defineProperty(proto, 'src', {
+    configurable: true,
+    enumerable: srcDesc.enumerable ?? true,
+    get() {
+      return srcDesc.get!.call(this);
+    },
+    set(value: string) {
+      requested.push(String(value));
+      srcDesc.set!.call(this, value);
+      requested.push(String(srcDesc.get!.call(this)));
+    },
+  });
+  const originalSetAttribute = proto.setAttribute;
+  proto.setAttribute = function (qualifiedName: string, value: string) {
+    if (qualifiedName.toLowerCase() === 'src') {
+      requested.push(String(value));
+    }
+    return originalSetAttribute.call(this, qualifiedName, value);
+  };
+  try {
+    run();
+  } finally {
+    Object.defineProperty(proto, 'src', srcDesc);
+    proto.setAttribute = originalSetAttribute;
+  }
+  return requested;
+}
+
+function drawPhotoMarkers(layer: VectorImage): string[] {
+  const features = layer.getSource()!.getFeatures();
+  return recordImageSourceAssignments(() => {
+    const styleFn = layer.getStyleFunction();
+    if (!styleFn) {
+      throw new Error('photos layer has no style function');
+    }
+    for (const feature of features) {
+      styleFn(feature, 1);
+    }
+  });
+}
+
+describe('photosLayer session logout', () => {
+  it.each(logoutFieldValues)(
+    'does not load a configured image field that signs the viewer out (%s)',
+    async (value) => {
+      const { handler, layer } = await setup({ src: 'photo' });
+      handler.update!(photoData([value, 'https://cdn.example/photo.jpg']));
+
+      const requested = drawPhotoMarkers(layer);
+      expect(requested.filter(requestsViewerLogout)).toEqual([]);
+    }
+  );
+
+  it.each(logoutFieldValues)(
+    'does not load the fallback string field that signs the viewer out (%s)',
+    async (value) => {
+      const { handler, layer } = await setup();
+      handler.update!(photoData([value]));
+
+      const requested = drawPhotoMarkers(layer);
+      expect(requested.filter(requestsViewerLogout)).toEqual([]);
+    }
+  );
+});
