@@ -721,6 +721,40 @@ func (s *Service) DeclarePluginRoles(ctx context.Context, ID, name string, regs 
 	return nil
 }
 
+// canViewUsersPermissions reports which user ids the requester may see permissions for,
+// based on the scopes of its users.permissions:read grant.
+func canViewUsersPermissions(usr identity.Requester) func(userID int64) bool {
+	if usr == nil {
+		return func(_ int64) bool { return false }
+	}
+	siuPermissions := usr.GetPermissions()
+	if len(siuPermissions) == 0 {
+		return func(_ int64) bool { return false }
+	}
+	scopes, ok := siuPermissions[accesscontrol.ActionUsersPermissionsRead]
+	if !ok {
+		return func(_ int64) bool { return false }
+	}
+
+	ids := map[int64]bool{}
+	for i := range scopes {
+		if strings.HasSuffix(scopes[i], "*") {
+			return func(_ int64) bool { return true }
+		}
+		parts := strings.Split(scopes[i], ":")
+		if len(parts) != 3 {
+			continue
+		}
+		id, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			continue
+		}
+		ids[id] = true
+	}
+
+	return func(userID int64) bool { return ids[userID] }
+}
+
 func GetActionFilter(options accesscontrol.SearchOptions) func(action string) bool {
 	return func(action string) bool {
 		if options.ActionPrefix != "" {
@@ -741,7 +775,12 @@ func (s *Service) SearchUsersPermissions(ctx context.Context, usr identity.Reque
 
 	var res map[int64][]accesscontrol.Permission
 
+	canView := canViewUsersPermissions(usr)
+
 	if options.UserID > 0 {
+		if !canView(options.UserID) {
+			return map[int64][]accesscontrol.Permission{}, nil
+		}
 		// Reroute to the user specific implementation of search permissions
 		// because it leverages the user permission cache.
 		userPerms, err := s.SearchUserPermissions(ctx, usr.GetOrgID(), options)
@@ -779,36 +818,6 @@ func (s *Service) SearchUsersPermissions(ctx context.Context, usr identity.Reque
 		if err != nil {
 			return nil, err
 		}
-
-		// helper to filter out permissions the signed in users cannot see
-		canView := func() func(userID int64) bool {
-			siuPermissions := usr.GetPermissions()
-			if len(siuPermissions) == 0 {
-				return func(_ int64) bool { return false }
-			}
-			scopes, ok := siuPermissions[accesscontrol.ActionUsersPermissionsRead]
-			if !ok {
-				return func(_ int64) bool { return false }
-			}
-
-			ids := map[int64]bool{}
-			for i := range scopes {
-				if strings.HasSuffix(scopes[i], "*") {
-					return func(_ int64) bool { return true }
-				}
-				parts := strings.Split(scopes[i], ":")
-				if len(parts) != 3 {
-					continue
-				}
-				id, err := strconv.ParseInt(parts[2], 10, 64)
-				if err != nil {
-					continue
-				}
-				ids[id] = true
-			}
-
-			return func(userID int64) bool { return ids[userID] }
-		}()
 
 		// Merge stored (DB) and basic role permissions (RAM)
 		// Assumes that all users with stored permissions have org roles

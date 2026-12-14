@@ -83,6 +83,9 @@ func (r *ZanzanaPermissionResolver) ResolveCurrentUserPermissions(ctx context.Co
 func (r *ZanzanaPermissionResolver) SearchUsersPermissions(ctx context.Context, signedInUser identity.Requester, orgID int64, options ac.SearchOptions) (map[int64][]ac.Permission, error) {
 	// If we have a specific user ID, search for that user
 	if options.UserID > 0 {
+		if !canViewUsersPermissions(signedInUser)(options.UserID) {
+			return map[int64][]ac.Permission{}, nil
+		}
 		return r.searchSingleUser(ctx, orgID, options.UserID, options)
 	}
 
@@ -155,6 +158,10 @@ func (r *ZanzanaPermissionResolver) searchAllUsers(ctx context.Context, signedIn
 		return result, nil
 	}
 
+	// users:read (applied by user search) is broader than users.permissions:read, so each
+	// hit must also pass the permissions-read check before its grants are resolved.
+	canView := canViewUsersPermissions(signedInUser)
+
 	// Keep the same semantics as the legacy endpoint and iterate over all pages.
 	const usersPageSize = 500
 	const maxConcurrentRequests = 16
@@ -179,6 +186,9 @@ func (r *ZanzanaPermissionResolver) searchAllUsers(ctx context.Context, signedIn
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(maxConcurrentRequests)
 		for _, userHit := range searchResult.Users {
+			if !canView(userHit.ID) {
+				continue
+			}
 			g.Go(func() error {
 				var userPerms map[int64][]ac.Permission
 				var err error
