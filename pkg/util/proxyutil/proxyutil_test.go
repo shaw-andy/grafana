@@ -42,7 +42,42 @@ func TestPrepareProxyRequest(t *testing.T) {
 		PrepareProxyRequest(req)
 		require.Contains(t, req.Header, "X-Grafana-Referer")
 		require.NotContains(t, req.Header, "OtherHeader")
-		require.Equal(t, "https://www.google.ch\r\nOtherHeader:https://www.somethingelse.com", req.Header.Get("X-Grafana-Referer"))
+		require.Empty(t, req.Header.Get("X-Grafana-Referer"))
+	})
+
+	t.Run("Prepare proxy request X-Grafana-Referer omits query string, fragment and user info", func(t *testing.T) {
+		tests := []struct {
+			referer  string
+			expected string
+		}{
+			{referer: "https://host.com/d/abc/overview?orgId=1&auth_token=placeholder-token", expected: "https://host.com/d/abc/overview"},
+			{referer: "https://host.com/d/abc?AUTH_TOKEN=placeholder-token", expected: "https://host.com/d/abc"},
+			{referer: "https://host.com/d/abc?auth%5Ftoken=placeholder-token", expected: "https://host.com/d/abc"},
+			{referer: "https://host.com/d/abc?orgId=1;auth_token=placeholder-token", expected: "https://host.com/d/abc"},
+			{referer: "https://host.com/d/abc?X-Amz-Signature=placeholder-token", expected: "https://host.com/d/abc"},
+			{referer: "https://host.com/d/abc?sig=placeholder-token&sv=2024-01-01", expected: "https://host.com/d/abc"},
+			{referer: "https://host.com/d/abc#auth_token=placeholder-token", expected: "https://host.com/d/abc"},
+			{referer: "https://user:placeholder-token@host.com/d/abc", expected: "https://host.com/d/abc"},
+			{referer: "/d/abc?auth_token=placeholder-token", expected: "/d/abc"},
+			{referer: "https://host.com/d/abc?auth_token=placeholder-token&bad=%zz", expected: "https://host.com/d/abc"},
+			{referer: "https://host.com/d/abc?auth_token=placeholder-token\x7f", expected: ""},
+			{referer: "https://host.com/d/abc?auth_token=placeholder-token\r\nX: y", expected: ""},
+		}
+
+		for _, tc := range tests {
+			req, err := http.NewRequest(http.MethodGet, "/", nil)
+			require.NoError(t, err)
+			req.Header.Set("Referer", tc.referer)
+			req.Header.Set("X-Grafana-Referer", "client-supplied?auth_token=placeholder-token")
+
+			PrepareProxyRequest(req)
+			require.Equal(t, tc.expected, req.Header.Get("X-Grafana-Referer"), tc.referer)
+			for name, values := range req.Header {
+				for _, v := range values {
+					require.NotContains(t, v, "placeholder-token", "header %s for referer %q", name, tc.referer)
+				}
+			}
+		}
 	})
 
 	t.Run("Prepare proxy request should clear X-Forwarded headers", func(t *testing.T) {

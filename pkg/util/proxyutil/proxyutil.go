@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -21,11 +22,11 @@ const (
 
 // PrepareProxyRequest prepares a request for being proxied.
 // Removes X-Forwarded-Host, X-Forwarded-Port, X-Forwarded-Proto, Origin, Referer headers.
-// Set X-Grafana-Referer based on contents of Referer.
+// Set X-Grafana-Referer based on contents of Referer, without query string, fragment or user info.
 // Set X-Forwarded-For headers.
 func PrepareProxyRequest(req *http.Request) {
 	// Set X-Grafana-Referer to correlate access logs to dashboards
-	req.Header.Set("X-Grafana-Referer", req.Header.Get("Referer"))
+	req.Header.Set("X-Grafana-Referer", refererForUpstream(req.Header.Get("Referer")))
 
 	// Clear Origin and Referer to avoid CORS issues
 	req.Header.Del("Origin")
@@ -46,6 +47,28 @@ func PrepareProxyRequest(req *http.Request) {
 			req.Header.Set("X-Forwarded-For", remoteAddr)
 		}
 	}
+}
+
+// refererForUpstream reduces a Referer to scheme, host and path. The page URL's query string
+// can carry credentials (e.g. auth_token with JWT URL login, signed URL signatures), and the
+// upstream host must never receive those. A Referer that cannot be parsed is dropped.
+func refererForUpstream(referer string) string {
+	if referer == "" {
+		return ""
+	}
+
+	u, err := url.Parse(referer)
+	if err != nil {
+		return ""
+	}
+
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+
+	return u.String()
 }
 
 // ClearCookieHeader clear cookie header, except for cookies specified to be kept (keepCookiesNames) if not in skipCookiesNames.
