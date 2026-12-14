@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { times } from 'lodash';
 
-import { type DataFrame, toDataFrame } from '@grafana/data';
+import { FieldType, type DataFrame, toDataFrame } from '@grafana/data';
 
 import { ExpressionResult, getGroupedByStateAndSeriesCount } from './Expression';
 
@@ -65,6 +65,89 @@ describe('TestResult', () => {
   });
 });
 
+/**
+ * A math or resample expression result is a time+value frame. The rule viewer and the
+ * rule editor both render that frame through ExpressionResult.
+ */
+function timeSeries(points: number): DataFrame {
+  const start = 1_700_000_000_000;
+  const time: number[] = [];
+  const value: number[] = [];
+  for (let i = 0; i < points; i++) {
+    time.push(start + i * 1000);
+    value.push(i);
+  }
+  return toDataFrame({
+    refId: 'B',
+    fields: [
+      { name: 'Time', type: FieldType.time, values: time },
+      { name: 'B', type: FieldType.number, values: value },
+    ],
+  });
+}
+
+/**
+ * Counts host rows created while the preview renders, including rows that exist only as
+ * the hover-card body and are not in the document yet.
+ */
+function rowsAllocatedForSeries(points: number): number {
+  const view = render(<ExpressionResult series={[timeSeries(points)]} />);
+  const label = screen.getByText('Time series data');
+  const rows = previewRows(label);
+  view.unmount();
+  return rows;
+}
+
+/**
+ * Rows owned by the "Time series data" preview, including the hover-card body that is
+ * built while the label is all the viewer can see.
+ */
+function previewRows(label: HTMLElement): number {
+  let rows = document.querySelectorAll('tbody tr').length;
+  let fiber = reactFiber(label) as { return?: unknown; memoizedProps?: { content?: unknown } } | undefined;
+  const seen = new Set<unknown>();
+  while (fiber && typeof fiber === 'object' && !seen.has(fiber)) {
+    seen.add(fiber);
+    const content = fiber.memoizedProps?.content;
+    if (content) {
+      rows = Math.max(rows, countTr(content));
+    }
+    fiber = fiber.return as typeof fiber;
+  }
+  return rows;
+}
+
+function reactFiber(node: Node): unknown {
+  const record = node as unknown as Record<string, unknown>;
+  const fiberKey = Object.keys(record).find((name) => name.startsWith('__reactFiber$'));
+  return fiberKey ? record[fiberKey] : undefined;
+}
+
+function countTr(node: unknown): number {
+  let count = 0;
+  const seen = new Set<unknown>();
+  const stack = [node];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current == null || typeof current !== 'object' || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const record = current as { type?: unknown; props?: { children?: unknown } };
+    if (record.type === 'tr') {
+      count += 1;
+    }
+    if (record.props && typeof record.props === 'object') {
+      stack.push(record.props.children);
+    }
+  }
+  return count;
+}
+
 function makeSeries(n: number) {
   return times(n, () =>
     toDataFrame({
@@ -81,6 +164,20 @@ function makeSeries(n: number) {
     })
   );
 }
+
+describe('time series expression preview', () => {
+  it('does not allocate one table row per point', () => {
+    const smaller = 2_000;
+    const larger = 8_000;
+    const smallRows = rowsAllocatedForSeries(smaller);
+    const largeRows = rowsAllocatedForSeries(larger);
+
+    // A sample or a virtualized window stays flat as the series grows. Building a row
+    // for every timestamp tracks the series length and is what hangs the viewer tab.
+    expect(largeRows).toBeLessThan(larger);
+    expect(largeRows - smallRows).toBeLessThan((larger - smaller) / 2);
+  });
+});
 
 describe('getGroupedByStateAndSeriesCount', () => {
   it('should group series by state correctly and count the number of series', () => {
