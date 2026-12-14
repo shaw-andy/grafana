@@ -4,6 +4,8 @@ import XYZ from 'ol/source/XYZ';
 import { type MapLayerRegistryItem, textUtil } from '@grafana/data';
 import { getTemplateSrv } from '@grafana/runtime';
 
+import { isAllowedTileUrlTemplate } from '../../utils/mapUrl';
+
 export interface XYZConfig {
   url: string;
   attribution: string;
@@ -55,7 +57,7 @@ export const xyzTiles: MapLayerRegistryItem<UnresolvedXYZConfig<XYZConfig>> = {
 
       return new TileLayer({
         source: new XYZ({
-          url: interpolatedUrl,
+          url: isAllowedTileUrlTemplate(interpolatedUrl) ? interpolatedUrl : undefined,
           // An empty string would add a blank entry to the attribution control
           attributions: interpolatedAttribution || undefined,
           wrapX: !noRepeat,
