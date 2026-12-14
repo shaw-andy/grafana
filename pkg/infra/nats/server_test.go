@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/grafana/dskit/services"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/grafana/pkg/setting"
@@ -41,6 +42,36 @@ func TestServer(t *testing.T) {
 		s.StopAsync()
 		require.NoError(t, s.AwaitTerminated(ctx))
 		require.Equal(t, services.Terminated, s.State())
+	})
+
+	t.Run("embedded server refuses to start with an auth mode it cannot enforce", func(t *testing.T) {
+		for _, mode := range []setting.NATSAuthMode{setting.NATSAuthModeCredentials, setting.NATSAuthModeTokenExchange} {
+			s, _ := newTestServer(t, setting.NATSSettings{
+				Enabled:       true,
+				Mode:          setting.NATSModeEmbedded,
+				ListenAddress: "127.0.0.1",
+				ClientPort:    natsserver.RANDOM_PORT,
+				ClusterPort:   natsserver.RANDOM_PORT,
+				Auth:          setting.NATSAuthSettings{Mode: mode},
+			})
+			ctx := context.Background()
+			require.NoError(t, s.StartAsync(ctx))
+			require.Error(t, s.AwaitRunning(ctx), "auth_mode %s", mode)
+			s.mu.RLock()
+			require.Nil(t, s.server, "auth_mode %s left a listener running", mode)
+			s.mu.RUnlock()
+		}
+	})
+
+	t.Run("token mode requires the token on client and cluster listeners", func(t *testing.T) {
+		s, _ := newTestServer(t, setting.NATSSettings{
+			Enabled: true,
+			Mode:    setting.NATSModeEmbedded,
+			Auth:    setting.NATSAuthSettings{Mode: setting.NATSAuthModeToken, Token: "placeholder-token"},
+		})
+		require.Equal(t, "placeholder-token", s.opts.Authorization)
+		require.NotEmpty(t, s.opts.Cluster.Username)
+		require.Equal(t, "placeholder-token", s.opts.Cluster.Password)
 	})
 
 	t.Run("embedded health fails before start", func(t *testing.T) {
