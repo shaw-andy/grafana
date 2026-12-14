@@ -91,6 +91,10 @@ async function doImportPluginModuleInSandbox(meta: SandboxPluginMeta): Promise<S
       // distortions are interceptors to modify the behavior of objects when
       // the code inside the sandbox tries to access them
       distortionCallback,
+      // `top` is unforgeable and cannot be remapped by the membrane. While the sandbox iframe
+      // stays attached, `top` is the raw host window and bypasses every distortion. A detached
+      // iframe has no `top`.
+      keepAlive: false,
       defaultPolicy: defaultTrustedTypesPolicy,
       liveTargetCallback: isLiveTarget,
       // endowments are custom variables we make available to plugins in their window object
