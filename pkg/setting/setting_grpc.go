@@ -2,6 +2,7 @@ package setting
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io/fs"
 	"os"
@@ -67,6 +68,35 @@ func (c *GRPCServerSettings) processTLSConfig() error {
 		ClientAuth:   tls.NoClientCert,
 	}
 	return nil
+}
+
+// ClientTLSConfig returns the TLS configuration for dialing a gRPC server that
+// shares this configuration, or nil when TLS is not enabled. The configured
+// server certificate chain is trusted in addition to the system roots, so a
+// self-signed or privately issued certificate still verifies.
+func (c *GRPCServerSettings) ClientTLSConfig() (*tls.Config, error) {
+	if c.TLSConfig == nil || len(c.TLSConfig.Certificates) == 0 {
+		return nil, nil
+	}
+
+	roots, err := x509.SystemCertPool()
+	if err != nil || roots == nil {
+		roots = x509.NewCertPool()
+	}
+	for _, cert := range c.TLSConfig.Certificates {
+		for _, der := range cert.Certificate {
+			parsed, err := x509.ParseCertificate(der)
+			if err != nil {
+				return nil, gRPCServerSettingsError("error parsing server certificate: %w", err)
+			}
+			roots.AddCert(parsed)
+		}
+	}
+
+	return &tls.Config{
+		RootCAs:    roots,
+		MinVersion: tls.VersionTLS12,
+	}, nil
 }
 
 func (c *GRPCServerSettings) processAddress() error {
