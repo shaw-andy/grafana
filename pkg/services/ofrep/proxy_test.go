@@ -16,6 +16,40 @@ import (
 	goffmodel "github.com/thomaspoignant/go-feature-flag/cmd/relayproxy/model"
 )
 
+func TestProxyDoesNotForwardRefererQuery(t *testing.T) {
+	const secret = "placeholder-login-token"
+
+	for name, single := range map[string]bool{"flag": true, "bulk": false} {
+		t.Run(name, func(t *testing.T) {
+			var received strings.Builder
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				received.WriteString(r.URL.String())
+				for k, vs := range r.Header {
+					received.WriteString(k + ": " + strings.Join(vs, ",") + "\n")
+				}
+				received.Write(body)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"flags":[]}`)
+			}))
+			t.Cleanup(upstream.Close)
+
+			b := newTestBuilder(t, upstream.URL)
+			req := httptest.NewRequest(http.MethodPost, "/ofrep/v1/evaluate/flags/myflag", strings.NewReader(`{}`))
+			req.Header.Set("Referer", "https://grafana.example/d/abc/overview?orgId=1&auth_token="+secret)
+
+			if single {
+				b.proxyFlagReq(req.Context(), "myflag", true, "stacks-1", httptest.NewRecorder(), req)
+			} else {
+				b.proxyAllFlagReq(req.Context(), true, "stacks-1", httptest.NewRecorder(), req)
+			}
+
+			require.Contains(t, received.String(), "X-Grafana-Referer: https://grafana.example/d/abc/overview\n")
+			require.NotContains(t, received.String(), secret)
+		})
+	}
+}
+
 func TestProxyUserAgent(t *testing.T) {
 	marked := features.ClientUserAgentPrefix
 
