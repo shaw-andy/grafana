@@ -377,6 +377,74 @@ func TestAlertQuery_PreSave(t *testing.T) {
 	}
 }
 
+func TestAlertQuery_PreSave_boundsMaxDataPoints(t *testing.T) {
+	// Values above the product's own default are caller-controlled. Saving either one
+	// unchanged lets a later rule-page preview ask the browser to render that many points.
+	extremes := []int64{1_000_000_000, 2_000_000_000}
+	testCases := []struct {
+		name       string
+		datasource string
+		model      string
+	}{
+		{
+			name:       "datasource range query",
+			datasource: "prometheus",
+			model:      `{"refId":"A","expr":"up","maxDataPoints":%d}`,
+		},
+		{
+			name:       "math expression",
+			datasource: expr.DatasourceUID,
+			model:      `{"refId":"B","type":"math","expression":"$A","datasource":{"type":"__expr__","uid":"__expr__"},"maxDataPoints":%d}`,
+		},
+		{
+			name:       "resample expression",
+			datasource: expr.DatasourceUID,
+			model:      `{"refId":"C","type":"resample","expression":"$A","window":"1s","downsampler":"mean","upsampler":"pad","datasource":{"type":"__expr__","uid":"__expr__"},"maxDataPoints":%d}`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var persisted []int64
+			rejected := 0
+			for _, points := range extremes {
+				aq := AlertQuery{
+					RefID:         "A",
+					DatasourceUID: tc.datasource,
+					RelativeTimeRange: RelativeTimeRange{
+						From: Duration(10 * time.Minute),
+						To:   0,
+					},
+					Model: json.RawMessage(fmt.Sprintf(tc.model, points)),
+				}
+				err := aq.PreSave()
+				if err != nil {
+					rejected++
+					continue
+				}
+				got, err := aq.GetMaxDatapoints()
+				require.NoError(t, err)
+				var model map[string]any
+				require.NoError(t, json.Unmarshal(aq.Model, &model))
+				raw, ok := model["maxDataPoints"].(float64)
+				require.True(t, ok)
+				require.Equal(t, got, int64(raw))
+				persisted = append(persisted, got)
+			}
+
+			if rejected == len(extremes) {
+				return
+			}
+			require.NotEmpty(t, persisted)
+			ceiling := persisted[0]
+			for _, got := range persisted {
+				require.Equal(t, ceiling, got, "saved maxDataPoints kept the caller-supplied count")
+			}
+			require.LessOrEqual(t, ceiling, int64(defaultMaxDataPoints))
+		})
+	}
+}
+
 func TestAlertQuery_GetQuery(t *testing.T) {
 	tc := []struct {
 		name       string

@@ -1,7 +1,7 @@
 import { HttpResponse, http } from 'msw';
 import { render, screen, waitFor } from 'test/test-utils';
 
-import { type DataSourceApi } from '@grafana/data';
+import { FieldType, type DataFrameJSON, type DataSourceApi } from '@grafana/data';
 import { getDataSourceSrv } from '@grafana/runtime';
 import { setDataSourceInstanceSettings } from '@grafana/runtime/internal';
 import { useDataSourceInstanceList } from '@grafana/runtime/unstable';
@@ -62,14 +62,17 @@ const DEFAULT_RELATIVE_TIME_RANGE = { from: 600, to: 0 };
  * Builds a combined Grafana rule whose data array is provided by the caller.
  * A relativeTimeRange is added to each query entry to avoid warnings from AlertingQueryRunner.
  */
-function makeGrafanaRule(data: Array<{ refId: string; datasourceUid: string; model: Record<string, unknown> }>) {
+function makeGrafanaRule(
+  data: Array<{ refId: string; datasourceUid: string; model: Record<string, unknown> }>,
+  condition = 'A'
+) {
   const dataWithTimeRange: AlertQuery[] = data.map((q) => ({
     ...q,
     relativeTimeRange: DEFAULT_RELATIVE_TIME_RANGE,
     queryType: '',
     model: q.model as unknown as AlertDataQuery,
   }));
-  const rulerRule = mockRulerGrafanaRule({}, { uid: 'rule-uid', condition: 'A', data: dataWithTimeRange });
+  const rulerRule = mockRulerGrafanaRule({}, { uid: 'rule-uid', condition, data: dataWithTimeRange });
   return mockCombinedRule({ rulerRule });
 }
 
@@ -350,6 +353,114 @@ describe('no data', () => {
 // ---------------------------------------------------------------------------
 // 3. Merge order – expression data takes precedence over visualization data
 // ---------------------------------------------------------------------------
+
+describe('time series expression preview on the rule page', () => {
+  it('does not allocate one table row per point when the preview runs on open', async () => {
+    const points = 4_000;
+    server.use(
+      http.post('/api/v1/eval', () => {
+        return HttpResponse.json<AlertingQueryResponse>({
+          results: {
+            B: { frames: [timeSeriesFrame(points)] },
+          },
+        });
+      })
+    );
+
+    const rule = makeGrafanaRule(
+      [
+        {
+          refId: 'A',
+          datasourceUid: DS_UID,
+          model: { refId: 'A', expr: 'up', maxDataPoints: points },
+        },
+        {
+          refId: 'B',
+          datasourceUid: '__expr__',
+          model: {
+            refId: 'B',
+            type: 'math',
+            expression: '$A',
+            datasource: { type: '__expr__', uid: '__expr__' },
+            maxDataPoints: points,
+          },
+        },
+      ],
+      'B'
+    );
+
+    render(<QueryAndCondition rule={rule} />);
+    const label = await screen.findByText('Time series data');
+    const rows = previewRows(label);
+    expect(rows).toBeLessThan(points);
+  });
+});
+
+function timeSeriesFrame(points: number): DataFrameJSON {
+  const start = 1_700_000_000_000;
+  const time: number[] = [];
+  const value: number[] = [];
+  for (let i = 0; i < points; i++) {
+    time.push(start + i * 1000);
+    value.push(i);
+  }
+  return {
+    schema: {
+      refId: 'B',
+      fields: [
+        { name: 'Time', type: FieldType.time },
+        { name: 'B', type: FieldType.number },
+      ],
+    },
+    data: { values: [time, value] },
+  };
+}
+
+function previewRows(label: HTMLElement): number {
+  let rows = document.querySelectorAll('tbody tr').length;
+  let fiber = reactFiber(label) as { return?: unknown; memoizedProps?: { content?: unknown } } | undefined;
+  const seen = new Set<unknown>();
+  while (fiber && typeof fiber === 'object' && !seen.has(fiber)) {
+    seen.add(fiber);
+    const content = fiber.memoizedProps?.content;
+    if (content) {
+      rows = Math.max(rows, countTr(content));
+    }
+    fiber = fiber.return as typeof fiber;
+  }
+  return rows;
+}
+
+function reactFiber(node: Node): unknown {
+  const record = node as unknown as Record<string, unknown>;
+  const fiberKey = Object.keys(record).find((name) => name.startsWith('__reactFiber$'));
+  return fiberKey ? record[fiberKey] : undefined;
+}
+
+function countTr(node: unknown): number {
+  let count = 0;
+  const seen = new Set<unknown>();
+  const stack = [node];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current == null || typeof current !== 'object' || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+    if (Array.isArray(current)) {
+      stack.push(...current);
+      continue;
+    }
+    const record = current as { type?: unknown; props?: { children?: unknown } };
+    if (record.type === 'tr') {
+      count += 1;
+    }
+    if (record.props && typeof record.props === 'object') {
+      stack.push(record.props.children);
+    }
+  }
+  return count;
+}
 
 describe('merge order', () => {
   it('renders GrafanaRuleQueryViewer after runners settle (expression data authoritative)', async () => {
