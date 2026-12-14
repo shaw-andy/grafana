@@ -485,14 +485,22 @@ export class TestDataDataSource
   }
 }
 
+// The saved string comes from the dashboard model and runs with the viewer's session,
+// so it must never be able to select a path outside these endpoints.
+const GRAFANA_API_ENDPOINTS = new Set(['datasources', 'search', 'annotations']);
+
 function runGrafanaAPI(
   target: TestDataDataQuery,
   req: DataQueryRequest<TestDataDataQuery>
 ): Observable<DataQueryResponse> {
-  const url = `/api/${target.stringInput}`;
+  const endpoint = target.stringInput ?? '';
+  if (!GRAFANA_API_ENDPOINTS.has(endpoint)) {
+    return throwError(() => new Error(`Unsupported Grafana API endpoint: ${endpoint}`));
+  }
+  const url = `/api/${encodeURIComponent(endpoint)}`;
   return from(
     getBackendSrv()
-      .get(url)
+      .get(url, undefined, undefined, { validatePath: true })
       .then((res) => {
         const frame = new ArrayDataFrame(res);
         return {
