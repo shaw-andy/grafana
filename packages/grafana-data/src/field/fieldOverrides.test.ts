@@ -1272,6 +1272,42 @@ describe('getLinksSupplier', () => {
     expect(replaceSpy.mock.calls[1][0]).toEqual('title to be interpolated');
   });
 
+  it('keeps one-click off for links that resolve to a session-changing address', () => {
+    locationUtil.initialize({
+      config: { appSubUrl: '' } as GrafanaConfig,
+      getVariablesUrlParams: () => ({}),
+      getTimeRangeForUrl: () => ({ from: 'now-7d', to: 'now' }),
+      getCurrentOrgId: () => 1,
+    });
+
+    const f0 = createDataFrame({
+      name: 'A',
+      fields: [
+        {
+          name: 'message',
+          type: FieldType.string,
+          values: [10],
+          config: {
+            links: [
+              { title: 'Logout', url: '${path}', oneClick: true },
+              { title: 'Other org', url: '/d/abc?orgId=2', oneClick: true },
+              { title: 'Same org', url: '/d/abc?orgId=1', oneClick: true },
+            ],
+          },
+        },
+      ],
+    });
+
+    const replaceVariables: InterpolateFunction = (value) => value.replace('${path}', '/logout');
+    const links = getLinksSupplier(f0, f0.fields[0], {}, replaceVariables)({});
+
+    expect(links.map(({ href, oneClick }) => ({ href, oneClick }))).toEqual([
+      { href: '/logout', oneClick: false },
+      { href: '/d/abc?orgId=2', oneClick: false },
+      { href: '/d/abc?orgId=1', oneClick: true },
+    ]);
+  });
+
   it('handles internal links', () => {
     locationUtil.initialize({
       config: { appSubUrl: '' } as GrafanaConfig,

@@ -5,6 +5,7 @@ import { type OnDrag, type OnResize, type OnRotate } from 'react-moveable/declar
 import {
   FieldType,
   getLinksSupplier,
+  locationUtil,
   type LinkModel,
   type ScopedVars,
   type ValueLinkConfig,
@@ -904,7 +905,7 @@ export class ElementState implements LayerElement {
   getPrimaryDataLink = () => {
     if (this.getLinks) {
       const links = this.getLinks({ valueRowIndex: getRowIndex(this.data.field, this.getScene()!) });
-      return links.find((link) => link.oneClick === true);
+      return links.find((link) => link.oneClick === true && !locationUtil.isSessionChangingUrl(link.href));
     }
 
     return undefined;
