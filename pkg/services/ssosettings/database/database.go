@@ -15,7 +15,6 @@ import (
 )
 
 const (
-	idColumn        = "id"
 	isDeletedColumn = "is_deleted"
 	updatedColumn   = "updated"
 )
@@ -107,7 +106,7 @@ func (s *SSOSettingsStore) Upsert(ctx context.Context, settings *models.SSOSetti
 		return fmt.Errorf("get legacy DB: %w", err)
 	}
 
-	return dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
+	return dbHelper.DB.WithTransactionalDbSession(ctx, func(sess *db.Session) error {
 		existing := &models.SSOSettings{
 			Provider:  settings.Provider,
 			IsDeleted: false,
@@ -149,27 +148,25 @@ func (s *SSOSettingsStore) Delete(ctx context.Context, provider string) error {
 	}
 
 	return dbHelper.DB.WithDbSession(ctx, func(sess *db.Session) error {
-		existing := &models.SSOSettings{
-			Provider:  provider,
-			IsDeleted: false,
+		deleted := &models.SSOSettings{
+			Updated:   time.Now().UTC(),
+			IsDeleted: true,
 		}
 
-		found, err := sess.Table(dbHelper.Table("sso_setting")).UseBool(isDeletedColumn).Get(existing)
+		// The provider column is not unique, so overlapping first-time saves can leave more than one
+		// live row. Every live row must be marked deleted, otherwise a surviving row keeps the provider enabled.
+		affected, err := sess.Table(dbHelper.Table("sso_setting")).
+			Where("provider = ? AND is_deleted = ?", provider, dbHelper.DB.GetDialect().BooleanValue(false)).
+			Cols(updatedColumn, isDeletedColumn).
+			Update(deleted)
 		if err != nil {
 			return err
 		}
 
-		if !found {
+		if affected == 0 {
 			return ssosettings.ErrNotFound
 		}
 
-		existing.Updated = time.Now().UTC()
-		existing.IsDeleted = true
-
-		// We must explicitly omit ID column from updates, because some databases don't allow updating
-		// primary key. Xorm ignores autoincrement columns during updates, but since ID column here is a string,
-		// it's not ignored by default.
-		_, err = sess.Table(dbHelper.Table("sso_setting")).ID(existing.ID).Omit(idColumn).MustCols(updatedColumn, isDeletedColumn).Update(existing)
-		return err
+		return nil
 	})
 }

@@ -108,8 +108,8 @@ func TestStoreUsesProviderTables(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	mock.ExpectQuery(regexp.QuoteMeta("FROM `test_schema`.`sso_setting`")).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE `test_schema`.`sso_setting`")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	err = store.Delete(ctx, "github")
 	require.ErrorIs(t, err, ssosettings.ErrNotFound)
 
