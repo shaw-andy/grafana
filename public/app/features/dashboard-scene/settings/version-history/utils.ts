@@ -61,15 +61,27 @@ export const jsonDiff = (lhs: JSONValue, rhs: JSONValue): Diffs => {
   };
 
   const sortByLineNumber = (diffs: Diff[]) => sortBy(diffs, 'startLineNumber');
-  const groupByPath = (diffs: Diff[]) =>
-    diffs.reduce<Record<string, Diff[]>>((acc, value) => {
+  // Keys come from user-controlled JSON, so names such as `__proto__` or `toString`
+  // must not resolve to Object.prototype members.
+  const groupByPath = (diffs: Diff[]): Diffs => {
+    const groups = new Map<string, Diff[]>();
+    for (const value of diffs) {
       const groupKey: string = value.path[0];
-      if (!acc[groupKey]) {
-        acc[groupKey] = [];
+      const group = groups.get(groupKey);
+      if (group) {
+        group.push(value);
+      } else {
+        groups.set(groupKey, [value]);
       }
-      acc[groupKey].push(value);
-      return acc;
-    }, {});
+    }
+
+    // defineProperty creates an own data property even for `__proto__`, where assignment would invoke the setter.
+    const result: Diffs = {};
+    for (const [groupKey, group] of groups) {
+      Object.defineProperty(result, groupKey, { value: group, enumerable: true, writable: true, configurable: true });
+    }
+    return result;
+  };
 
   return flow([getDiffInformation, sortByLineNumber, groupByPath])(diffs);
 };
