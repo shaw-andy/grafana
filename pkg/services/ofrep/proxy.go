@@ -175,6 +175,14 @@ func (b *APIBuilder) newProxy(proxyPath, namespace string, targetURL *url.URL, i
 		req.URL.Host = targetURL.Host
 		req.URL.Path = proxyPath
 		req.Header.Set("User-Agent", withStackTag(incomingUserAgent, namespace))
+		// The feature-flag server is not Grafana; browser cookies (including the
+		// login session) and the page URL must not reach it. Keys are matched
+		// case-insensitively so a non-canonical header key cannot slip through.
+		for name := range req.Header {
+			if strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "Referer") {
+				delete(req.Header, name)
+			}
+		}
 	}
 
 	proxy := proxyutil.NewReverseProxy(b.logger, director)
