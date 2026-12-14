@@ -2,10 +2,12 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 
 	"github.com/open-feature/go-sdk/openfeature"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -15,6 +17,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	grafanarest "github.com/grafana/grafana/pkg/apiserver/rest"
+	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
 	"github.com/grafana/grafana/pkg/services/dashboardsnapshots"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
@@ -29,6 +32,17 @@ type SnapshotLegacyStore struct {
 	Service               dashboardsnapshots.Service
 	Namespacer            request.NamespaceMapper
 	ExternalSnapshotToken string
+	AccessControl         ac.AccessControl
+}
+
+// CanReadDeleteKey reports whether the caller may see the delete key of the snapshot
+// holding deleteKey, which is the same as being allowed to delete it.
+func (s *SnapshotLegacyStore) CanReadDeleteKey(ctx context.Context, deleteKey string) (bool, error) {
+	snap, err := s.Service.GetDashboardSnapshot(ctx, &dashboardsnapshots.GetDashboardSnapshotQuery{DeleteKey: deleteKey})
+	if err != nil || snap == nil {
+		return false, err
+	}
+	return canDeleteSnapshot(ctx, s.AccessControl, snap)
 }
 
 func (s *SnapshotLegacyStore) New() runtime.Object {
@@ -72,6 +86,15 @@ func (s *SnapshotLegacyStore) Delete(ctx context.Context, name string, deleteVal
 	}
 	if snap.OrgID != ns.OrgID {
 		return nil, false, s.ResourceInfo.NewNotFound(name)
+	}
+
+	canDelete, err := canDeleteSnapshot(ctx, s.AccessControl, snap)
+	if err != nil {
+		return nil, false, err
+	}
+	if !canDelete {
+		status := apierrors.NewForbidden(s.ResourceInfo.GroupResource(), name, errors.New("access denied to this snapshot")).Status()
+		return &status, false, nil
 	}
 
 	// Delete the external one first. The stored ExternalDeleteURL may have an outdated

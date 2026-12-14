@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -20,11 +21,14 @@ import (
 // unlike the public-facing storage wrapper which strips it on GET/LIST.
 type deleteKeyREST struct {
 	getter rest.Getter
+	// canReadDeleteKey decides whether the caller may see the snapshot's delete key.
+	// When nil, the key is never revealed.
+	canReadDeleteKey func(ctx context.Context, deleteKey string) (bool, error)
 }
 
 // NewDeleteKeyREST creates a new subresource handler for the deleteKey endpoint.
-func NewDeleteKeyREST(getter rest.Getter) (rest.Storage, error) {
-	return &deleteKeyREST{getter: getter}, nil
+func NewDeleteKeyREST(getter rest.Getter, canReadDeleteKey func(ctx context.Context, deleteKey string) (bool, error)) (rest.Storage, error) {
+	return &deleteKeyREST{getter: getter, canReadDeleteKey: canReadDeleteKey}, nil
 }
 
 var (
@@ -82,6 +86,19 @@ func (r *deleteKeyREST) Connect(ctx context.Context, name string, opts runtime.O
 	deleteKey := ""
 	if snap.Spec.DeleteKey != nil {
 		deleteKey = *snap.Spec.DeleteKey
+	}
+
+	// The delete key lets anyone delete the snapshot, so only reveal it to callers
+	// who could delete the snapshot themselves.
+	allowed := false
+	if deleteKey != "" && r.canReadDeleteKey != nil {
+		allowed, err = r.canReadDeleteKey(ctx, deleteKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !allowed {
+		return nil, apierrors.NewForbidden(dashv0.SnapshotResourceInfo.GroupResource(), name, errors.New("access denied to this snapshot"))
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

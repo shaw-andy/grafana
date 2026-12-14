@@ -71,6 +71,7 @@ func TestSnapshotLegacyStore_Delete_External(t *testing.T) {
 				Key:               "snap-1",
 				DeleteKey:         deleteKey,
 				OrgID:             1,
+				UserID:            snapshotOwnerID,
 				External:          true,
 				ExternalDeleteURL: externalDeleteURL,
 			}, nil)
@@ -99,7 +100,7 @@ func TestSnapshotLegacyStore_Delete_External(t *testing.T) {
 		// the URL from the domain + deleteKey rather than using it as-is.
 		store := makeStore(t, server.URL+"/apis/dashboard.grafana.app/v0alpha1/namespaces/default/snapshots/delete/"+deleteKey)
 
-		_, _, err := store.Delete(ctxForOrg(1), "snap-1", nil, &metav1.DeleteOptions{})
+		_, _, err := store.Delete(ctxForUser(1, snapshotOwnerID), "snap-1", nil, &metav1.DeleteOptions{})
 		require.NoError(t, err)
 		require.NotNil(t, receivedReq)
 		assert.Equal(t, http.MethodDelete, receivedReq.Method)
@@ -119,7 +120,7 @@ func TestSnapshotLegacyStore_Delete_External(t *testing.T) {
 
 		store := makeStore(t, server.URL+"/api/snapshots-delete/"+deleteKey)
 
-		_, _, err := store.Delete(ctxForOrg(1), "snap-1", nil, &metav1.DeleteOptions{})
+		_, _, err := store.Delete(ctxForUser(1, snapshotOwnerID), "snap-1", nil, &metav1.DeleteOptions{})
 		require.NoError(t, err)
 		require.NotNil(t, receivedReq)
 		assert.Equal(t, http.MethodGet, receivedReq.Method)
@@ -141,7 +142,7 @@ func TestSnapshotLegacyStore_Delete_External(t *testing.T) {
 		// extract just the domain and rebuild the new k8s path.
 		store := makeStore(t, server.URL+"/api/snapshots-delete/"+deleteKey)
 
-		_, _, err := store.Delete(ctxForOrg(1), "snap-1", nil, &metav1.DeleteOptions{})
+		_, _, err := store.Delete(ctxForUser(1, snapshotOwnerID), "snap-1", nil, &metav1.DeleteOptions{})
 		require.NoError(t, err)
 		require.NotNil(t, receivedReq)
 		assert.Equal(t, http.MethodDelete, receivedReq.Method)
@@ -153,7 +154,7 @@ func TestSnapshotLegacyStore_Delete_External(t *testing.T) {
 
 		store := makeStore(t, "not-a-url")
 
-		_, _, err := store.Delete(ctxForOrg(1), "snap-1", nil, &metav1.DeleteOptions{})
+		_, _, err := store.Delete(ctxForUser(1, snapshotOwnerID), "snap-1", nil, &metav1.DeleteOptions{})
 		require.Error(t, err)
 	})
 }
