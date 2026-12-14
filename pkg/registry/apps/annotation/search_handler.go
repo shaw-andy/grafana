@@ -3,6 +3,7 @@ package annotation
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strconv"
 	"time"
@@ -11,11 +12,18 @@ import (
 	"github.com/grafana/grafana-app-sdk/app"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	annotationV0 "github.com/grafana/grafana/apps/annotation/pkg/apis/annotation/v0alpha1"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/infra/log"
+	"github.com/grafana/grafana/pkg/services/annotations"
+)
+
+const (
+	maxSearchTagFilters   = annotations.MaxTagFilters
+	maxSearchScopeFilters = 100
 )
 
 func newSearchHandler(
@@ -38,6 +46,12 @@ func newSearchHandler(
 
 		queryParams := request.URL.Query()
 		opts := listOptionsFromQueryParams(queryParams)
+		if len(opts.Tags) > maxSearchTagFilters {
+			return apierrors.NewBadRequest(fmt.Sprintf("too many tag filters: %d (max allowed %d)", len(opts.Tags), maxSearchTagFilters))
+		}
+		if len(opts.Scopes) > maxSearchScopeFilters {
+			return apierrors.NewBadRequest(fmt.Sprintf("too many scope filters: %d (max allowed %d)", len(opts.Scopes), maxSearchScopeFilters))
+		}
 
 		result, err := store.List(ctx, namespace, opts)
 		if err != nil {

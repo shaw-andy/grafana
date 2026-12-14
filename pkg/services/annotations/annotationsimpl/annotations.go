@@ -84,6 +84,10 @@ func (r *RepositoryImpl) Update(ctx context.Context, item *annotations.Item) err
 }
 
 func (r *RepositoryImpl) Find(ctx context.Context, query *annotations.ItemQuery) ([]*annotations.ItemDTO, error) {
+	if len(query.Tags) > annotations.MaxTagFilters {
+		return nil, annotations.ErrTooManyTagFilters.Errorf("annotation query has %d tag filters (max allowed %d)", len(query.Tags), annotations.MaxTagFilters)
+	}
+
 	// Create a copy of the query to avoid modifying the original
 	q := *query
 	if q.Limit == 0 {

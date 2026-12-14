@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -53,6 +54,9 @@ func (hs *HTTPServer) GetAnnotations(c *contextmodel.ReqContext) response.Respon
 	}
 	if query.Limit == 0 {
 		query.Limit = defaultAnnotationsLimit
+	}
+	if len(query.Tags) > annotations.MaxTagFilters {
+		return response.Error(http.StatusBadRequest, fmt.Sprintf("Too many tag filters (max allowed %d)", annotations.MaxTagFilters), nil)
 	}
 
 	// When dashboard ID exists without UID, find the UID from dashboards api

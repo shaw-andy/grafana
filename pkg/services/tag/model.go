@@ -15,6 +15,7 @@ func ParseTagPairs(tagPairs []string) (tags []*Tag) {
 		return []*Tag{}
 	}
 
+	seen := make(map[Tag]struct{}, len(tagPairs))
 	for _, tagPair := range tagPairs {
 		var tag Tag
 
@@ -26,9 +27,13 @@ func ParseTagPairs(tagPairs []string) (tags []*Tag) {
 			tag.Key = strings.Trim(tagPair, " ")
 		}
 
-		if tag.Key == "" || ContainsTag(tags, &tag) {
+		if tag.Key == "" {
 			continue
 		}
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
 
 		tags = append(tags, &tag)
 	}
