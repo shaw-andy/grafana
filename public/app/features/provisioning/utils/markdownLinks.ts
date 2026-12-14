@@ -1,3 +1,4 @@
+import { config } from '@grafana/runtime';
 import { type RepositoryView } from 'app/api/clients/provisioning/v0alpha1';
 
 import { isMarkdownFile } from './folderDocConventions';
@@ -103,7 +104,100 @@ export function rewriteRelativeMarkdownLinks(html: string, options: RewriteOptio
     }
   });
 
+  blockSameServerRequests(doc);
+
   return doc.body.innerHTML;
+}
+
+// Attributes the browser fetches without a click. `href` on anchors/areas is
+// excluded because it only navigates on a user action.
+const AUTO_FETCH_ATTRS = ['src', 'poster', 'background', 'data', 'lowsrc', 'dynsrc', 'ping', 'xlink:href'];
+const AUTO_FETCH_HREF_EXEMPT_TAGS = new Set(['A', 'AREA']);
+// Their content is raw text when scripting is enabled (the live page) but
+// markup when it is disabled (DOMParser), so they can hide elements from this pass.
+const SCRIPTING_DEPENDENT_TAGS = 'noscript, noembed, noframes';
+const SRCSET_DESCRIPTOR_RE = /^[0-9.+\-e]+[wxh]$/i;
+const CSS_FETCH_RE = /url\s*\(|image-set\s*\(|image\s*\(|src\s*\(|@import|\\/i;
+
+/**
+ * The README is untrusted repo content, but the browser requests its resources
+ * with the viewer's Grafana session cookie. Remove any automatically fetched URL
+ * that resolves to this Grafana server so a doc can't trigger authenticated GETs
+ * (e.g. `/logout`) just by being viewed. External hosts are left alone.
+ */
+function blockSameServerRequests(doc: Document): void {
+  // The live page resolves relative URLs against its <base>, not location.href.
+  const pageUrl = document.baseURI;
+  const serverOrigins = getServerOrigins(pageUrl);
+  const isBlocked = (value: string) => {
+    let resolved: URL;
+    try {
+      resolved = new URL(value.trim(), pageUrl);
+    } catch {
+      return true;
+    }
+    return serverOrigins.has(resolved.origin);
+  };
+
+  doc.querySelectorAll(SCRIPTING_DEPENDENT_TAGS).forEach((el) => el.remove());
+
+  doc.querySelectorAll('style').forEach((style) => {
+    if (CSS_FETCH_RE.test(style.textContent ?? '')) {
+      style.remove();
+    }
+  });
+
+  doc.body.querySelectorAll('*').forEach((el) => {
+    for (const name of AUTO_FETCH_ATTRS) {
+      const value = el.getAttribute(name);
+      if (value !== null && isBlocked(value)) {
+        el.removeAttribute(name);
+      }
+    }
+
+    if (!AUTO_FETCH_HREF_EXEMPT_TAGS.has(el.tagName)) {
+      const href = el.getAttribute('href');
+      if (href !== null && isBlocked(href)) {
+        el.removeAttribute('href');
+      }
+    }
+
+    for (const name of ['srcset', 'imagesrcset']) {
+      const srcset = el.getAttribute(name);
+      if (srcset !== null && srcsetCandidates(srcset).some(isBlocked)) {
+        el.removeAttribute(name);
+      }
+    }
+
+    const style = el.getAttribute('style');
+    if (style !== null && CSS_FETCH_RE.test(style)) {
+      el.removeAttribute('style');
+    }
+  });
+}
+
+function getServerOrigins(pageUrl: string): Set<string> {
+  const origins = new Set<string>([new URL(pageUrl).origin]);
+  if (typeof window.location?.origin === 'string') {
+    origins.add(window.location.origin);
+  }
+  if (config.appUrl) {
+    try {
+      origins.add(new URL(config.appUrl, pageUrl).origin);
+    } catch {
+      // Ignore a malformed appUrl; the page origin is still blocked.
+    }
+  }
+  return origins;
+}
+
+/**
+ * Over-approximates the URLs in a srcset: every whitespace/comma separated token
+ * that isn't a width/density descriptor. A URL containing a comma is split into
+ * pieces, each of which is checked, so nothing the browser would fetch is missed.
+ */
+function srcsetCandidates(srcset: string): string[] {
+  return srcset.split(/[\s,]+/).filter((token) => token && !SRCSET_DESCRIPTOR_RE.test(token));
 }
 
 function isAbsoluteUrl(url: string): boolean {
