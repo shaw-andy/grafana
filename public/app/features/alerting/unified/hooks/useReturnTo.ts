@@ -37,7 +37,23 @@ export function useReturnTo(fallback?: string): { returnTo: string | undefined }
     return emptyResult;
   }
 
-  return { returnTo: `${pathname}${search}` };
+  const relativeReturnTo = `${pathname}${search}`;
+  // A same-origin URL can still have a pathname like "//evil.example", which browsers load as a protocol-relative URL
+  if (!isSameOriginRelativePath(relativeReturnTo)) {
+    logWarning('Malformed returnTo parameter', { returnTo });
+    return emptyResult;
+  }
+
+  return { returnTo: relativeReturnTo };
+}
+
+function isSameOriginRelativePath(path: string): boolean {
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) {
+    return false;
+  }
+
+  const resolved = tryParseURL(path, window.location.origin);
+  return resolved !== null && resolved.origin === window.location.origin;
 }
 
 /* Create a "returnTo" URL */
