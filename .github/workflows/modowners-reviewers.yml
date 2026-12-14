@@ -21,12 +21,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    # Nothing from the pull request is executed in this job: modowners and its
+    # Go toolchain come from the base commit, and the pull request's go.mod is
+    # only parsed as data.
     steps:
-      - name: Get GitHub App token
-        id: get-github-app-token
-        uses: grafana/shared-workflows/actions/create-github-app-token@46f48da11e78ebdba7a8747ae456b11062fac83e # create-github-app-token/v0.3.1
-        with:
-          github_app: grafana-pr-automation
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -34,14 +32,21 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.base.sha }}
-          sparse-checkout: go.mod
+          sparse-checkout: |
+            go.mod
+            scripts/modowners
           sparse-checkout-cone-mode: false
           path: _modowners_base
       - name: Setup Go
-        uses: ./.github/actions/setup-go
+        uses: actions/setup-go@v6.5.0
         with:
-          cache-build: 'false'
-          go-version-file: scripts/modowners/go.mod
+          go-version-file: _modowners_base/scripts/modowners/go.mod
+          cache: false
+      - name: Get GitHub App token
+        id: get-github-app-token
+        uses: grafana/shared-workflows/actions/create-github-app-token@46f48da11e78ebdba7a8747ae456b11062fac83e # create-github-app-token/v0.3.1
+        with:
+          github_app: grafana-pr-automation
       - name: Request module owners
         env:
           GH_TOKEN: ${{ steps.get-github-app-token.outputs.token }}
@@ -49,7 +54,8 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          slugs=$(go run scripts/modowners/modowners.go reviewers _modowners_base/go.mod go.mod)
+          (cd _modowners_base/scripts/modowners && go build -o ../../modowners-bin .)
+          slugs=$(_modowners_base/modowners-bin reviewers _modowners_base/go.mod go.mod)
           if [ -z "$slugs" ]; then
             echo "No module-owner reviewers to request"
             exit 0

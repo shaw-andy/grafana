@@ -65,11 +65,23 @@ jobs:
       uses: grafana/shared-workflows/actions/create-github-app-token@46f48da11e78ebdba7a8747ae456b11062fac83e # create-github-app-token/v0.3.1
       with:
         github_app: grafana-ci-bot
+    - name: Check out setup-enterprise from the base commit
+      if: github.event.pull_request.head.repo.fork == false
+      uses: actions/checkout@v5
+      with:
+        persist-credentials: false
+        ref: ${{ github.event.pull_request.base.sha || github.sha }}
+        sparse-checkout: .github/actions/setup-enterprise
+        sparse-checkout-cone-mode: false
+        path: .trusted-actions
     - name: Setup Enterprise
       if: github.event.pull_request.head.repo.fork == false
-      uses: ./.github/actions/setup-enterprise
+      uses: ./.trusted-actions/.github/actions/setup-enterprise
       with:
         token: ${{ steps.get-github-app-token.outputs.token }}
+    - name: Remove base setup-enterprise checkout
+      if: github.event.pull_request.head.repo.fork == false
+      run: rm -rf .trusted-actions
 
     # Enterprise must be cloned before setup-go so that enterprise
     # modules are visible when the Go cache key is computed.
@@ -117,11 +129,23 @@ jobs:
       uses: grafana/shared-workflows/actions/create-github-app-token@46f48da11e78ebdba7a8747ae456b11062fac83e # create-github-app-token/v0.3.1
       with:
         github_app: grafana-ci-bot
+    - name: Check out setup-enterprise from the base commit
+      if: github.event.pull_request.head.repo.fork == false
+      uses: actions/checkout@v5
+      with:
+        persist-credentials: false
+        ref: ${{ github.event.pull_request.base.sha || github.sha }}
+        sparse-checkout: .github/actions/setup-enterprise
+        sparse-checkout-cone-mode: false
+        path: .trusted-actions
     - name: Setup Enterprise
       if: github.event.pull_request.head.repo.fork == false
-      uses: ./.github/actions/setup-enterprise
+      uses: ./.trusted-actions/.github/actions/setup-enterprise
       with:
         token: ${{ steps.get-github-app-token.outputs.token }}
+    - name: Remove base setup-enterprise checkout
+      if: github.event.pull_request.head.repo.fork == false
+      run: rm -rf .trusted-actions
 
     # Enterprise must be cloned before setup-go so that enterprise
     # modules are visible when the Go cache key is computed.
