@@ -2,6 +2,7 @@ package unified
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 
@@ -196,13 +198,18 @@ func newClient(opts options.StorageOptions,
 			metrics   = newClientMetrics(reg)
 		)
 
-		conn, err = grpcConn(opts.Address, metrics, opts.GrpcClientKeepaliveTime)
+		tlsConfig, err := clientTLSConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+
+		conn, err = grpcConn(opts.Address, metrics, opts.GrpcClientKeepaliveTime, tlsConfig)
 		if err != nil {
 			return nil, err
 		}
 
 		if opts.SearchServerAddress != "" {
-			indexConn, err = grpcConn(opts.SearchServerAddress, metrics, opts.GrpcClientKeepaliveTime)
+			indexConn, err = grpcConn(opts.SearchServerAddress, metrics, opts.GrpcClientKeepaliveTime, tlsConfig)
 
 			if err != nil {
 				return nil, err
@@ -341,8 +348,12 @@ func newRemoteResourceClientFromConfig(cfg *setting.Cfg, reg prometheus.Register
 		return nil, fmt.Errorf("expecting address to be set for remote unified storage client under grafana-apiserver section")
 	}
 	keepaliveTime := apiserverCfg.Key("grpc_client_keepalive_time").MustDuration(options.DefaultGrpcClientKeepaliveTime)
+	tlsConfig, err := clientTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
 	metrics := newClientMetrics(reg)
-	storageConn, err := grpcConn(address, metrics, keepaliveTime)
+	storageConn, err := grpcConn(address, metrics, keepaliveTime, tlsConfig)
 	if err != nil {
 		return nil, fmt.Errorf("create unified storage connection: %w", err)
 	}
@@ -350,7 +361,7 @@ func newRemoteResourceClientFromConfig(cfg *setting.Cfg, reg prometheus.Register
 	indexConn := grpc.ClientConnInterface(storageConn)
 	var searchConn *grpc.ClientConn
 	if searchAddress := apiserverCfg.Key("search_server_address").MustString(""); searchAddress != "" {
-		searchConn, err = grpcConn(searchAddress, metrics, keepaliveTime)
+		searchConn, err = grpcConn(searchAddress, metrics, keepaliveTime, tlsConfig)
 		if err != nil {
 			_ = storageConn.Close()
 			return nil, fmt.Errorf("create search server connection: %w", err)
@@ -378,8 +389,12 @@ func NewSearchClient(cfg *setting.Cfg, features featuremgmt.FeatureToggles) (res
 		return nil, fmt.Errorf("expecting search_server_address to be set for search client under grafana-apiserver section")
 	}
 
+	tlsConfig, err := clientTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
 	metrics := newClientMetrics(prometheus.NewRegistry())
-	conn, err := grpcConn(searchServerAddress, metrics, grpcClientKeepaliveTime)
+	conn, err := grpcConn(searchServerAddress, metrics, grpcClientKeepaliveTime, tlsConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -411,8 +426,22 @@ func NewSearchClient(cfg *setting.Cfg, features featuremgmt.FeatureToggles) (res
 	return resourcepb.NewResourceIndexClient(cc), nil
 }
 
-// grpcConn creates a new gRPC connection to the provided address.
-func grpcConn(address string, metrics *clientMetrics, clientKeepaliveTime time.Duration) (*grpc.ClientConn, error) {
+// clientTLSConfig returns the TLS settings for dialing remote unified storage and
+// search servers, which share the [grpc_server] TLS configuration.
+func clientTLSConfig(cfg *setting.Cfg) (*tls.Config, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	tlsConfig, err := cfg.GRPCServer.ClientTLSConfig()
+	if err != nil {
+		return nil, fmt.Errorf("could not configure TLS for unified storage client: %w", err)
+	}
+	return tlsConfig, nil
+}
+
+// grpcConn creates a new gRPC connection to the provided address. A nil
+// tlsConfig dials without transport security.
+func grpcConn(address string, metrics *clientMetrics, clientKeepaliveTime time.Duration, tlsConfig *tls.Config) (*grpc.ClientConn, error) {
 	// Report gRPC status code errors as labels.
 	unary, stream := instrument(metrics.requestDuration, middleware.ReportGRPCStatusOption)
 
@@ -436,7 +465,12 @@ func grpcConn(address string, metrics *clientMetrics, clientKeepaliveTime time.D
 	}
 
 	opts = append(opts, grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
-	opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	transportCreds := insecure.NewCredentials()
+	if tlsConfig != nil {
+		transportCreds = credentials.NewTLS(tlsConfig)
+	}
+	// Must come after cfg.DialOption, which sets its own transport credentials.
+	opts = append(opts, grpc.WithTransportCredentials(transportCreds))
 
 	// Use round_robin to balance requests more evenly over the available Storage server.
 	opts = append(opts, grpc.WithDefaultServiceConfig(`{"loadBalancingPolicy":"round_robin"}`))
@@ -461,7 +495,7 @@ func grpcConn(address string, metrics *clientMetrics, clientKeepaliveTime time.D
 // TODO: also use grpc_client_keepalive_time here.
 func GrpcConn(address string, reg prometheus.Registerer) (*grpc.ClientConn, error) {
 	metrics := newClientMetrics(reg)
-	return grpcConn(address, metrics, 0)
+	return grpcConn(address, metrics, 0, nil)
 }
 
 // instrument is the same as grpcclient.Instrument but without the middleware.ClientUserHeaderInterceptor
