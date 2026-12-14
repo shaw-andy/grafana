@@ -436,14 +436,18 @@ function distortDocument(distortions: DistortionMap) {
     });
   }
 
-  const documentForbiddenMethods = ['write'];
-  for (const method of documentForbiddenMethods) {
-    const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, method);
-    if (descriptor?.set) {
-      distortions.set(descriptor.set, failToSet);
-    }
-    if (descriptor?.value) {
-      distortions.set(descriptor.value, failToSet);
+  // writeln and open are separate functions from write but drive the same document stream,
+  // so each one can replace the host document and run script in it.
+  const documentForbiddenMethods = ['write', 'writeln', 'open'];
+  for (const prototype of [Document.prototype, HTMLDocument.prototype]) {
+    for (const method of documentForbiddenMethods) {
+      const descriptor = Object.getOwnPropertyDescriptor(prototype, method);
+      if (descriptor?.set) {
+        distortions.set(descriptor.set, failToSet);
+      }
+      if (descriptor?.value) {
+        distortions.set(descriptor.value, failToSet);
+      }
     }
   }
 }
