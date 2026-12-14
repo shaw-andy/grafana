@@ -559,6 +559,104 @@ describe('FolderReadmePanel', () => {
     expect(screen.queryByRole('link', { name: /Add README/i })).not.toBeInTheDocument();
   });
 
+  describe('same-server image requests', () => {
+    // The page origin is the Grafana server the viewer is signed into. An image
+    // whose URL resolves there is fetched with the session cookie.
+    function automaticRequestUrls(root: ParentNode): string[] {
+      const urls: string[] = [];
+      const add = (value: string | null | undefined) => {
+        if (value) {
+          urls.push(value);
+        }
+      };
+      const addSrcset = (value: string | null) => {
+        if (!value) {
+          return;
+        }
+        for (const candidate of value.split(',')) {
+          const url = candidate.trim().split(/\s+/)[0];
+          add(url);
+        }
+      };
+
+      root.querySelectorAll('img, source, video, audio, track, iframe, embed').forEach((el) => {
+        add(el.getAttribute('src'));
+        add(el.getAttribute('poster'));
+        addSrcset(el.getAttribute('srcset'));
+      });
+      root.querySelectorAll('object').forEach((el) => {
+        add(el.getAttribute('data'));
+      });
+      root.querySelectorAll('link').forEach((el) => {
+        const rel = (el.getAttribute('rel') ?? '').toLowerCase();
+        if (/\b(preload|modulepreload|stylesheet|icon)\b/.test(rel)) {
+          add(el.getAttribute('href'));
+        }
+      });
+      root.querySelectorAll('[style]').forEach((el) => {
+        const style = el.getAttribute('style') ?? '';
+        for (const match of style.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) {
+          add(match[2]);
+        }
+      });
+      return urls;
+    }
+
+    function requestsThisServerLogout(container: HTMLElement): string[] {
+      const markdown = container.querySelector('.markdown-html');
+      expect(markdown).not.toBeNull();
+      const page = new URL(window.location.href);
+      const logout = new URL('/logout', page.origin);
+      return automaticRequestUrls(markdown!).filter((raw) => {
+        try {
+          const resolved = new URL(raw, page);
+          return resolved.origin === logout.origin && resolved.pathname === logout.pathname;
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    it.each([
+      ['absolute markdown image', () => `![diagram](${window.location.origin}/logout)`],
+      ['absolute markdown image with a query', () => `![diagram](${window.location.origin}/logout?continue=1)`],
+      ['protocol-relative markdown image', () => `![diagram](//${window.location.host}/logout)`],
+      [
+        'absolute markdown image with an uppercase scheme',
+        () => `![diagram](${window.location.origin.replace(/^[a-z]+/, (scheme) => scheme.toUpperCase())}/logout)`,
+      ],
+      ['raw HTML image with an absolute URL', () => `<img alt="diagram" src="${window.location.origin}/logout">`],
+      [
+        'raw HTML image with a protocol-relative URL',
+        () => `<img alt="diagram" src="//${window.location.host}/logout">`,
+      ],
+      [
+        'image srcset candidate',
+        () => `<img alt="diagram" src="https://cdn.example/logo.png" srcset="${window.location.origin}/logout 1x">`,
+      ],
+      ['video poster', () => `<video poster="${window.location.origin}/logout"></video>`],
+      ['media source', () => `<video><source src="${window.location.origin}/logout"></video>`],
+      ['style background image', () => `<div style="background-image: url(${window.location.origin}/logout)"></div>`],
+    ])('does not request this server logout for %s', (_label, markdown) => {
+      setReadmeResult({ markdownContent: markdown() });
+
+      const { container } = setup();
+
+      expect(requestsThisServerLogout(container)).toEqual([]);
+    });
+
+    it('still rewrites a relative image away from this server', () => {
+      setReadmeResult({ markdownContent: '![diagram](./diagram.png)' });
+
+      const { container } = setup();
+
+      expect(requestsThisServerLogout(container)).toEqual([]);
+      const src = container.querySelector('.markdown-html img')?.getAttribute('src');
+      expect(src).toBeTruthy();
+      expect(new URL(src!, window.location.href).origin).not.toBe(window.location.origin);
+    });
+  });
+
   it('strips script and event-handler payloads even though markdown is rendered without its own sanitizer', () => {
     // renderMarkdown runs with noSanitize:true; textUtil.sanitize is the XSS
     // boundary. This locks that in so noSanitize can't be dropped unnoticed.
