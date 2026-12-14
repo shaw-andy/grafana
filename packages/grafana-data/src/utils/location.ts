@@ -15,6 +15,7 @@ interface MinimalGrafanaConfig {
 let grafanaConfig: MinimalGrafanaConfig = { appSubUrl: '' };
 let getTimeRangeUrlParams: () => RawTimeRange;
 let getVariablesUrlParams: (scopedVars?: ScopedVars) => UrlQueryMap;
+let getCurrentOrgId: (() => number | undefined) | undefined;
 
 const maybeParseUrl = (input: string): URL | undefined => {
   try {
@@ -113,10 +114,56 @@ const updateSearchParams = (init: string, partial: string) => {
   }
 };
 
+/**
+ * Returns true when loading `href` in the browser would change the viewer's Grafana session:
+ * a same-origin GET to the logout route ends it, and an `orgId` query parameter that differs
+ * from the active organization switches it server-side before the page renders.
+ * When the active organization is unknown, any non-zero `orgId` is treated as a switch.
+ */
+const isSessionChangingUrl = (href: string | undefined): boolean => {
+  if (!href) {
+    return false;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(href.trim(), window.location.href);
+  } catch {
+    return false;
+  }
+
+  if (url.origin !== window.location.origin) {
+    return false;
+  }
+
+  let pathname = url.pathname;
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    // keep the raw pathname when it is not valid percent-encoding
+  }
+  if (/(^|\/)logout\/*$/i.test(pathname)) {
+    return true;
+  }
+
+  for (const value of url.searchParams.getAll('orgId')) {
+    if (!/^[+-]?\d+$/.test(value)) {
+      continue;
+    }
+    const orgId = Number(value);
+    if (orgId !== 0 && orgId !== getCurrentOrgId?.()) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
 interface LocationUtilDependencies {
   config: GrafanaConfig;
   getTimeRangeForUrl: () => RawTimeRange;
   getVariablesUrlParams: (scopedVars?: ScopedVars) => UrlQueryMap;
+  getCurrentOrgId?: () => number | undefined;
 }
 
 export const locationUtil = {
@@ -131,8 +178,10 @@ export const locationUtil = {
     grafanaConfig = dependencies.config;
     getTimeRangeUrlParams = dependencies.getTimeRangeForUrl;
     getVariablesUrlParams = dependencies.getVariablesUrlParams;
+    getCurrentOrgId = dependencies.getCurrentOrgId;
   },
   stripBaseFromUrl,
+  isSessionChangingUrl,
   assureBaseUrl,
   updateSearchParams,
   getTimeRangeUrlParams: () => {

@@ -246,6 +246,65 @@ describe('locationUtil', () => {
     });
   });
 
+  describe('isSessionChangingUrl', () => {
+    const origin = 'http://www.domain.com:9877';
+
+    function initialize(getCurrentOrgId?: () => number | undefined) {
+      locationUtil.initialize({
+        config: {} as GrafanaConfig,
+        getVariablesUrlParams: jest.fn(),
+        getTimeRangeForUrl: jest.fn(),
+        getCurrentOrgId,
+      });
+    }
+
+    it.each([
+      '/logout',
+      '/logout/',
+      '/grafana/logout',
+      'logout',
+      '../logout',
+      '/LOGOUT',
+      '/%6Cogout',
+      ` ${origin}/logout`,
+      `${origin}/logout?x=1#y`,
+      '//www.domain.com:9877/logout',
+      '/./x/../logout',
+    ])('flags same-origin logout address %s', (href) => {
+      initialize(() => 1);
+      expect(locationUtil.isSessionChangingUrl(href)).toBe(true);
+    });
+
+    it.each(['/?orgId=2', '/d/abc?orgId=2', `${origin}/d/abc?orgId=%2B2`, '/d/abc?orgId=1&orgId=2'])(
+      'flags same-origin address %s that switches away from the active organization',
+      (href) => {
+        initialize(() => 1);
+        expect(locationUtil.isSessionChangingUrl(href)).toBe(true);
+      }
+    );
+
+    it('flags any non-zero organization id when the active organization is unknown', () => {
+      initialize();
+      expect(locationUtil.isSessionChangingUrl('/d/abc?orgId=1')).toBe(true);
+    });
+
+    it.each([
+      '/d/abc?orgId=1',
+      '/d/abc?orgId=0',
+      '/d/abc?orgId=abc',
+      '/d/abc',
+      '/logout-help',
+      '/d/abc?view=logout',
+      'https://example.com/logout',
+      'https://example.com/d/abc?orgId=2',
+      '',
+      undefined,
+    ])('does not flag %s', (href) => {
+      initialize(() => 1);
+      expect(locationUtil.isSessionChangingUrl(href)).toBe(false);
+    });
+  });
+
   describe('processRedirectUri', () => {
     const mockLocation: Location = {
       hash: '',

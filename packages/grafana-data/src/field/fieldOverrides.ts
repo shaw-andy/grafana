@@ -607,7 +607,13 @@ export const getLinksSupplier =
       });
     });
 
-    return linkModels.filter((link): link is LinkModel => !!link);
+    return linkModels
+      .filter((link): link is LinkModel => !!link)
+      .map((link) =>
+        // One-click navigates without showing the address, so it is not allowed for
+        // destinations that would log the viewer out or switch their organization.
+        link.oneClick && locationUtil.isSessionChangingUrl(link.href) ? { ...link, oneClick: false } : link
+      );
   };
 
 /**
