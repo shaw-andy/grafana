@@ -169,6 +169,11 @@ func (d *discovery) applyRoutes(routes map[string]struct{}) error {
 			d.log.Warn("skipping invalid peer route url scheme", "url", r, "scheme", u.Scheme)
 			continue
 		}
+		// Credentials are attached here rather than advertised through the
+		// registry so the route secret is never written to the shared DB.
+		if d.baseOpts.Cluster.Username != "" {
+			u.User = url.UserPassword(d.baseOpts.Cluster.Username, d.baseOpts.Cluster.Password)
+		}
 		urls = append(urls, u)
 	}
 

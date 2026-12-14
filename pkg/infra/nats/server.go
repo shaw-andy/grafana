@@ -171,6 +171,11 @@ func (s *Server) Health(_ context.Context) error {
 }
 
 func (s *Server) startEmbeddedServer(_ context.Context) error {
+	// The listeners must never open without the configured auth in force, so
+	// refuse to start rather than fall back to accepting anonymous clients.
+	if err := checkEmbeddedAuthMode(s.cfg.Auth.Mode); err != nil {
+		return err
+	}
 	opts := *s.opts
 
 	server, err := natsserver.NewServer(&opts)
@@ -236,7 +241,7 @@ func isLoopbackRouteURL(routeURL string) bool {
 }
 
 func (s *Server) serverOptions() *natsserver.Options {
-	return &natsserver.Options{
+	opts := &natsserver.Options{
 		ServerName:            defaultServerNamePrefix + randomSuffix(),
 		Host:                  s.cfg.ListenAddress,
 		Port:                  s.cfg.ClientPort,
@@ -247,6 +252,32 @@ func (s *Server) serverOptions() *natsserver.Options {
 		Cluster:               natsserver.ClusterOpts{Name: "grafana", Host: s.cfg.ListenAddress, Port: s.cfg.ClusterPort},
 		ConnectErrorReports:   1,
 		ReconnectErrorReports: 1,
+	}
+	if s.cfg.Auth.Mode == setting.NATSAuthModeToken {
+		// Clients (including this process's in-process connections) present the
+		// token on the client port; cluster peers present it as the route
+		// password, which discovery attaches to every route it solicits.
+		opts.Authorization = s.cfg.Auth.Token
+		opts.Cluster.Username = clusterRouteUser
+		opts.Cluster.Password = s.cfg.Auth.Token
+	}
+	return opts
+}
+
+// clusterRouteUser is the fixed route username; the token is the route secret.
+const clusterRouteUser = "grafana"
+
+// checkEmbeddedAuthMode reports whether the embedded server can enforce the
+// configured auth mode on its own listeners. Credentials and token exchange are
+// verified by an external operator/auth-callout setup that the embedded server
+// does not have, so running with them would leave both ports unauthenticated.
+func checkEmbeddedAuthMode(mode setting.NATSAuthMode) error {
+	switch mode {
+	case "", setting.NATSAuthModeNone, setting.NATSAuthModeToken:
+		return nil
+	default:
+		return fmt.Errorf("nats auth_mode %q cannot be enforced by the embedded server; use auth_mode %q or %q, or mode %q",
+			mode, setting.NATSAuthModeToken, setting.NATSAuthModeNone, setting.NATSModeExternal)
 	}
 }
 

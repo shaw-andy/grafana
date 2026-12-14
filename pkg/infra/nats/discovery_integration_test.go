@@ -65,6 +65,51 @@ func TestIntegrationDiscoveryEmbeddedCluster(t *testing.T) {
 	})
 }
 
+// TestIntegrationDiscoveryTokenAuthCluster asserts that token-mode nodes still
+// form an authenticated cluster through discovery and deliver across it.
+func TestIntegrationDiscoveryTokenAuthCluster(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	auth := setting.NATSAuthSettings{Mode: setting.NATSAuthModeToken, Token: "placeholder-token"}
+	store := newSharedTestKV(t)
+	a, cfgA := newTestDiscoveryServerWithAuth(t, store, true, auth)
+	b, cfgB := newTestDiscoveryServerWithAuth(t, store, true, auth)
+	startService(t, ctx, a)
+	startService(t, ctx, b)
+
+	require.Eventually(t, func() bool {
+		return numRoutes(a) >= 1 && numRoutes(b) >= 1
+	}, 15*time.Second, 100*time.Millisecond, "token-mode servers did not form a cluster route")
+
+	pub := ProvidePublisher(ProvideNATSConfig(cfgA, a), prometheus.NewRegistry())
+	sub := ProvideSubscriber(ProvideNATSConfig(cfgB, b), prometheus.NewRegistry())
+	startService(t, ctx, pub)
+	startService(t, ctx, sub)
+
+	const subject = "grafana.integration.cluster.token"
+	received := make(chan []byte, 1)
+	_, err := sub.Subscribe(ctx, subject, func(_ string, data []byte) {
+		select {
+		case received <- data:
+		default:
+		}
+	})
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		require.NoError(t, pub.Publish(ctx, subject, []byte("hello")))
+		select {
+		case <-received:
+			return true
+		case <-time.After(50 * time.Millisecond):
+			return false
+		}
+	}, 15*time.Second, time.Millisecond, "message did not cross the authenticated cluster route")
+}
+
 // TestIntegrationDiscoveryDisabled asserts that discovery_enabled=false leaves a
 // node standalone: no discovery loop is wired even with a KV present, so it never
 // solicits peer routes.
@@ -120,6 +165,11 @@ func startTwoNodeCluster(t *testing.T) (context.Context, *Server, *Server, nodeC
 // OS-chosen ports, sharing the given KV-backed peer registry for auto-discovery.
 func newTestDiscoveryServer(t *testing.T, store kv.KV, discoveryEnabled bool) (*Server, *setting.Cfg) {
 	t.Helper()
+	return newTestDiscoveryServerWithAuth(t, store, discoveryEnabled, setting.NATSAuthSettings{Mode: setting.NATSAuthModeNone})
+}
+
+func newTestDiscoveryServerWithAuth(t *testing.T, store kv.KV, discoveryEnabled bool, auth setting.NATSAuthSettings) (*Server, *setting.Cfg) {
+	t.Helper()
 	cfg := setting.NewCfg()
 	cfg.NATS = setting.NATSSettings{
 		Enabled:       true,
@@ -132,6 +182,7 @@ func newTestDiscoveryServer(t *testing.T, store kv.KV, discoveryEnabled bool) (*
 		DiscoveryEnabled:  discoveryEnabled,
 		DiscoveryInterval: 50 * time.Millisecond,
 		DiscoveryTTL:      time.Minute,
+		Auth:              auth,
 	}
 	s, err := ProvideServer(cfg, nil, prometheus.NewRegistry())
 	require.NoError(t, err)
