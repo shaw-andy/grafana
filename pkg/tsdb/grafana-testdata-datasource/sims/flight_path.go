@@ -1,6 +1,7 @@
 package sims
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -41,7 +42,15 @@ func (s *flightSim) GetState() simulationState {
 }
 
 func (s *flightSim) SetConfig(vals map[string]any) error {
-	return updateConfigObjectFromJSON(&s.cfg, vals)
+	cfg := s.cfg
+	if err := updateConfigObjectFromJSON(&cfg, vals); err != nil {
+		return err
+	}
+	if _, err := cfg.periodNanos(); err != nil {
+		return err
+	}
+	s.cfg = cfg
+	return nil
 }
 
 func (s *flightSim) NewFrame(size int) *data.Frame {
@@ -109,15 +118,32 @@ func newFlightSimInfo() simulationInfo {
 				cfg: sf, // default value
 			}
 			err := updateConfigObjectFromJSON(&s.cfg, cfg.Config) // override any fields
-			return s, err
+			if err != nil {
+				return nil, err
+			}
+			if _, err := s.cfg.periodNanos(); err != nil {
+				return nil, err
+			}
+			return s, nil
 		},
 	}
 }
 
+// periodNanos returns the period as a whole number of nanoseconds, which is used
+// as a divisor, so it must be at least 1 and fit in an int64.
+func (f *flightConfig) periodNanos() (int64, error) {
+	ns := f.Period * float64(time.Second)
+	if !(ns >= 1 && ns < math.MaxInt64) {
+		return 0, fmt.Errorf("invalid flight period: %v (must be at least 1ns)", f.Period)
+	}
+	return int64(ns), nil
+}
+
 func (f *flightConfig) getNextPoint(t time.Time) flightDataPoint {
-	periodNS := int64(f.Period * float64(time.Second))
-	ms := t.UnixNano() % periodNS
-	per := float64(ms) / float64(periodNS)
+	per := 0.0
+	if periodNS, err := f.periodNanos(); err == nil {
+		per = float64(t.UnixNano()%periodNS) / float64(periodNS)
+	}
 	rad := per * 2.0 * math.Pi // 0 >> 2Pi
 	delta := f.AltitudeMax - f.AltitudeMin
 
