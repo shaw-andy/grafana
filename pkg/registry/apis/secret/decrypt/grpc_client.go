@@ -27,6 +27,7 @@ import (
 	secretv1beta1 "github.com/grafana/grafana/apps/secret/pkg/apis/secret/v1beta1"
 	"github.com/grafana/grafana/apps/secret/pkg/decrypt"
 	"github.com/grafana/grafana/pkg/registry/apis/secret/contracts"
+	"github.com/grafana/grafana/pkg/registry/apis/secret/grpctransport"
 )
 
 type GRPCDecryptClient struct {
@@ -55,6 +56,10 @@ func NewGRPCDecryptClientWithTLS(
 	tlsConfig TLSConfig,
 	clientLoadBalancingEnabled bool,
 ) (*GRPCDecryptClient, error) {
+	if err := grpctransport.CheckPlaintextAllowed(address, tlsConfig.UseTLS); err != nil {
+		return nil, err
+	}
+
 	var opts []grpc.DialOption
 	if tlsConfig.UseTLS {
 		creds, err := createTLSCredentials(tlsConfig)

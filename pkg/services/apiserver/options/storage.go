@@ -24,6 +24,7 @@ import (
 	apiserverrest "github.com/grafana/grafana/pkg/apiserver/rest"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	secret "github.com/grafana/grafana/pkg/registry/apis/secret/contracts"
+	"github.com/grafana/grafana/pkg/registry/apis/secret/grpctransport"
 	inlinesecurevalue "github.com/grafana/grafana/pkg/registry/apis/secret/inline"
 	"github.com/grafana/grafana/pkg/services/apiserver/versionpolicy"
 	"github.com/grafana/grafana/pkg/services/authn/grpcutils"
@@ -241,6 +242,8 @@ func (o *StorageOptions) Validate() []error {
 	if o.SecretsManagerGrpcClientEnable {
 		if o.SecretsManagerGrpcServerAddress == "" {
 			errs = append(errs, fmt.Errorf("secrets manager grpc server address is required for secrets manager grpc client"))
+		} else if err := grpctransport.CheckPlaintextAllowed(o.SecretsManagerGrpcServerAddress, o.SecretsManagerGrpcServerUseTLS); err != nil {
+			errs = append(errs, err)
 		}
 		if o.SecretsManagerGrpcServerUseTLS && !o.SecretsManagerGrpcServerTLSSkipVerify && o.SecretsManagerGrpcServerTLSCAFile == "" {
 			errs = append(errs, fmt.Errorf("secrets manager grpc server ca file is required for secrets manager grpc client"))
