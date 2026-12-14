@@ -480,6 +480,10 @@ function FrameRow({ frame, index, isAlertCondition, isRecordingRule }: FrameProp
     </div>
   );
 }
+// Results can hold an arbitrary number of points (e.g. a resample with a small window over a
+// wide range), and rendering a row per point can hang the viewer's browser.
+export const MAX_TIMESERIES_PREVIEW_ROWS = 100;
+
 interface TimeseriesRowProps extends Omit<FrameProps, 'isRecordingRule'> {}
 const TimeseriesRow: FC<TimeseriesRowProps & { index: number }> = ({ frame, index }) => {
   const styles = useStyles2(getStyles);
@@ -490,7 +494,9 @@ const TimeseriesRow: FC<TimeseriesRowProps & { index: number }> = ({ frame, inde
   const displayNameFromDS = valueField.config?.displayNameFromDS;
   const name = displayNameFromDS ?? (hasLabels ? formatLabels(valueField.labels ?? {}) : 'Series ' + index);
 
-  const timestamps = frame.fields[0].values;
+  const totalPoints = frame.fields[0].values.length;
+  const shownPoints = totalPoints > MAX_TIMESERIES_PREVIEW_ROWS ? MAX_TIMESERIES_PREVIEW_ROWS : totalPoints;
+  const rowIndexes = Array.from({ length: shownPoints }, (_, i) => i);
 
   const getTimestampFromIndex = (index: number) => frame.fields[0].values[index];
   const getValueFromIndex = (index: number) => frame.fields[1].values[index];
@@ -518,13 +524,27 @@ const TimeseriesRow: FC<TimeseriesRowProps & { index: number }> = ({ frame, inde
                   </tr>
                 </thead>
                 <tbody>
-                  {timestamps.map((_, index) => (
+                  {rowIndexes.map((index) => (
                     <tr key={index}>
                       <td className={styles.mutedText}>{dateTimeFormat(getTimestampFromIndex(index))}</td>
                       <td className={styles.expression.resultValue}>{getValueFromIndex(index)}</td>
                     </tr>
                   ))}
                 </tbody>
+                {shownPoints < totalPoints && (
+                  <tfoot>
+                    <tr>
+                      <td colSpan={2} className={styles.mutedText}>
+                        <Trans
+                          i18nKey="alerting.timeseries-row.truncated"
+                          values={{ shown: shownPoints, total: totalPoints }}
+                        >
+                          Showing first {'{{shown}}'} of {'{{total}}'} points
+                        </Trans>
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             }
           >
