@@ -9,18 +9,26 @@ inputs:
 runs:
   using: "composite"
   steps:
-    - name: Setup Enterprise
+    # The token is passed to git through environment config so it is never
+    # written to ../grafana-enterprise/.git/config, and it is kept out of the
+    # build step, which runs code from the checked-out pull request.
+    - name: Clone Enterprise
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
       run: |
         RETRIES="5"
-        grafana_root="$PWD"
+        auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+        echo "::add-mask::${auth}"
 
         for i in $(seq 1 $RETRIES); do
           echo "Attempt $i to clone..."
 
-          if git clone https://x-access-token:${GH_TOKEN}@github.com/grafana/grafana-enterprise.git ../grafana-enterprise; then
+          rm -rf ../grafana-enterprise
+          if GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git clone https://github.com/grafana/grafana-enterprise.git ../grafana-enterprise; then
             echo "Clone succeeded on attempt $i"
             break
           fi
@@ -33,6 +41,11 @@ runs:
           sleep "$i"
         done
 
+    - name: Setup Enterprise
+      shell: bash
+      run: |
+        RETRIES="5"
+        grafana_root="$PWD"
         cd ../grafana-enterprise
 
         for i in $(seq 1 $RETRIES); do
