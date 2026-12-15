@@ -24,6 +24,7 @@ type Calls struct {
 	GetRoleByName                  []interface{}
 	GetUserPermissions             []interface{}
 	ClearUserPermissionCache       []interface{}
+	ClearTeamPermissionCache       []interface{}
 	DeclareFixedRoles              []interface{}
 	DeclarePluginRoles             []interface{}
 	GetUserBuiltInRoles            []interface{}
@@ -164,6 +165,10 @@ func (m *Mock) ClearUserPermissionCache(user identity.Requester) {
 	if m.ClearUserPermissionCacheFunc != nil {
 		m.ClearUserPermissionCacheFunc(user)
 	}
+}
+
+func (m *Mock) ClearTeamPermissionCache(orgID, teamID int64) {
+	m.Calls.ClearTeamPermissionCache = append(m.Calls.ClearTeamPermissionCache, []interface{}{orgID, teamID})
 }
 
 // DeclareFixedRoles allow the caller to declare, to the service, fixed roles and their

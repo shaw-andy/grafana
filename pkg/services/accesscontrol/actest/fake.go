@@ -37,6 +37,8 @@ func (f FakeService) SearchUserPermissions(ctx context.Context, orgID int64, sea
 
 func (f FakeService) ClearUserPermissionCache(user identity.Requester) {}
 
+func (f FakeService) ClearTeamPermissionCache(orgID, teamID int64) {}
+
 func (f FakeService) DeleteUserPermissions(ctx context.Context, orgID, userID int64) error {
 	return f.ExpectedErr
 }
