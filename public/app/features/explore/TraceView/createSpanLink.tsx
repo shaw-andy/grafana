@@ -415,9 +415,27 @@ const getReferenceTitle = (reference: TraceSpanReference) => {
   return title;
 };
 
+// Tag values are untrusted span data, so each one must stay a single path segment. Restricting to RFC 3986
+// unreserved characters rules out `/`, `\`, `?`, `#` and `%`, so no later decoding can turn a value into a
+// separator or a dot segment; values made only of dots are dot segments themselves.
+const safePathSegmentPattern = /^[A-Za-z0-9._~-]+$/;
+
+function toSafePathSegment(value: unknown): string | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    return undefined;
+  }
+  const segment = String(value);
+  if (!safePathSegmentPattern.test(segment) || /^\.+$/.test(segment)) {
+    return undefined;
+  }
+  return encodeURIComponent(segment);
+}
+
 function getLinkForFeO11y(span: TraceSpan): string | undefined {
-  const feO11yAppId = span.process.tags.find((tag) => tag.key === feO11yTagKey)?.value;
-  const feO11ySessionId = span.tags.find((tag) => tag.key === 'session_id' || tag.key === 'session.id')?.value;
+  const feO11yAppId = toSafePathSegment(span.process.tags.find((tag) => tag.key === feO11yTagKey)?.value);
+  const feO11ySessionId = toSafePathSegment(
+    span.tags.find((tag) => tag.key === 'session_id' || tag.key === 'session.id')?.value
+  );
 
   return feO11yAppId && feO11ySessionId
     ? `/a/grafana-kowalski-app/apps/${feO11yAppId}/sessions/${feO11ySessionId}`
