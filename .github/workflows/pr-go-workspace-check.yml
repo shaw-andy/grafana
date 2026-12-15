@@ -46,6 +46,28 @@ jobs:
       uses: actions/checkout@v5
       with:
         persist-credentials: false
+    - name: Checkout Setup Enterprise action from the base commit
+      if: github.event.pull_request.head.repo.fork == false
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        path: .trusted-setup-enterprise
+        sparse-checkout: .github/actions/setup-enterprise
+        persist-credentials: false
+    - name: Get GitHub App token
+      if: github.event.pull_request.head.repo.fork == false
+      id: get-github-app-token
+      uses: grafana/shared-workflows/actions/create-github-app-token@46f48da11e78ebdba7a8747ae456b11062fac83e # create-github-app-token/v0.3.1
+      with:
+        github_app: grafana-ci-bot
+    - name: Setup Enterprise
+      if: github.event.pull_request.head.repo.fork == false
+      uses: ./.trusted-setup-enterprise/.github/actions/setup-enterprise
+      with:
+        token: ${{ steps.get-github-app-token.outputs.token }}
+    - name: Remove base Setup Enterprise action checkout
+      if: github.event.pull_request.head.repo.fork == false
+      run: rm -rf .trusted-setup-enterprise
 
     # Runs before Setup Enterprise, so it inspects the committed go.mod rather than
     # the overlay's local edits.
@@ -58,18 +80,6 @@ jobs:
           echo "re-commit go.mod."
           exit 1
         fi
-
-    - name: Get GitHub App token
-      if: github.event.pull_request.head.repo.fork == false
-      id: get-github-app-token
-      uses: grafana/shared-workflows/actions/create-github-app-token@46f48da11e78ebdba7a8747ae456b11062fac83e # create-github-app-token/v0.3.1
-      with:
-        github_app: grafana-ci-bot
-    - name: Setup Enterprise
-      if: github.event.pull_request.head.repo.fork == false
-      uses: ./.github/actions/setup-enterprise
-      with:
-        token: ${{ steps.get-github-app-token.outputs.token }}
 
     # Enterprise must be cloned before setup-go so that enterprise
     # modules are visible when the Go cache key is computed.
@@ -110,7 +120,14 @@ jobs:
       uses: actions/checkout@v5
       with:
         persist-credentials: false
-
+    - name: Checkout Setup Enterprise action from the base commit
+      if: github.event.pull_request.head.repo.fork == false
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        path: .trusted-setup-enterprise
+        sparse-checkout: .github/actions/setup-enterprise
+        persist-credentials: false
     - name: Get GitHub App token
       if: github.event.pull_request.head.repo.fork == false
       id: get-github-app-token
@@ -119,9 +136,12 @@ jobs:
         github_app: grafana-ci-bot
     - name: Setup Enterprise
       if: github.event.pull_request.head.repo.fork == false
-      uses: ./.github/actions/setup-enterprise
+      uses: ./.trusted-setup-enterprise/.github/actions/setup-enterprise
       with:
         token: ${{ steps.get-github-app-token.outputs.token }}
+    - name: Remove base Setup Enterprise action checkout
+      if: github.event.pull_request.head.repo.fork == false
+      run: rm -rf .trusted-setup-enterprise
 
     # Enterprise must be cloned before setup-go so that enterprise
     # modules are visible when the Go cache key is computed.
