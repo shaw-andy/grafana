@@ -309,7 +309,6 @@ func ProvideService(cfg *setting.Cfg, routeRegister routing.RouteRegister, plugC
 			}
 		})
 
-		// We don't need to do anything on unsubscribe, but we create tracing span with channel name.
 		client.OnUnsubscribe(func(e centrifuge.UnsubscribeEvent) {
 			_, span := tracer.Start(client.Context(), "live.OnUnsubscribe")
 			defer span.End()
@@ -317,11 +316,14 @@ func ProvideService(cfg *setting.Cfg, routeRegister routing.RouteRegister, plugC
 			span.SetAttributes(
 				attribute.String("channel", e.Channel),
 			)
+			g.endSubscription(client.ID(), e.Channel)
 		})
 
 		client.OnDisconnect(func(e centrifuge.DisconnectEvent) {
 			_, span := tracer.Start(client.Context(), "live.OnDisconnect")
 			defer span.End()
+
+			g.endClientSubscriptions(client.ID())
 
 			reason := e.Reason
 			if e.Code == 3001 { // Shutdown
@@ -513,6 +515,10 @@ type GrafanaLive struct {
 	// Full channel handler
 	channels   map[string]model.ChannelHandler
 	channelsMu sync.RWMutex
+
+	// Cancels the context handed to a channel handler on subscribe, keyed by client ID then channel.
+	subscriptions   map[string]map[string]context.CancelFunc
+	subscriptionsMu sync.Mutex
 
 	// The core internal features
 	GrafanaScope CoreGrafanaScope
@@ -799,11 +805,15 @@ func (g *GrafanaLive) handleOnSubscribe(clientContextWithSpan context.Context, c
 			logger.Error("Error getting channel handler", "user", client.UserID(), "client", client.ID(), "channel", e.Channel, "error", err)
 			return centrifuge.SubscribeReply{}, centrifuge.ErrorInternal
 		}
-		reply, status, err = handler.OnSubscribe(clientContextWithSpan, user, model.SubscribeEvent{
+		subCtx := g.beginSubscription(clientContextWithSpan, client.ID(), e.Channel)
+		reply, status, err = handler.OnSubscribe(subCtx, user, model.SubscribeEvent{
 			Channel: channel,
 			Path:    addr.Path,
 			Data:    e.Data,
 		})
+		if err != nil || status != backend.SubscribeStreamStatusOK {
+			g.endSubscription(client.ID(), e.Channel)
+		}
 		if err != nil {
 			logger.Error("Error calling channel handler subscribe", "user", client.UserID(), "client", client.ID(), "channel", e.Channel, "error", err)
 			if status != backend.SubscribeStreamStatusOK {
@@ -828,6 +838,52 @@ func (g *GrafanaLive) handleOnSubscribe(clientContextWithSpan context.Context, c
 			Data:           reply.Data,
 		},
 	}, nil
+}
+
+// beginSubscription returns a context that lives until the client unsubscribes from
+// the channel or disconnects, so handlers can release resources held for it.
+func (g *GrafanaLive) beginSubscription(parent context.Context, clientID, channel string) context.Context {
+	ctx, cancel := context.WithCancel(parent)
+	g.subscriptionsMu.Lock()
+	defer g.subscriptionsMu.Unlock()
+	if g.subscriptions == nil {
+		g.subscriptions = make(map[string]map[string]context.CancelFunc)
+	}
+	byChannel, ok := g.subscriptions[clientID]
+	if !ok {
+		byChannel = make(map[string]context.CancelFunc)
+		g.subscriptions[clientID] = byChannel
+	}
+	if prev, ok := byChannel[channel]; ok {
+		prev()
+	}
+	byChannel[channel] = cancel
+	return ctx
+}
+
+func (g *GrafanaLive) endSubscription(clientID, channel string) {
+	g.subscriptionsMu.Lock()
+	defer g.subscriptionsMu.Unlock()
+	byChannel, ok := g.subscriptions[clientID]
+	if !ok {
+		return
+	}
+	if cancel, ok := byChannel[channel]; ok {
+		cancel()
+		delete(byChannel, channel)
+	}
+	if len(byChannel) == 0 {
+		delete(g.subscriptions, clientID)
+	}
+}
+
+func (g *GrafanaLive) endClientSubscriptions(clientID string) {
+	g.subscriptionsMu.Lock()
+	defer g.subscriptionsMu.Unlock()
+	for _, cancel := range g.subscriptions[clientID] {
+		cancel()
+	}
+	delete(g.subscriptions, clientID)
 }
 
 func (g *GrafanaLive) handleOnPublish(clientCtxWithSpan context.Context, client *centrifuge.Client, e centrifuge.PublishEvent) (centrifuge.PublishReply, error) {
