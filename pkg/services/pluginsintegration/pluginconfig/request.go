@@ -22,7 +22,7 @@ import (
 var _ PluginRequestConfigProvider = (*RequestConfigProvider)(nil)
 
 type PluginRequestConfigProvider interface {
-	PluginRequestConfig(ctx context.Context, pluginID string, externalService *auth.ExternalService) map[string]string
+	PluginRequestConfig(ctx context.Context, plugin PluginIdentity, externalService *auth.ExternalService) map[string]string
 }
 
 type RequestConfigProvider struct {
@@ -41,7 +41,8 @@ func NewRequestConfigProvider(cfg *PluginInstanceCfg, ssoSettings pluginsso.Sett
 
 // PluginRequestConfig returns a map of configuration that should be passed in a plugin request.
 // nolint:gocyclo
-func (s *RequestConfigProvider) PluginRequestConfig(ctx context.Context, pluginID string, externalService *auth.ExternalService) map[string]string {
+func (s *RequestConfigProvider) PluginRequestConfig(ctx context.Context, plugin PluginIdentity, externalService *auth.ExternalService) map[string]string {
+	pluginID := plugin.ID
 	m := make(map[string]string)
 
 	if s.cfg.GrafanaAppURL != "" {
@@ -82,7 +83,7 @@ func (s *RequestConfigProvider) PluginRequestConfig(ctx context.Context, pluginI
 		}
 	}
 
-	if s.cfg.ProxySettings.Enabled {
+	if s.cfg.secureSocksProxyAllowed(plugin) {
 		m[proxy.PluginSecureSocksProxyEnabled] = "true"
 		m[proxy.PluginSecureSocksProxyClientCert] = s.cfg.ProxySettings.ClientCertFilePath
 		m[proxy.PluginSecureSocksProxyClientCertContents] = s.cfg.ProxySettings.ClientCert

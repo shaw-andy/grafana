@@ -57,7 +57,12 @@ func (p *BaseProvider) GetBasePluginContext(ctx context.Context, plugin pluginst
 		}
 	}
 
-	settings := p.pluginRequestConfigProvider.PluginRequestConfig(ctx, plugin.ID, plugin.ExternalService)
+	settings := p.pluginRequestConfigProvider.PluginRequestConfig(ctx, pluginconfig.PluginIdentity{
+		ID:            plugin.ID,
+		Class:         plugin.Class,
+		Signature:     plugin.Signature,
+		SignatureType: plugin.SignatureType,
+	}, plugin.ExternalService)
 	pCtx.GrafanaConfig = config.NewGrafanaCfg(settings)
 
 	ua, err := useragent.New(p.cfg.BuildVersion, runtime.GOOS, runtime.GOARCH)

@@ -2,10 +2,12 @@ package pluginconfig
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/grafana/grafana-azure-sdk-go/v2/azsettings"
 
+	"github.com/grafana/grafana/pkg/plugins"
 	"github.com/grafana/grafana/pkg/plugins/config"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/setting"
@@ -132,6 +134,34 @@ func ProvidePluginInstanceConfig(cfg *setting.Cfg, settingProvider setting.Provi
 		SigV4VerboseLogging:                 cfg.SigV4VerboseLogging,
 		LiveClientQueueMaxSize:              cfg.LiveClientQueueMaxSize,
 	}, nil
+}
+
+// PluginIdentity is the subset of plugin metadata used to decide which instance settings a plugin may receive.
+type PluginIdentity struct {
+	ID            string
+	Class         plugins.Class
+	Signature     plugins.SignatureStatus
+	SignatureType plugins.SignatureType
+}
+
+func NewPluginIdentity(p *plugins.Plugin) PluginIdentity {
+	return PluginIdentity{ID: p.ID, Class: p.Class, Signature: p.Signature, SignatureType: p.SignatureType}
+}
+
+// secureSocksProxyAllowed reports whether a plugin may receive the secure socks proxy client credentials.
+// The credentials let the holder connect to the proxy directly, so only plugins shipped with Grafana,
+// plugins with a valid Grafana Labs signature, and plugins the operator listed are trusted with them.
+func (c *PluginInstanceCfg) secureSocksProxyAllowed(p PluginIdentity) bool {
+	if !c.ProxySettings.Enabled {
+		return false
+	}
+	if p.Class == plugins.ClassCore {
+		return true
+	}
+	if p.Signature == plugins.SignatureStatusValid && p.SignatureType == plugins.SignatureTypeGrafana {
+		return true
+	}
+	return p.ID != "" && slices.Contains(c.ProxySettings.ForwardSettingsPlugins, p.ID)
 }
 
 func extractPluginSettings(settingProvider setting.Provider) config.PluginSettings {

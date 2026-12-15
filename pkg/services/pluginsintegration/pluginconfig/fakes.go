@@ -15,6 +15,6 @@ func NewFakePluginRequestConfigProvider() *FakePluginRequestConfigProvider {
 }
 
 // PluginRequestConfig returns a map of configuration that should be passed in a plugin request.
-func (s *FakePluginRequestConfigProvider) PluginRequestConfig(ctx context.Context, pluginID string, externalService *auth.ExternalService) map[string]string {
+func (s *FakePluginRequestConfigProvider) PluginRequestConfig(ctx context.Context, plugin PluginIdentity, externalService *auth.ExternalService) map[string]string {
 	return map[string]string{}
 }

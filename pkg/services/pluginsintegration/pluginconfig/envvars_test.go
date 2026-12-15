@@ -1244,3 +1244,45 @@ func TestPluginEnvVarsProvider_azureHostEnvVars(t *testing.T) {
 		})
 	}
 }
+
+func TestPluginEnvVarsProvider_secureSocksProxyEnvVars(t *testing.T) {
+	cfg := &PluginInstanceCfg{
+		ProxySettings: setting.SecureSocksDSProxySettings{
+			Enabled:                true,
+			ClientCertFilePath:     "./client.crt",
+			ClientKeyFilePath:      "./client.key",
+			RootCAFilePaths:        []string{"./ca"},
+			ProxyAddress:           "https://proxy.grafana.com",
+			ServerName:             "secureProxy",
+			ForwardSettingsPlugins: []string{"listed-datasource"},
+		},
+		Features: featuremgmt.WithFeatures(),
+	}
+	provider := NewEnvVarsProvider(cfg, nil, &fakeSSOSettingsProvider{}, newTestMarketplaceLicensing(""))
+
+	hasProxyEnv := func(env []string) bool {
+		for _, e := range env {
+			if strings.HasPrefix(e, "GF_SECURE_SOCKS_DATASOURCE_PROXY") || strings.Contains(e, "./client.key") {
+				return true
+			}
+		}
+		return false
+	}
+
+	allowed := []*plugins.Plugin{
+		{JSONData: plugins.JSONData{ID: "postgres"}, Class: plugins.ClassCore},
+		{JSONData: plugins.JSONData{ID: "grafana-signed-datasource"}, Class: plugins.ClassExternal, Signature: plugins.SignatureStatusValid, SignatureType: plugins.SignatureTypeGrafana},
+		{JSONData: plugins.JSONData{ID: "listed-datasource"}, Class: plugins.ClassExternal},
+	}
+	for _, p := range allowed {
+		require.True(t, hasProxyEnv(provider.PluginEnvVars(context.Background(), p)), p.ID)
+	}
+
+	denied := []*plugins.Plugin{
+		{JSONData: plugins.JSONData{ID: "untrusted-datasource"}, Class: plugins.ClassExternal},
+		{JSONData: plugins.JSONData{ID: "community-datasource"}, Class: plugins.ClassExternal, Signature: plugins.SignatureStatusValid, SignatureType: plugins.SignatureTypeCommunity},
+	}
+	for _, p := range denied {
+		require.False(t, hasProxyEnv(provider.PluginEnvVars(context.Background(), p)), p.ID)
+	}
+}

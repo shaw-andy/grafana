@@ -166,6 +166,25 @@ allow_insecure = true
 				ServerName:         "server_name",
 			},
 		},
+		{
+			description: "plugins allowed to receive the proxy settings",
+			iniFile: mustNewIniFile(`
+		[secure_socks_datasource_proxy]
+		enabled = true
+		proxy_address = proxy_address
+		allow_insecure = true
+		forward_settings_to_plugins = my-datasource, other-datasource
+		`),
+			expectedSettings: SecureSocksDSProxySettings{
+				Enabled:                true,
+				ShowUI:                 true,
+				AllowInsecure:          true,
+				RootCAs:                []string{},
+				RootCAFilePaths:        []string{},
+				ProxyAddress:           "proxy_address",
+				ForwardSettingsPlugins: []string{"my-datasource", "other-datasource"},
+			},
+		},
 	}
 
 	for _, tt := range cases {
