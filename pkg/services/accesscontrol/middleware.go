@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/middleware/cookies"
+	"github.com/grafana/grafana/pkg/middleware/csrf"
 	"github.com/grafana/grafana/pkg/models/usertoken"
 	"github.com/grafana/grafana/pkg/services/authn"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
@@ -147,10 +148,10 @@ func unauthorized(c *contextmodel.ReqContext) {
 
 	if _, ok := errors.AsType[authn.TokenNeedsRotationError](c.LookupTokenErr); ok {
 		if !c.UseSessionStorageRedirect {
-			c.Redirect(setting.AppSubUrl + "/user/auth-tokens/rotate")
+			csrf.RedirectFromSameOrigin(c.Resp, c.Req, setting.AppSubUrl+"/user/auth-tokens/rotate")
 			return
 		}
-		c.Redirect(setting.AppSubUrl + "/user/auth-tokens/rotate" + getRedirectToQueryParam(c))
+		csrf.RedirectFromSameOrigin(c.Resp, c.Req, setting.AppSubUrl+"/user/auth-tokens/rotate"+getRedirectToQueryParam(c))
 		return
 	}
 
