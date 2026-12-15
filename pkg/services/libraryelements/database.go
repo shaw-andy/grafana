@@ -406,9 +406,55 @@ func (l *LibraryElementService) getLibraryElementsByName(c context.Context, sign
 	}, nil)
 }
 
+type libraryElementRef struct {
+	Name      string
+	ID        int64  `xorm:"id"`
+	FolderUID string `xorm:"folder_uid"`
+}
+
+// libraryElementsByIDBatchSize keeps the IN clause below the bind parameter
+// limits of the supported databases.
+const libraryElementsByIDBatchSize = 500
+
+// getLibraryElementsWithMetaByRefs loads the elements identified by refs, in
+// the order of refs, taking each element's folder UID from its ref.
+func (l *LibraryElementService) getLibraryElementsWithMetaByRefs(session *db.Session, orgID int64, refs []libraryElementRef) ([]model.LibraryElementWithMeta, error) {
+	byID := make(map[int64]model.LibraryElementWithMeta, len(refs))
+	for start := 0; start < len(refs); start += libraryElementsByIDBatchSize {
+		end := min(start+libraryElementsByIDBatchSize, len(refs))
+		params := make([]any, 0, end-start+1)
+		params = append(params, orgID)
+		for _, ref := range refs[start:end] {
+			params = append(params, ref.ID)
+		}
+		sql := selectLibraryElementDTOWithMeta +
+			", '' as folder_uid " +
+			getFromLibraryElementDTOWithMeta(l.SQLStore.GetDialect()) +
+			" WHERE le.org_id=? AND le.id IN (?" + strings.Repeat(",?", end-start-1) + ")"
+		batch := make([]model.LibraryElementWithMeta, 0, end-start)
+		if err := session.SQL(sql, params...).Find(&batch); err != nil {
+			return nil, err
+		}
+		for _, element := range batch {
+			byID[element.ID] = element
+		}
+	}
+
+	elements := make([]model.LibraryElementWithMeta, 0, len(refs))
+	for _, ref := range refs {
+		element, ok := byID[ref.ID]
+		if !ok {
+			continue
+		}
+		element.FolderUID = ref.FolderUID
+		elements = append(elements, element)
+	}
+	return elements, nil
+}
+
 // getAllLibraryElements gets all Library Elements.
 func (l *LibraryElementService) getAllLibraryElements(c context.Context, signedInUser identity.Requester, query model.SearchLibraryElementsQuery) (model.LibraryElementSearchResult, error) {
-	elements := make([]model.LibraryElementWithMeta, 0)
+	var elements []model.LibraryElementWithMeta
 	result := model.LibraryElementSearchResult{}
 
 	recursiveQueriesAreSupported, err := l.SQLStore.RecursiveQueriesAreSupported()
@@ -437,43 +483,9 @@ func (l *LibraryElementService) getAllLibraryElements(c context.Context, signedI
 	}
 	retDTOs := make([]model.LibraryElementDTO, 0)
 	err = l.SQLStore.WithDbSession(c, func(session *db.Session) error {
-		builder := db.NewSqlBuilder(l.Cfg, l.features, l.SQLStore.GetDialect(), recursiveQueriesAreSupported)
-		if folderFilter.includeGeneralFolder {
-			builder.Write(selectLibraryElementDTOWithMeta)
-			builder.Write(", '' as folder_uid ")
-			builder.Write(getFromLibraryElementDTOWithMeta(l.SQLStore.GetDialect()))
-			builder.Write(` WHERE le.org_id=?  AND le.folder_id=0`, signedInUser.GetOrgID())
-			writeKindSQL(query, &builder)
-			writeSearchStringSQL(query, l.SQLStore, &builder, foldersWithMatchingTitles)
-			writeExcludeSQL(query, &builder)
-			writeTypeFilterSQL(typeFilter, &builder)
-			builder.Write(" ")
-			builder.Write(l.SQLStore.GetDialect().UnionDistinct())
-			builder.Write(" ")
-		}
-		builder.Write(selectLibraryElementDTOWithMeta)
-		builder.Write(", le.folder_uid as folder_uid ")
-		builder.Write(getFromLibraryElementDTOWithMeta(l.SQLStore.GetDialect()))
-		builder.Write(` WHERE le.org_id=? AND le.folder_id<>0`, signedInUser.GetOrgID())
-		writeKindSQL(query, &builder)
-		writeSearchStringSQL(query, l.SQLStore, &builder, foldersWithMatchingTitles)
-		writeExcludeSQL(query, &builder)
-		writeTypeFilterSQL(typeFilter, &builder)
-		if err := folderFilter.writeFolderFilterSQL(false, &builder); err != nil {
-			return err
-		}
-		if query.SortDirection == sort.SortAlphaDesc.Name {
-			builder.Write(" ORDER BY 1 DESC")
-		} else {
-			builder.Write(" ORDER BY 1 ASC")
-		}
-		writePerPageSQL(query, l.SQLStore, &builder)
-		if err := session.SQL(builder.GetSQLString(), builder.GetParams()...).Find(&elements); err != nil {
-			return err
-		}
-
 		metrics.MFolderIDsServiceCount.WithLabelValues(metrics.LibraryElements).Inc()
-		needsFolderTree := !query.SkipFolderTreeForAdmin || !signedInUser.HasRole(org.RoleAdmin)
+		isAdmin := signedInUser.HasRole(org.RoleAdmin)
+		needsFolderTree := !query.SkipFolderTreeForAdmin || !isAdmin
 		var folderTree *folder.FolderTree
 		if needsFolderTree {
 			// Get the folder tree filtered by user permissions (cached per user per request)
@@ -482,14 +494,68 @@ func (l *LibraryElementService) getAllLibraryElements(c context.Context, signedI
 				return err
 			}
 		}
+		canRead := func(folderUID string) bool {
+			return isAdmin || folderTree.Contains(folderUID)
+		}
 
-		// Filter elements based on folder access using the tree
-		for _, element := range elements {
-			if !signedInUser.HasRole(org.RoleAdmin) {
-				if !folderTree.Contains(element.FolderUID) {
-					continue
-				}
+		// Element models can be large, so only ids and folders are listed until
+		// folder access is known; models are loaded for readable elements only.
+		refsSQL := func(includeGeneralInFolderFilter bool, paged bool) (*db.SQLBuilder, error) {
+			builder := db.NewSqlBuilder(l.Cfg, l.features, l.SQLStore.GetDialect(), recursiveQueriesAreSupported)
+			from := " FROM library_element AS le"
+			if folderFilter.includeGeneralFolder {
+				builder.Write("SELECT DISTINCT le.name, le.id, '' as folder_uid")
+				builder.Write(from)
+				builder.Write(` WHERE le.org_id=? AND le.folder_id=0`, signedInUser.GetOrgID())
+				writeKindSQL(query, &builder)
+				writeSearchStringSQL(query, l.SQLStore, &builder, foldersWithMatchingTitles)
+				writeExcludeSQL(query, &builder)
+				writeTypeFilterSQL(typeFilter, &builder)
+				builder.Write(" ")
+				builder.Write(l.SQLStore.GetDialect().UnionDistinct())
+				builder.Write(" ")
 			}
+			builder.Write("SELECT DISTINCT le.name, le.id, le.folder_uid as folder_uid")
+			builder.Write(from)
+			builder.Write(` WHERE le.org_id=? AND le.folder_id<>0`, signedInUser.GetOrgID())
+			writeKindSQL(query, &builder)
+			writeSearchStringSQL(query, l.SQLStore, &builder, foldersWithMatchingTitles)
+			writeExcludeSQL(query, &builder)
+			writeTypeFilterSQL(typeFilter, &builder)
+			if err := folderFilter.writeFolderFilterSQL(includeGeneralInFolderFilter, &builder); err != nil {
+				return nil, err
+			}
+			if paged {
+				if query.SortDirection == sort.SortAlphaDesc.Name {
+					builder.Write(" ORDER BY 1 DESC")
+				} else {
+					builder.Write(" ORDER BY 1 ASC")
+				}
+				writePerPageSQL(query, l.SQLStore, &builder)
+			}
+			return &builder, nil
+		}
+
+		pageBuilder, err := refsSQL(false, true)
+		if err != nil {
+			return err
+		}
+		var pageRefs []libraryElementRef
+		if err := session.SQL(pageBuilder.GetSQLString(), pageBuilder.GetParams()...).Find(&pageRefs); err != nil {
+			return err
+		}
+		readableRefs := make([]libraryElementRef, 0, len(pageRefs))
+		for _, ref := range pageRefs {
+			if canRead(ref.FolderUID) {
+				readableRefs = append(readableRefs, ref)
+			}
+		}
+		elements, err = l.getLibraryElementsWithMetaByRefs(session, signedInUser.GetOrgID(), readableRefs)
+		if err != nil {
+			return err
+		}
+
+		for _, element := range elements {
 			var title string
 			if needsFolderTree {
 				title = folderTree.GetTitle(element.FolderUID)
@@ -529,44 +595,18 @@ func (l *LibraryElementService) getAllLibraryElements(c context.Context, signedI
 			})
 		}
 
-		var libraryElements []model.LibraryElementWithMeta
-		countBuilder := db.SQLBuilder{}
-		if folderFilter.includeGeneralFolder {
-			countBuilder.Write(selectLibraryElementDTOWithMeta)
-			countBuilder.Write(", '' as folder_uid ")
-			countBuilder.Write(getFromLibraryElementDTOWithMeta(l.SQLStore.GetDialect()))
-			countBuilder.Write(` WHERE le.org_id=? AND le.folder_id=0`, signedInUser.GetOrgID())
-			writeKindSQL(query, &countBuilder)
-			writeSearchStringSQL(query, l.SQLStore, &countBuilder, foldersWithMatchingTitles)
-			writeExcludeSQL(query, &countBuilder)
-			writeTypeFilterSQL(typeFilter, &countBuilder)
-			countBuilder.Write(" ")
-			countBuilder.Write(l.SQLStore.GetDialect().UnionDistinct())
-			countBuilder.Write(" ")
-		}
-		countBuilder.Write(selectLibraryElementDTOWithMeta)
-		countBuilder.Write(", le.folder_uid as folder_uid ")
-		countBuilder.Write(getFromLibraryElementDTOWithMeta(l.SQLStore.GetDialect()))
-		countBuilder.Write(` WHERE le.org_id=? AND le.folder_id<>0`, signedInUser.GetOrgID())
-		writeKindSQL(query, &countBuilder)
-		writeSearchStringSQL(query, l.SQLStore, &countBuilder, foldersWithMatchingTitles)
-		writeExcludeSQL(query, &countBuilder)
-		writeTypeFilterSQL(typeFilter, &countBuilder)
-		if err := folderFilter.writeFolderFilterSQL(true, &countBuilder); err != nil {
+		countBuilder, err := refsSQL(true, false)
+		if err != nil {
 			return err
 		}
-		if err := session.SQL(countBuilder.GetSQLString(), countBuilder.GetParams()...).Find(&libraryElements); err != nil {
+		var countRefs []libraryElementRef
+		if err := session.SQL(countBuilder.GetSQLString(), countBuilder.GetParams()...).Find(&countRefs); err != nil {
 			return err
 		}
-
-		// Apply the same folder permission filtering to the count for non-admin users
-		totalCount := int64(len(libraryElements))
-		if !signedInUser.HasRole(org.RoleAdmin) {
-			totalCount = 0
-			for _, element := range libraryElements {
-				if folderTree.Contains(element.FolderUID) {
-					totalCount++
-				}
+		var totalCount int64
+		for _, ref := range countRefs {
+			if canRead(ref.FolderUID) {
+				totalCount++
 			}
 		}
 
