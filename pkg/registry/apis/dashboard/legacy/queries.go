@@ -28,6 +28,7 @@ func mustTemplate(filename string) *template.Template {
 var (
 	sqlQueryDashboards = mustTemplate("query_dashboards.sql")
 	sqlQueryPanels     = mustTemplate("query_panels.sql")
+	sqlQueryPanelIDs   = mustTemplate("query_panel_ids.sql")
 )
 
 type sqlQuery struct {
