@@ -20,6 +20,18 @@ export interface TimeRegionConfig {
 
 const secsInDay = 24 * 3600;
 
+// Every occurrence is materialized on the viewer's main thread, so both the walk length and the
+// look-back window (which is the region duration) must be bounded.
+export const MAX_TIME_REGION_OCCURRENCES = 2000;
+export const MAX_TIME_REGION_DURATION_MS = 366 * secsInDay * 1e3;
+
+export class TimeRegionLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TimeRegionLimitError';
+  }
+}
+
 function getDurationSecs(
   fromDay: number,
   fromHour: number,
@@ -117,6 +129,10 @@ export function calculateTimesWithin(cfg: TimeRegionConfig, tRange: TimeRange): 
   if (cfg.mode === 'cron') {
     cronExpr = cfg.cronExpr ?? '';
     durationMs = durationToMilliseconds(parseDuration(duration));
+
+    if (!Number.isFinite(durationMs) || durationMs > MAX_TIME_REGION_DURATION_MS) {
+      throw new TimeRegionLimitError('Time region duration must not exceed 366 days');
+    }
   } else {
     // remove empty strings
     from = from === '' ? undefined : from;
@@ -150,6 +166,10 @@ export function calculateTimesWithin(cfg: TimeRegionConfig, tRange: TimeRange): 
 
       if (nextMs > toMs) {
         break;
+      } else if (ranges.length >= MAX_TIME_REGION_OCCURRENCES) {
+        throw new TimeRegionLimitError(
+          `Time region produces more than ${MAX_TIME_REGION_OCCURRENCES} occurrences in this time range`
+        );
       } else {
         ranges.push({
           from: nextMs,
@@ -159,6 +179,9 @@ export function calculateTimesWithin(cfg: TimeRegionConfig, tRange: TimeRange): 
       }
     }
   } catch (e) {
+    if (e instanceof TimeRegionLimitError) {
+      throw e;
+    }
     // invalid expression
     console.error(e);
   }
