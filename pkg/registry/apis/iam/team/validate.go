@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
 
 	"github.com/grafana/authlib/types"
@@ -69,6 +70,10 @@ func ValidateOnUpdate(ctx context.Context, teamSearchClient resourcepb.ResourceI
 		return apierrors.NewBadRequest("provisioned teams cannot be updated to non-provisioned teams")
 	}
 
+	if err := validateProvisionedImmutable(requester, obj, old); err != nil {
+		return err
+	}
+
 	if !obj.Spec.Provisioned && obj.Spec.ExternalUID != "" {
 		return apierrors.NewBadRequest("externalUID is only allowed for provisioned teams")
 	}
@@ -94,6 +99,70 @@ func ValidateOnUpdate(ctx context.Context, teamSearchClient resourcepb.ResourceI
 	}
 
 	return nil
+}
+
+// ValidateProvisionedUpdate is a rest.ValidateObjectUpdateFunc that enforces
+// validateProvisionedImmutable. Storage paths that write spec.members without
+// going through update admission (addmember, removemember) pass it as their
+// update validation so the store checks it against the object it is replacing.
+func ValidateProvisionedUpdate(ctx context.Context, obj, old runtime.Object) error {
+	newTeam, ok := obj.(*iamv0alpha1.Team)
+	if !ok {
+		return apierrors.NewInternalError(fmt.Errorf("expected Team object, got %T", obj))
+	}
+	oldTeam, ok := old.(*iamv0alpha1.Team)
+	if !ok {
+		return apierrors.NewInternalError(fmt.Errorf("expected Team object, got %T", old))
+	}
+	requester, err := identity.GetRequester(ctx)
+	if err != nil {
+		return apierrors.NewUnauthorized("no identity found")
+	}
+	return validateProvisionedImmutable(requester, newTeam, oldTeam)
+}
+
+// validateProvisionedImmutable keeps the identity-provider-owned fields of a
+// provisioned team (title, externalUID, members) under the control of the
+// provisioning identity. Members carry the access granted to the synced group,
+// so any other caller changing them would grant or revoke that access.
+// Service accounts are the only identity allowed to create provisioned teams,
+// so they are the only identity allowed to change these fields.
+func validateProvisionedImmutable(requester identity.Requester, obj, old *iamv0alpha1.Team) error {
+	if !old.Spec.Provisioned || requester.IsIdentityType(types.TypeServiceAccount) {
+		return nil
+	}
+	if obj.Spec.Title != old.Spec.Title {
+		return apierrors.NewBadRequest("title cannot be changed for provisioned teams")
+	}
+	if obj.Spec.ExternalUID != old.Spec.ExternalUID {
+		return apierrors.NewBadRequest("externalUID cannot be changed for provisioned teams")
+	}
+	if !sameMembers(old.Spec.Members, obj.Spec.Members) {
+		return apierrors.NewBadRequest("team memberships cannot be updated for provisioned teams")
+	}
+	return nil
+}
+
+func sameMembers(a, b []iamv0alpha1.TeamTeamMember) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	type memberKey struct{ kind, name string }
+	byKey := make(map[memberKey]iamv0alpha1.TeamTeamMember, len(a))
+	for _, m := range a {
+		byKey[memberKey{m.Kind, m.Name}] = m
+	}
+	if len(byKey) != len(a) {
+		return false
+	}
+	for _, m := range b {
+		existing, ok := byKey[memberKey{m.Kind, m.Name}]
+		if !ok || existing.Permission != m.Permission || existing.External != m.External {
+			return false
+		}
+		delete(byKey, memberKey{m.Kind, m.Name})
+	}
+	return len(byKey) == 0
 }
 
 // validateTitleUnique rejects a team whose title collides with an existing team

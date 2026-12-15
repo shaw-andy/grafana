@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/authlib/types"
 
 	iamv0 "github.com/grafana/grafana/apps/iam/pkg/apis/iam/v0alpha1"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	legacyiamv0 "github.com/grafana/grafana/pkg/apis/iam/v0alpha1"
 	grafanaregistry "github.com/grafana/grafana/pkg/apiserver/registry/generic"
@@ -1235,6 +1236,9 @@ func (b *IdentityAccessManagementAPIBuilder) validateUpdate(ctx context.Context,
 func (b *IdentityAccessManagementAPIBuilder) validateDelete(ctx context.Context, a admission.Attributes) error {
 	switch oldObj := a.GetOldObject().(type) {
 	case *iamv0.Team:
+		if err := b.validateProvisionedTeamDelete(ctx, oldObj); err != nil {
+			return err
+		}
 		return team.ValidateOnDelete(ctx, b.unified, oldObj)
 	case *iamv0.Role:
 		return b.roleApiInstaller.ValidateOnDelete(ctx, oldObj)
@@ -1249,6 +1253,30 @@ func (b *IdentityAccessManagementAPIBuilder) validateDelete(ctx context.Context,
 		return nil
 	case *iamv0.ResourcePermission:
 		return resourcepermission.ValidateDeleteInput(ctx, oldObj.Name, b.mappers)
+	}
+	return nil
+}
+
+// validateProvisionedTeamDelete rejects deleting a provisioned team while SCIM
+// group sync owns provisioned teams, matching the legacy team API. The
+// provisioning identity (a service account) is exempt, as it is for updates.
+func (b *IdentityAccessManagementAPIBuilder) validateProvisionedTeamDelete(ctx context.Context, obj *iamv0.Team) error {
+	if !obj.Spec.Provisioned || b.cfgProvider == nil {
+		return nil
+	}
+	requester, err := identity.GetRequester(ctx)
+	if err != nil {
+		return apierrors.NewUnauthorized("no identity found")
+	}
+	if requester.IsIdentityType(types.TypeServiceAccount) {
+		return nil
+	}
+	cfg, err := b.cfgProvider.Get(ctx)
+	if err != nil {
+		return apierrors.NewInternalError(fmt.Errorf("read config: %w", err))
+	}
+	if cfg.Raw.Section("auth.scim").Key("group_sync_enabled").MustBool(false) {
+		return apierrors.NewBadRequest("provisioned teams cannot be deleted while SCIM group sync is enabled")
 	}
 	return nil
 }

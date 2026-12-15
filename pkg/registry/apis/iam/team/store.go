@@ -138,6 +138,11 @@ func (s *LegacyStore) Update(ctx context.Context, name string, objInfo rest.Upda
 			return oldObj, false, err
 		}
 	}
+	// Enforced here as well because not every caller of Update supplies an
+	// updateValidation that includes it.
+	if err := ValidateProvisionedUpdate(ctx, obj, oldObj); err != nil {
+		return oldObj, false, err
+	}
 
 	// Concurrent writers are gated by the PreviousUpdated RV precondition
 	// in legacy.UpdateTeam: stale RV → ErrTeamUpdateConflict → 409, caller
