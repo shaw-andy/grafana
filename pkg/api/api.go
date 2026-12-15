@@ -80,8 +80,20 @@ func (hs *HTTPServer) registerRoutes() {
 
 	r := hs.RouteRegister
 
+	// Routes that change state on GET; browsers send no Origin header for these.
+	reqSameOriginOrHome := func(c *contextmodel.ReqContext) {
+		if !hs.Csrf.IsSameOriginRequest(c.Req) {
+			c.Redirect(hs.Cfg.AppSubURL + "/")
+		}
+	}
+	reqSameOrigin := func(c *contextmodel.ReqContext) {
+		if !hs.Csrf.IsSameOriginRequest(c.Req) {
+			c.Handle(hs.Cfg, http.StatusForbidden, "Cross-site request not allowed", nil)
+		}
+	}
+
 	// not logged in views
-	r.Get("/logout", hs.Logout)
+	r.Get("/logout", reqSameOriginOrHome, hs.Logout)
 	r.Post("/login", requestmeta.SetOwner(requestmeta.TeamAuth), quota(string(auth.QuotaTargetSrv)), routing.Wrap(hs.LoginPost))
 	r.Get("/login/:name", quota(string(auth.QuotaTargetSrv)), hs.OAuthLogin)
 
@@ -96,7 +108,7 @@ func (hs *HTTPServer) registerRoutes() {
 	r.Get("/profile/", reqSignedInNoAnonymous, hs.Index)
 	r.Get("/profile/password", reqSignedInNoAnonymous, hs.Index)
 	r.Get("/.well-known/change-password", redirectToChangePassword)
-	r.Get("/profile/switch-org/:id", reqSignedInNoAnonymous, hs.ChangeActiveOrgAndRedirectToHome)
+	r.Get("/profile/switch-org/:id", reqSignedInNoAnonymous, reqSameOriginOrHome, hs.ChangeActiveOrgAndRedirectToHome)
 	r.Get("/org/", authorize(ac.OrgPreferencesAccessEvaluator), hs.Index)
 	r.Get("/org/new", authorizeInOrg(ac.UseGlobalOrg, ac.OrgsCreateAccessEvaluator), hs.Index)
 	r.Get("/datasources/", authorize(datasources.ConfigurationPageAccess), hs.Index)
@@ -268,7 +280,7 @@ func (hs *HTTPServer) registerRoutes() {
 	hs.registerSwaggerUI(r)
 
 	r.Post("/api/user/auth-tokens/rotate", routing.Wrap(hs.RotateUserAuthToken))
-	r.Get("/user/auth-tokens/rotate", routing.Wrap(hs.RotateUserAuthTokenRedirect))
+	r.Get("/user/auth-tokens/rotate", reqSameOrigin, routing.Wrap(hs.RotateUserAuthTokenRedirect))
 
 	adminAuthPageEvaluator := func() ac.Evaluator {
 		authnSettingsEval := ssoutils.EvalAuthenticationSettings(hs.Cfg)
