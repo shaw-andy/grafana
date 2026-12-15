@@ -17,10 +17,15 @@ runs:
         RETRIES="5"
         grafana_root="$PWD"
 
+        # The token must not be written to disk: pull request code runs later in
+        # the same job, so it is passed to git through an inline credential
+        # helper instead of the clone URL, which git stores in .git/config.
         for i in $(seq 1 $RETRIES); do
           echo "Attempt $i to clone..."
 
-          if git clone https://x-access-token:${GH_TOKEN}@github.com/grafana/grafana-enterprise.git ../grafana-enterprise; then
+          if git -c credential.helper= \
+            -c 'credential.helper=!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f' \
+            clone https://github.com/grafana/grafana-enterprise.git ../grafana-enterprise; then
             echo "Clone succeeded on attempt $i"
             break
           fi
@@ -58,5 +63,13 @@ runs:
 
           sleep "$i"
         done
+
+        # The runner keeps step outputs in memory for the rest of the job, so
+        # revoke the token now that it is no longer needed.
+        curl -sS -o /dev/null -X DELETE \
+          -H "Authorization: Bearer ${GH_TOKEN}" \
+          -H "Accept: application/vnd.github+json" \
+          https://api.github.com/installation/token || echo "::warning::Failed to revoke the grafana-enterprise clone token"
+        unset GH_TOKEN
 
         QUIET=1 ./build.sh "$grafana_root"
