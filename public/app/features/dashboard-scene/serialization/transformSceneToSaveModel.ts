@@ -458,12 +458,12 @@ export function gridRowToSaveModel(gridRow: SceneGridRow, panelsArray: Array<Pan
   if (isSnapshot) {
     gridRow.state.children.forEach((c) => {
       if (c instanceof DashboardGridItem) {
-        if (c.state.variableName) {
-          // Perform snapshot only for uncollapsed rows
-          panelsInsideRow = panelsInsideRow.concat(panelRepeaterToPanels(c, !collapsed));
+        // Repeats are not expanded inside collapsed rows, so keep the source panel only. Its queries must
+        // still be replaced with snapshot data, otherwise live queries and datasources end up in the snapshot.
+        if (c.state.variableName && !collapsed) {
+          panelsInsideRow = panelsInsideRow.concat(panelRepeaterToPanels(c, true));
         } else {
-          // Perform snapshot only for uncollapsed panels
-          panelsInsideRow.push(gridItemToPanel(c, !collapsed));
+          panelsInsideRow.push(gridItemToPanel(c, true));
         }
       }
     });
