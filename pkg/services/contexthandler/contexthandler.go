@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
+	"github.com/grafana/grafana/pkg/models/usertoken"
 	"github.com/grafana/grafana/pkg/services/authn"
 	"github.com/grafana/grafana/pkg/services/contexthandler/ctxkey"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
@@ -146,6 +147,13 @@ func (h *ContextHandler) setRequestContext(ctx context.Context) context.Context 
 		reqContext.AllowAnonymous = reqContext.IsAnonymous
 		reqContext.IsRenderCall = id.IsAuthenticatedBy(login.RenderModule)
 		ctx = identity.WithRequester(ctx, id)
+		if validator, ok := h.authenticator.(authn.SessionValidator); ok && id.SessionToken != nil {
+			token := &usertoken.UserToken{Id: id.SessionToken.Id, UserId: id.SessionToken.UserId}
+			ctx = authn.WithSessionCheck(ctx, func(ctx context.Context) error {
+				return validator.ValidateSession(ctx, token)
+			})
+			*reqContext.Req = *reqContext.Req.WithContext(ctx)
+		}
 		userId = reqContext.UserID
 	}
 

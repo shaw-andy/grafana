@@ -2,6 +2,7 @@ package pushws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/grafana/grafana/pkg/infra/log"
+	"github.com/grafana/grafana/pkg/services/authn"
 )
 
 var (
@@ -71,6 +73,24 @@ const (
 	DefaultWebsocketPingInterval     = 25 * time.Second
 	DefaultWebsocketMessageSizeLimit = 1024 * 1024 // 1MB
 )
+
+// sessionStillValid re-checks the session that opened a push connection before each
+// frame is accepted. Connections not opened with a session carry no check.
+func sessionStillValid(ctx context.Context) bool {
+	check, ok := authn.SessionCheckFromContext(ctx)
+	if !ok {
+		return true
+	}
+	if err := check(ctx); err != nil {
+		if errors.Is(err, authn.ErrSessionNotValid) {
+			logger.Debug("Session is no longer valid, closing push connection")
+		} else {
+			logger.Error("Failed to validate session", "error", err)
+		}
+		return false
+	}
+	return true
+}
 
 func setupWSConn(ctx context.Context, conn *websocket.Conn, config Config) {
 	pingInterval := config.PingInterval
