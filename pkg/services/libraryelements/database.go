@@ -416,12 +416,7 @@ func (l *LibraryElementService) getAllLibraryElements(c context.Context, signedI
 		return result, err
 	}
 
-	if query.PerPage <= 0 {
-		query.PerPage = 100
-	}
-	if query.Page <= 0 {
-		query.Page = 1
-	}
+	normalizeSearchPagination(&query)
 	var typeFilter []string
 	if len(strings.TrimSpace(query.TypeFilter)) > 0 {
 		typeFilter = strings.Split(query.TypeFilter, ",")
