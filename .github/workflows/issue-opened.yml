@@ -40,7 +40,7 @@ jobs:
           github_app: grafana-pr-automation
 
       - name: Run Commands
-        uses: grafana/grafana-github-actions/commands@main
+        uses: grafana/grafana-github-actions/commands@e7aea2e1fbf134834079de2c23714ebac2a69bb6 # main
         with:
           token: ${{ steps.get-github-app-token.outputs.token }}
           configPath: "issue-opened"
@@ -86,7 +86,7 @@ jobs:
       - name: Send issue to the auto triager action
         id: auto_triage
         if: steps.check-if-grafana-org-member.outputs.is_grafana_org_member != 'true' && github.event.issue.author_association != 'MEMBER' && github.event.issue.author_association != 'OWNER'
-        uses: grafana/auto-triager@main # zizmor: ignore[unpinned-uses]
+        uses: grafana/auto-triager@670e08db5b43698f49c66baa245b4d488f22b22e # main
         with:
           token: ${{ steps.generate_token.outputs.token }}
           issue_number: ${{ github.event.issue.number }}
@@ -207,7 +207,7 @@ jobs:
 
       - name: Send issue to the auto triager action
         id: auto_triage
-        uses: grafana/auto-triager@main # zizmor: ignore[unpinned-uses]
+        uses: grafana/auto-triager@670e08db5b43698f49c66baa245b4d488f22b22e # main
         with:
           token: ${{ steps.generate_token.outputs.token }}
           issue_number: ${{ matrix.issue }}

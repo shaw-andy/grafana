@@ -40,7 +40,7 @@ jobs:
           github_app: grafana-pr-automation
 
       - name: Run commands
-        uses: grafana/grafana-github-actions/commands@main
+        uses: grafana/grafana-github-actions/commands@e7aea2e1fbf134834079de2c23714ebac2a69bb6 # main
         with:
           metricsWriteAPIKey: ""
           token: ${{ steps.get-github-app-token.outputs.token }}
