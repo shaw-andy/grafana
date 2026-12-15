@@ -49,6 +49,51 @@ func TestUrlValidator(t *testing.T) {
 	}
 }
 
+func TestSignoutRedirectURLValidator(t *testing.T) {
+	tc := []testCase{
+		{
+			name: "passes when sign out url is empty",
+			input: &social.OAuthInfo{
+				AuthUrl: "https://idp.example/authorize",
+			},
+		},
+		{
+			name: "passes when sign out url is on the identity provider host",
+			input: &social.OAuthInfo{
+				AuthUrl:            "https://idp.example/authorize",
+				SignoutRedirectUrl: "https://idp.example/logout?post_logout_redirect_uri=https%3A%2F%2Fgrafana.example",
+			},
+		},
+		{
+			name: "fails when sign out url is on another host",
+			input: &social.OAuthInfo{
+				AuthUrl:            "https://idp.example/authorize",
+				SignoutRedirectUrl: "https://attacker.example/logout?post_logout_redirect_uri=https%3A%2F%2Fgrafana.example",
+			},
+			wantErr: ssosettings.ErrInvalidOAuthConfig("Sign out redirect URL must be an https URL on the identity provider host."),
+		},
+		{
+			name: "fails when sign out url is not https",
+			input: &social.OAuthInfo{
+				AuthUrl:            "https://idp.example/authorize",
+				SignoutRedirectUrl: "http://idp.example/logout",
+			},
+			wantErr: ssosettings.ErrInvalidOAuthConfig("Sign out redirect URL must be an https URL on the identity provider host."),
+		},
+	}
+
+	for _, tt := range tc {
+		t.Run(tt.name, func(t *testing.T) {
+			err := SignoutRedirectURLValidator(tt.input.SignoutRedirectUrl, tt.input.AuthUrl)(tt.input, tt.requester)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestDomainValidator(t *testing.T) {
 	tc := []testCase{
 		{

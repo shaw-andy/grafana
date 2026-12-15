@@ -503,3 +503,13 @@ func validateInfo(info *social.OAuthInfo, oldInfo *social.OAuthInfo, requester i
 		validation.LoginPromptValidator,
 	)
 }
+
+// fixedIdentityProviderURL returns the auth URL of a provider whose auth URL
+// cannot be changed through SSO settings: the server-configured one if present,
+// otherwise the provider default.
+func fixedIdentityProviderURL(oldInfo *social.OAuthInfo, defaultAuthURL string) string {
+	if oldInfo.AuthUrl != "" {
+		return oldInfo.AuthUrl
+	}
+	return defaultAuthURL
+}

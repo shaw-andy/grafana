@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	groupPerPage     = 50
-	accessLevelGuest = "10"
+	groupPerPage         = 50
+	accessLevelGuest     = "10"
+	gitlabDefaultAuthURL = "https://gitlab.com/oauth/authorize"
 )
 
 var _ social.SocialConnector = (*SocialGitlab)(nil)
@@ -90,6 +91,7 @@ func (s *SocialGitlab) Validate(ctx context.Context, newSettings ssoModels.SSOSe
 		validation.MustBeEmptyValidator(info.AuthUrl, "Auth URL"),
 		validation.MustBeEmptyValidator(info.TokenUrl, "Token URL"),
 		validation.MustBeEmptyValidator(info.ApiUrl, "API URL"),
+		validation.SignoutRedirectURLValidator(info.SignoutRedirectUrl, fixedIdentityProviderURL(oldInfo, gitlabDefaultAuthURL)),
 		validation.ValidateIDTokenValidator)
 	if err != nil {
 		return err

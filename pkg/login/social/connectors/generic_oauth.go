@@ -111,6 +111,7 @@ func (s *SocialGenericOAuth) Validate(ctx context.Context, newSettings ssoModels
 	err = validation.Validate(info, requester,
 		validation.UrlValidator(info.AuthUrl, "Auth URL"),
 		validation.UrlValidator(info.TokenUrl, "Token URL"),
+		validation.SignoutRedirectURLValidator(info.SignoutRedirectUrl, info.AuthUrl),
 		validateTeamsUrlWhenNotEmpty,
 		validation.ValidateIDTokenValidator)
 

@@ -88,10 +88,15 @@ func (s *SocialGrafanaCom) Validate(ctx context.Context, newSettings ssoModels.S
 		return err
 	}
 
+	s.reloadMutex.RLock()
+	grafanaComURL := s.url
+	s.reloadMutex.RUnlock()
+
 	return validation.Validate(info, requester,
 		validation.MustBeEmptyValidator(info.AuthUrl, "Auth URL"),
 		validation.MustBeEmptyValidator(info.TokenUrl, "Token URL"),
-		validation.MustBeEmptyValidator(info.TeamsUrl, "Teams URL"))
+		validation.MustBeEmptyValidator(info.TeamsUrl, "Teams URL"),
+		validation.SignoutRedirectURLValidator(info.SignoutRedirectUrl, grafanaComURL))
 }
 
 func (s *SocialGrafanaCom) Reload(ctx context.Context, settings ssoModels.SSOSettings) error {

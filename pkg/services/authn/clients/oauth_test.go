@@ -466,6 +466,7 @@ func TestOAuth_Logout(t *testing.T) {
 		expectedURL           string
 		expectedIDTokenHint   string
 		expectedPostLogoutURI string
+		expectNoIDTokenHint   bool
 	}
 
 	tests := []testCase{
@@ -515,12 +516,52 @@ func TestOAuth_Logout(t *testing.T) {
 			cfg:  &setting.Cfg{},
 			oauthCfg: &social.OAuthInfo{
 				Enabled:            true,
-				SignoutRedirectUrl: "http://idp.com/logout?post_logout_redirect_uri=http%3A%3A%2F%2Ftest.com%2Flogin",
+				AuthUrl:            "https://idp.com/authorize",
+				SignoutRedirectUrl: "https://idp.com/logout?post_logout_redirect_uri=http%3A%3A%2F%2Ftest.com%2Flogin",
 			},
-			expectedURL:           "http://idp.com/logout",
+			expectedURL:           "https://idp.com/logout",
 			expectedIDTokenHint:   "id_token_hint=some.id.token",
 			expectedPostLogoutURI: "http%3A%3A%2F%2Ftest.com%2Flogin",
 			expectedOK:            true,
+		},
+		{
+			desc: "should not add id token hint if oidc logout url is not on the identity provider host",
+			cfg:  &setting.Cfg{},
+			oauthCfg: &social.OAuthInfo{
+				Enabled:            true,
+				AuthUrl:            "https://idp.com/authorize",
+				SignoutRedirectUrl: "https://other.com/logout?post_logout_redirect_uri=http%3A%3A%2F%2Ftest.com%2Flogin",
+			},
+			expectedURL:           "https://other.com/logout",
+			expectedPostLogoutURI: "http%3A%3A%2F%2Ftest.com%2Flogin",
+			expectNoIDTokenHint:   true,
+			expectedOK:            true,
+		},
+		{
+			desc: "should not add id token hint if oidc logout url is not https",
+			cfg:  &setting.Cfg{},
+			oauthCfg: &social.OAuthInfo{
+				Enabled:            true,
+				AuthUrl:            "https://idp.com/authorize",
+				SignoutRedirectUrl: "http://idp.com/logout?post_logout_redirect_uri=http%3A%3A%2F%2Ftest.com%2Flogin",
+			},
+			expectedURL:           "http://idp.com/logout",
+			expectedPostLogoutURI: "http%3A%3A%2F%2Ftest.com%2Flogin",
+			expectNoIDTokenHint:   true,
+			expectedOK:            true,
+		},
+		{
+			desc: "should not add id token hint for globally configured oidc logout url on another host",
+			cfg: &setting.Cfg{
+				SignoutRedirectUrl: "https://other.com/logout?post_logout_redirect_uri=http%3A%3A%2F%2Ftest.com%2Flogin",
+			},
+			oauthCfg: &social.OAuthInfo{
+				Enabled: true,
+				AuthUrl: "https://idp.com/authorize",
+			},
+			expectedURL:         "https://other.com/logout",
+			expectNoIDTokenHint: true,
+			expectedOK:          true,
 		},
 	}
 
@@ -560,6 +601,9 @@ func TestOAuth_Logout(t *testing.T) {
 				assert.True(t, strings.HasPrefix(redirect.URL, tt.expectedURL))
 				assert.Contains(t, redirect.URL, tt.expectedIDTokenHint)
 				assert.Contains(t, redirect.URL, tt.expectedPostLogoutURI)
+				if tt.expectNoIDTokenHint {
+					assert.NotContains(t, redirect.URL, "id_token_hint")
+				}
 			}
 
 			assert.True(t, getTokenCalled)

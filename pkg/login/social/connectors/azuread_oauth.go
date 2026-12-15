@@ -480,6 +480,7 @@ func (s *SocialAzureAD) Validate(ctx context.Context, newSettings ssoModels.SSOS
 		validation.MustBeEmptyValidator(info.ApiUrl, "API URL"),
 		validation.RequiredUrlValidator(info.AuthUrl, "Auth URL"),
 		validation.RequiredUrlValidator(info.TokenUrl, "Token URL"),
+		validation.SignoutRedirectURLValidator(info.SignoutRedirectUrl, info.AuthUrl),
 		validation.DomainValidator(info.Extra[domainHintKey], "Domain Hint"))
 }
 

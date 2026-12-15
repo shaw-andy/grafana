@@ -24,6 +24,8 @@ import (
 	"github.com/grafana/grafana/pkg/util"
 )
 
+const githubDefaultAuthURL = "https://github.com/login/oauth/authorize"
+
 var ExtraGithubSettingKeys = map[string]ExtraKeyInfo{
 	allowedOrganizationsKey: {Type: String},
 	teamIdsKey:              {Type: String},
@@ -115,6 +117,7 @@ func (s *SocialGithub) Validate(ctx context.Context, newSettings ssoModels.SSOSe
 		validation.MustBeEmptyValidator(info.AuthUrl, "Auth URL"),
 		validation.MustBeEmptyValidator(info.TokenUrl, "Token URL"),
 		validation.MustBeEmptyValidator(info.ApiUrl, "API URL"),
+		validation.SignoutRedirectURLValidator(info.SignoutRedirectUrl, fixedIdentityProviderURL(oldInfo, githubDefaultAuthURL)),
 		teamIdsNumbersValidator)
 }
 
