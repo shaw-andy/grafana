@@ -27,7 +27,7 @@ import { getDashboardSrv } from '../../../features/dashboard/services/DashboardS
 
 import AnnotationQueryEditor from './components/AnnotationQueryEditor';
 import { randomWalk } from './randomWalk';
-import { doTimeRegionQuery } from './timeRegions';
+import { getTimeRegionQueryResponse } from './timeRegions';
 import { type GrafanaAnnotationQuery, GrafanaAnnotationType, type GrafanaQuery, GrafanaQueryType } from './types';
 
 let counter = 100;
@@ -107,13 +107,7 @@ export class GrafanaDatasource extends DataSourceWithBackend<GrafanaQuery> {
         continue;
       }
       if (target.queryType === GrafanaQueryType.TimeRegions) {
-        const frame = doTimeRegionQuery('', target.timeRegion!, request.range);
-        results.push(
-          of({
-            data: frame ? [frame] : [],
-            state: LoadingState.Done,
-          })
-        );
+        results.push(of(getTimeRegionQueryResponse('', target.timeRegion!, request.range)));
         continue;
       }
       if (target.queryType === GrafanaQueryType.LiveMeasurements) {
@@ -202,8 +196,7 @@ export class GrafanaDatasource extends DataSourceWithBackend<GrafanaQuery> {
   ): Promise<DataQueryResponse> {
     const query = options.annotation.target as GrafanaQuery;
     if (query?.queryType === GrafanaQueryType.TimeRegions) {
-      const frame = doTimeRegionQuery(options.annotation.name, query.timeRegion!, options.range);
-      return Promise.resolve({ data: frame ? [frame] : [] });
+      return Promise.resolve(getTimeRegionQueryResponse(options.annotation.name, query.timeRegion!, options.range));
     }
 
     const annotation = options.annotation as unknown as AnnotationQuery<GrafanaAnnotationQuery>;
