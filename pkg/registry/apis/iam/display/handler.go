@@ -24,13 +24,14 @@ type Resolver interface {
 }
 
 type DisplayHandler struct {
-	resolvers []Resolver
+	hiddenUsers HiddenUsersFunc
+	resolvers   []Resolver
 }
 
 // NewDisplayHandler creates a new DisplayHandler with the given resolvers.
 // We have multiple resolvers to allow the transition from SQL to search
-func NewDisplayHandler(resolvers ...Resolver) *DisplayHandler {
-	return &DisplayHandler{resolvers}
+func NewDisplayHandler(hiddenUsers HiddenUsersFunc, resolvers ...Resolver) *DisplayHandler {
+	return &DisplayHandler{hiddenUsers: hiddenUsers, resolvers: resolvers}
 }
 
 func (r *DisplayHandler) GetAPIRoutes(defs map[string]common.OpenAPIDefinition) *builder.APIRoutes {
@@ -123,6 +124,13 @@ func (r *DisplayHandler) handleDisplay(w http.ResponseWriter, req *http.Request)
 		return
 	}
 
+	filter, err := newHiddenFilter(ctx, r.hiddenUsers)
+	if err != nil {
+		errhttp.Write(ctx, fmt.Errorf("error loading hidden users %w", err), w) // 500
+		return
+	}
+	ctx = withHiddenFilter(ctx, filter)
+
 	rsp := &iam.DisplayList{Keys: keys}
 	seen := make(map[string]struct{}, len(keys))
 	pending := keys
@@ -156,7 +164,7 @@ func (r *DisplayHandler) handleDisplay(w http.ResponseWriter, req *http.Request)
 			seen[sig] = struct{}{}
 			rsp.Items = append(rsp.Items, item)
 		}
-		pending = unresolvedKeys(keys, rsp.Items, rsp.InvalidKeys)
+		pending = unresolvedKeys(keys, rsp.Items, rsp.InvalidKeys, filter)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -173,7 +181,7 @@ func identitySignature(d iam.Display) string {
 // unresolvedKeys returns the subset of input keys not yet covered by items or
 // already known to be invalid. Used to narrow the work passed to subsequent
 // providers in the chain.
-func unresolvedKeys(allKeys []string, items []iam.Display, invalidKeys []string) []string {
+func unresolvedKeys(allKeys []string, items []iam.Display, invalidKeys []string, filter *hiddenFilter) []string {
 	if len(allKeys) == 0 {
 		return nil
 	}
@@ -187,6 +195,9 @@ func unresolvedKeys(allKeys []string, items []iam.Display, invalidKeys []string)
 			continue
 		}
 		if keySatisfiedByItems(k, items) {
+			continue
+		}
+		if filter != nil && filter.isWithheld(k) {
 			continue
 		}
 		pending = append(pending, k)

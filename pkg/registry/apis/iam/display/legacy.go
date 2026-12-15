@@ -27,6 +27,10 @@ func NewLegacyDisplayProvider(store LegacyIdentityStore) *LegacyDisplayProvider 
 var fakeCfgForGravatar = &setting.Cfg{}
 
 func (r *LegacyDisplayProvider) GetDisplayList(ctx context.Context, ns authlib.NamespaceInfo, key []string) (*iam.DisplayList, error) {
+	filter, err := hiddenFilterFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
 	keys := parseKeys(key)
 
 	users, err := r.store.ListDisplay(ctx, ns, legacy.ListDisplayQuery{
@@ -44,6 +48,9 @@ func (r *LegacyDisplayProvider) GetDisplayList(ctx context.Context, ns authlib.N
 		Items:       make([]iam.Display, 0, len(users.Items)+len(keys.disp)+1),
 	}
 	for _, user := range users.Items {
+		if filter.withhold(user.Login, user.UID, user.ID) {
+			continue
+		}
 		disp := iam.Display{
 			Identity: iam.IdentityRef{
 				Type: authlib.TypeUser,

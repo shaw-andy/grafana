@@ -82,7 +82,7 @@ func TestAppendDisplayRowsDecodesBothResultFormats(t *testing.T) {
 		list := &iam.DisplayList{}
 		foundUIDs := map[string]struct{}{}
 		foundIDs := map[int64]struct{}{}
-		require.NoError(t, appendDisplayRows(list, response, authlib.TypeUser, foundUIDs, foundIDs))
+		require.NoError(t, appendDisplayRows(list, response, authlib.TypeUser, &hiddenFilter{}, foundUIDs, foundIDs))
 		return list, foundUIDs, foundIDs
 	}
 
