@@ -1104,5 +1104,35 @@ describe('Plugins/Helpers', () => {
     it('falls back to raw string on parse error', () => {
       expect(formatGrafanaDependency('not-a-range')).toBe('not-a-range');
     });
+
+    // Doubling a crafted range must not cost about four times as much. That is the
+    // comparator-trim blow-up. A linear parser or an early reject of an oversized
+    // range stays under 3x. The 1ms term only covers clock noise when both parses
+    // are too fast to show a stall.
+    function assertCraftedRangeDoesNotStallQuadratically(character: string) {
+      const cost = (length: number) => {
+        const started = performance.now();
+        formatGrafanaDependency(character.repeat(length));
+        return performance.now() - started;
+      };
+
+      let length = 4000;
+      let shorter = cost(length);
+      while (shorter < 40 && length < 32000) {
+        length *= 2;
+        shorter = cost(length);
+      }
+
+      const longer = cost(length * 2);
+      expect(longer).toBeLessThan(shorter * 3 + 1);
+    }
+
+    it('does not quadratically stall while formatting a long run of equals signs', () => {
+      assertCraftedRangeDoesNotStallQuadratically('=');
+    });
+
+    it('does not quadratically stall while formatting a long run of v characters', () => {
+      assertCraftedRangeDoesNotStallQuadratically('v');
+    });
   });
 });
