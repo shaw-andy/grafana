@@ -86,6 +86,9 @@ func (s *store) DeleteResourcePermissions(ctx context.Context, orgID int64, cmd 
 		return err
 	})
 
+	// The deleted permissions may include grants to basic roles.
+	accesscontrol.InvalidateBasicRolePermissionCache(orgID)
+
 	return err
 }
 
@@ -290,6 +293,8 @@ func (s *store) SetBuiltInResourcePermission(
 		return err
 	})
 
+	accesscontrol.InvalidateBasicRolePermissionCache(orgID)
+
 	if err != nil {
 		return nil, err
 	}
@@ -347,6 +352,13 @@ func (s *store) SetResourcePermissions(
 
 		return nil
 	})
+
+	for _, cmd := range commands {
+		if cmd.User.ID == 0 && cmd.TeamID == 0 {
+			accesscontrol.InvalidateBasicRolePermissionCache(orgID)
+			break
+		}
+	}
 
 	return permissions, err
 }
