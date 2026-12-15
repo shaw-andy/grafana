@@ -96,8 +96,14 @@ jobs:
           if [[ "$WORK_BRANCH" == '' ]]; then
             WORK_BRANCH="changelog/${RUN_ID}/${VERSION}"
           fi
-          # Persist the resolved branch name for later steps.
-          echo "WORK_BRANCH=$WORK_BRANCH" >> "$GITHUB_ENV"
+          # Persist the resolved branch name for later steps. The delimited form keeps a
+          # newline in VERSION or work_branch from adding other env assignments.
+          delimiter="EOF_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          {
+            echo "WORK_BRANCH<<${delimiter}"
+            echo "$WORK_BRANCH"
+            echo "${delimiter}"
+          } >> "$GITHUB_ENV"
 
           # Checkout the changelog branch if it exists so this run patches on top of any
           # previously accumulated changelog entries; otherwise start from the main checkout.

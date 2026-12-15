@@ -106,6 +106,25 @@ jobs:
       DRY_RUN: ${{ inputs.dry_run }}
       RUN_NUMBER: ${{ github.run_number }}
     steps:
+      # VERSION comes from a manual input and ends up in GITHUB_ENV, branch names and
+      # credentialed API calls, so reject anything that isn't a plain semver before any
+      # token is minted. A newline here would otherwise add arbitrary env assignments
+      # (GH_HOST, GITHUB_SERVER_URL, proxies, ...) for every later step.
+      - name: Validate version and set branch names
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Invalid version: expected MAJOR.MINOR.PATCH with optional -prerelease and +build suffixes (for example 12.3.4, 12.3.4-preview1, 12.3.4+security-01)"
+            exit 1
+          fi
+          delimiter="EOF_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          {
+            echo "RELEASE_BRANCH<<${delimiter}"
+            echo "release-${VERSION}"
+            echo "${delimiter}"
+            echo "WORK_BRANCH<<${delimiter}"
+            echo "release/${RUN_NUMBER}/${VERSION}"
+            echo "${delimiter}"
+          } >> "$GITHUB_ENV"
       - name: Get GitHub App token
         id: get-github-app-token
         uses: grafana/shared-workflows/actions/create-github-app-token@46f48da11e78ebdba7a8747ae456b11062fac83e # create-github-app-token/v0.3.1
@@ -127,11 +146,6 @@ jobs:
         with:
           github_app: grafana-writer
           permission_set: ${{ startsWith(github.ref_name, 'release-') && 'release-writer' || 'release-writer-main' }}
-      - run: |
-          {
-            echo "RELEASE_BRANCH=release-${VERSION}"
-            echo "WORK_BRANCH=release/${RUN_NUMBER}/${VERSION}"
-          } >> "$GITHUB_ENV"
       - name: Checkout Grafana target branch #checkout the target branch to base the release branch on
         uses: actions/checkout@v5
         with:
