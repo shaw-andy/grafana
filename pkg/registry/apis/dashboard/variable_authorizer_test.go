@@ -196,7 +196,7 @@ func TestFolderUIDFromVariableMetadataName(t *testing.T) {
 }
 
 func TestVariableFolderScope(t *testing.T) {
-	require.Equal(t, folder.ScopeFoldersProvider.GetResourceScopeUID(accesscontrol.GeneralFolderUID), variableFolderScope(""))
+	require.Equal(t, folder.ScopeFoldersAll, variableFolderScope(""))
 	require.Equal(t, folder.ScopeFoldersProvider.GetResourceScopeUID("folder-a"), variableFolderScope("folder-a"))
 }
 

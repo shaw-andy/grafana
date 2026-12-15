@@ -1053,7 +1053,8 @@ func (s *Service) checkPermissionWithMapping(ctx context.Context, scopeMap map[s
 		return true, nil
 	}
 
-	if !t.HasFolderSupport() {
+	// "*" asks for access to every folder, which only the wildcard grant gives.
+	if !t.HasFolderSupport() || req.ParentFolder == "*" {
 		return false, nil
 	}
 
