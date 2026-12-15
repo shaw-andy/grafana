@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -613,13 +614,13 @@ func getCheckOriginFunc(appURL *url.URL, originPatterns []string, originGlobs []
 }
 
 func checkAllowedOrigin(origin string, originURL *url.URL, appURL *url.URL, originGlobs []glob.Glob) (bool, error) {
-	// Try to match over configured [server] root_url first.
-	if originURL.Port() == "" {
-		if strings.EqualFold(originURL.Scheme, appURL.Scheme) && strings.EqualFold(originURL.Host, appURL.Hostname()) {
-			return true, nil
-		}
-	} else {
-		if strings.EqualFold(originURL.Scheme, appURL.Scheme) && strings.EqualFold(originURL.Host, appURL.Host) {
+	// Try to match over configured [server] root_url first. Browsers omit the
+	// scheme default port from Origin, so compare hosts with that port filled in;
+	// a page on another port of the same hostname must not match.
+	if strings.EqualFold(originURL.Scheme, appURL.Scheme) {
+		originHost, originOK := hostWithDefaultPort(originURL)
+		appHost, appOK := hostWithDefaultPort(appURL)
+		if originOK && appOK && strings.EqualFold(originHost, appHost) {
 			return true, nil
 		}
 	}
@@ -630,6 +631,25 @@ func checkAllowedOrigin(origin string, originURL *url.URL, appURL *url.URL, orig
 		}
 	}
 	return false, nil
+}
+
+func hostWithDefaultPort(u *url.URL) (string, bool) {
+	hostname := u.Hostname()
+	if hostname == "" {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http", "ws":
+			port = "80"
+		case "https", "wss":
+			port = "443"
+		default:
+			return "", false
+		}
+	}
+	return net.JoinHostPort(hostname, port), true
 }
 
 var clientConcurrency = 12
