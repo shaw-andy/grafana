@@ -132,7 +132,10 @@ type Authorizer interface {
 	// Permissions on a parent folder grant at least that level of access to
 	// all children, so a user who can read the parent folder can read raw
 	// files inside it.
-	AuthorizeReadRawFile(ctx context.Context, path string) error
+	//
+	// When ref is not the configured branch, the containing folder resolved on
+	// that ref must also be readable, since that is where the returned bytes live.
+	AuthorizeReadRawFile(ctx context.Context, path, ref string) error
 }
 
 // ProvisioningAuthorizer implements Authorizer for provisioning operations.
@@ -575,21 +578,36 @@ func (a *ProvisioningAuthorizer) AuthorizeWrite(ctx context.Context, ref string)
 //
 // Folder IDs are resolved from the configured branch (ref="") for the same
 // reasons documented on the Authorizer interface — caller-supplied refs can
-// be used to spoof folder UIDs.
-func (a *ProvisioningAuthorizer) AuthorizeReadRawFile(ctx context.Context, path string) error {
+// be used to spoof folder UIDs. A non-configured ref is additionally checked
+// against the folder it resolves to on that ref, so both must be readable.
+func (a *ProvisioningAuthorizer) AuthorizeReadRawFile(ctx context.Context, path, ref string) error {
 	parentPath := safepath.Dir(path)
-
-	var folderID string
 	if parentPath == "" {
-		folderID = RootFolder(a.repo)
-	} else {
-		id, err := a.getFolderID(ctx, parentPath)
-		if err != nil {
-			return fmt.Errorf("get parent folder ID for %q: %w", path, err)
-		}
-		folderID = id
+		return a.checkReadFolder(ctx, RootFolder(a.repo))
 	}
 
+	folderID, err := a.getFolderID(ctx, parentPath)
+	if err != nil {
+		return fmt.Errorf("get parent folder ID for %q: %w", path, err)
+	}
+	if err := a.checkReadFolder(ctx, folderID); err != nil {
+		return err
+	}
+
+	if ref == "" || ref == a.repo.Branch() {
+		return nil
+	}
+	refFolderID, err := GetFolderID(ctx, a.reader, parentPath, ref, a.folderMetadataEnabled)
+	if err != nil {
+		return fmt.Errorf("get parent folder ID for %q on ref %q: %w", path, ref, err)
+	}
+	if refFolderID == folderID {
+		return nil
+	}
+	return a.checkReadFolder(ctx, refFolderID)
+}
+
+func (a *ProvisioningAuthorizer) checkReadFolder(ctx context.Context, folderID string) error {
 	return a.access.Check(ctx, authlib.CheckRequest{
 		Group:    FolderResource.Group,
 		Resource: FolderResource.Resource,

@@ -32,6 +32,10 @@ type filesConnector struct {
 	// maxFileSize caps the size in bytes of files read from or written to the
 	// repository through this connector. <=0 disables the check.
 	maxFileSize int64
+	// adminAccess and editorAccess authorize reads of refs other than the
+	// configured branch with the same checks as the refs and history subresources.
+	adminAccess  auth.AccessChecker
+	editorAccess auth.AccessChecker
 }
 
 func NewFilesConnector(getter RepoGetter, parsers resources.ParserFactory, clients resources.ClientFactory, access auth.AccessChecker, folderMetadataEnabled bool, maxFileSize int64) *filesConnector {
@@ -42,7 +46,18 @@ func NewFilesConnector(getter RepoGetter, parsers resources.ParserFactory, clien
 		access:                access,
 		folderMetadataEnabled: folderMetadataEnabled,
 		maxFileSize:           maxFileSize,
+		adminAccess:           access,
+		editorAccess:          access,
 	}
+}
+
+// WithRefAccess sets the checkers used to authorize reads of non-configured refs.
+// They must match the role fallbacks of the refs (admin, editor) and history
+// (admin) subresource authorizers.
+func (c *filesConnector) WithRefAccess(admin, editor auth.AccessChecker) *filesConnector {
+	c.adminAccess = admin
+	c.editorAccess = editor
+	return c
 }
 
 func (*filesConnector) New() runtime.Object {
@@ -125,6 +140,13 @@ func (c *filesConnector) handleRequest(ctx context.Context, name string, r *http
 
 	logger = logger.With("url", r.URL.Path, "ref", opts.Ref, "message", opts.Message)
 	ctx = logging.Context(ctx, logger)
+
+	if r.Method == http.MethodGet {
+		if err := c.authorizeReadRef(ctx, name, opts.Ref, opts.Branch); err != nil {
+			respondWithError(responder, err)
+			return
+		}
+	}
 
 	// Handle directory listing separately
 	isDir := safepath.IsDir(opts.Path)
@@ -285,7 +307,7 @@ func (c *filesConnector) handleGet(ctx context.Context, opts resources.DualWrite
 // on the folder containing the file, mirroring how parsed-resource reads
 // inherit folder-level permissions.
 func (c *filesConnector) handleGetRawFile(ctx context.Context, opts resources.DualWriteOptions, readWriter repository.ReaderWriter, authorizer resources.Authorizer) (*provisioning.ResourceWrapper, error) {
-	if err := authorizer.AuthorizeReadRawFile(ctx, opts.Path); err != nil {
+	if err := authorizer.AuthorizeReadRawFile(ctx, opts.Path, opts.Ref); err != nil {
 		return nil, err
 	}
 
@@ -397,6 +419,33 @@ func (c *filesConnector) authorizeListFiles(ctx context.Context, repoName string
 		Group:    provisioning.GROUP,
 		Resource: provisioning.RepositoryResourceInfo.GetName(),
 		Name:     repoName,
+	}, "")
+}
+
+// authorizeReadRef gates reads of any ref other than the configured branch.
+// Other branches hold content that was never synced into Grafana, so reading
+// them requires the permission the refs subresource requires (repositories:write
+// or jobs:create). Commit hashes can address any point in history, so they
+// require the permission the history subresource requires (repositories:write).
+func (c *filesConnector) authorizeReadRef(ctx context.Context, repoName, ref, branch string) error {
+	if ref == "" || ref == branch {
+		return nil
+	}
+
+	repoWriteErr := c.adminAccess.Check(ctx, authlib.CheckRequest{
+		Verb:     utils.VerbUpdate,
+		Group:    provisioning.GROUP,
+		Resource: provisioning.RepositoryResourceInfo.GetName(),
+		Name:     repoName,
+	}, "")
+	if repoWriteErr == nil || git.IsCommitHash(ref) {
+		return repoWriteErr
+	}
+
+	return c.editorAccess.Check(ctx, authlib.CheckRequest{
+		Verb:     utils.VerbCreate,
+		Group:    provisioning.GROUP,
+		Resource: provisioning.JobResourceInfo.GetName(),
 	}, "")
 }
 

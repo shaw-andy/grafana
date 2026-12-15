@@ -12,6 +12,12 @@ var basicGitBranchNameRegex = regexp.MustCompile(`^[a-zA-Z0-9\-\_\/\.]+$`)
 // commitHashRegex matches a 7–40 character hex string covering short and full git SHAs.
 var commitHashRegex = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
 
+// IsCommitHash reports whether ref looks like a short or full commit SHA, which
+// backends may resolve to a commit instead of a branch.
+func IsCommitHash(ref string) bool {
+	return commitHashRegex.MatchString(ref)
+}
+
 // IsValidRef reports whether ref is a valid git ref to forward to a backend.
 // An empty ref is considered valid: callers default it to the configured branch.
 // A non-empty ref must be either a valid git branch name or a 7–40 char commit SHA.
