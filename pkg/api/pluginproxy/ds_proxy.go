@@ -345,6 +345,12 @@ func (proxy *DataSourceProxy) validateRequest() error {
 		}
 	}
 
+	if proxy.dataSource.PluginType() == datasources.DS_GRAPHITE {
+		if err := validateGraphiteRequest(proxy.ctx.Req.Method, proxy.proxyPath); err != nil {
+			return err
+		}
+	}
+
 	// found route if there are any
 	for _, route := range proxy.pluginRoutes {
 		// method match
@@ -394,6 +400,36 @@ func (proxy *DataSourceProxy) validateRequest() error {
 		}
 	}
 
+	return nil
+}
+
+// graphiteAllowedPaths are the read-only Graphite endpoints used by the Graphite
+// query UI. Graphite also exposes endpoints that create events and save or delete
+// dashboards, some of them on GET, so anything not listed here is refused.
+var graphiteAllowedPaths = map[string]bool{
+	"render":                   true,
+	"metrics/find":             true,
+	"metrics/expand":           true,
+	"events/get_data":          true,
+	"tags/autoComplete/tags":   true,
+	"tags/autoComplete/values": true,
+	"version":                  true,
+	"functions":                true,
+}
+
+func validateGraphiteRequest(method, proxyPath string) error {
+	if method != http.MethodGet && method != http.MethodPost {
+		return fmt.Errorf("%s not allowed on proxied Graphite datasource", method)
+	}
+	// The forwarded path is the unescaped proxy path, so compare that form.
+	p, err := url.PathUnescape(proxyPath)
+	if err != nil {
+		return errors.New("invalid path on proxied Graphite datasource")
+	}
+	p = strings.TrimSuffix(strings.TrimPrefix(p, "/"), "/")
+	if !graphiteAllowedPaths[p] {
+		return errors.New("path not allowed on proxied Graphite datasource")
+	}
 	return nil
 }
 

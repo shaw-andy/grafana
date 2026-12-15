@@ -1022,6 +1022,7 @@ func TestDataSourceProxy_requestHandling(t *testing.T) {
 				require.NoError(t, err)
 			},
 		})
+		ds.Type = "test-datasource"
 
 		ctx.Req = httptest.NewRequest("GET", "/api/datasources/proxy/1/path/%2Ftest%2Ftest%2F?query=%2Ftest%2Ftest%2F", nil)
 		var routes []*plugins.Route
@@ -1045,6 +1046,7 @@ func TestDataSourceProxy_requestHandling(t *testing.T) {
 				require.NoError(t, err)
 			},
 		})
+		ds.Type = "test-datasource"
 
 		ctx.Req = httptest.NewRequest("GET", "/api/datasources/proxy/1/path/%2Ftest%2Ftest%2F?query=%2Ftest%2Ftest%2F", nil)
 
@@ -1162,6 +1164,74 @@ func TestDataSourceProxy_LokiRouteAccessControl(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tc.wantRoute, proxy.matchedRoute)
+		})
+	}
+}
+
+func TestDataSourceProxy_GraphitePathAllowList(t *testing.T) {
+	for _, tc := range []struct {
+		method  string
+		path    string
+		allowed bool
+	}{
+		{method: http.MethodPost, path: "render", allowed: true},
+		{method: http.MethodGet, path: "render/", allowed: true},
+		{method: http.MethodPost, path: "metrics/find", allowed: true},
+		{method: http.MethodGet, path: "metrics/expand", allowed: true},
+		{method: http.MethodGet, path: "events/get_data", allowed: true},
+		{method: http.MethodGet, path: "tags/autoComplete/tags", allowed: true},
+		{method: http.MethodGet, path: "tags/autoComplete/values", allowed: true},
+		{method: http.MethodGet, path: "version", allowed: true},
+		{method: http.MethodGet, path: "functions", allowed: true},
+		{method: http.MethodGet, path: "metrics%2Ffind", allowed: true},
+
+		{method: http.MethodPost, path: "events/"},
+		{method: http.MethodPost, path: "events"},
+		{method: http.MethodGet, path: "events/"},
+		{method: http.MethodPost, path: "dashboard/save/ops"},
+		{method: http.MethodGet, path: "dashboard/delete/ops"},
+		{method: http.MethodPost, path: "dashboard/create-temporary"},
+		{method: http.MethodPost, path: "dashboard/save_template/tmpl/prod"},
+		{method: http.MethodGet, path: "dashboard/delete_template/tmpl"},
+		{method: http.MethodPost, path: "tags/tagMultiSeries"},
+		{method: http.MethodPost, path: "tags/delSeries"},
+		{method: http.MethodDelete, path: "render"},
+		{method: http.MethodPut, path: "render"},
+		{method: http.MethodPatch, path: "metrics/find"},
+		{method: http.MethodPost, path: ""},
+		{method: http.MethodPost, path: "/render", allowed: true},
+		{method: http.MethodPost, path: "//render"},
+		{method: http.MethodPost, path: "/events/"},
+		{method: http.MethodPost, path: "Render"},
+		{method: http.MethodPost, path: "render/../events/"},
+		{method: http.MethodPost, path: "render/..%2Fevents/"},
+		{method: http.MethodPost, path: "render%2F..%2Fdashboard%2Fsave%2Fops"},
+		{method: http.MethodPost, path: "events%2F"},
+		{method: http.MethodPost, path: "render//"},
+		{method: http.MethodPost, path: "render%"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, "http://localhost/", nil)
+			require.NoError(t, err)
+			ctx := &contextmodel.ReqContext{
+				Context:      &web.Context{Req: req},
+				SignedInUser: &user.SignedInUser{OrgID: 1, OrgRole: org.RoleViewer},
+			}
+			ds := &datasources.DataSource{
+				UID:  "graphite",
+				Type: datasources.DS_GRAPHITE,
+				URL:  "http://graphite:8080",
+			}
+
+			proxy, err := setupDSProxyTest(t, ctx, ds, nil, tc.path)
+			require.NoError(t, err)
+
+			err = proxy.validateRequest()
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
 		})
 	}
 }
