@@ -158,7 +158,7 @@ func (s *TeamAddMemberREST) Connect(ctx context.Context, name string, _ runtime.
 			// 409 surfaces unchanged; SQL deadlocks (which arrive as 500
 			// from unified storage) are converted so RetryOnConflict catches them.
 			if _, _, err := s.updater.Update(nsCtx, name, rest.DefaultUpdatedObjectInfo(t),
-				nil, nil, false, &metav1.UpdateOptions{}); err != nil {
+				nil, ValidateProvisionedUpdate, false, &metav1.UpdateOptions{}); err != nil {
 				if isRetryableTxnError(err) {
 					responder.Error(apierrors.NewConflict(teamResource.GroupResource(), name, err))
 					return
