@@ -360,7 +360,7 @@ func (c *OAuth) Logout(ctx context.Context, user identity.Requester, sessionToke
 		return nil, false
 	}
 
-	if isOIDCLogout(redirectURL) && token != nil && token.Valid() {
+	if isOIDCLogout(redirectURL) && social.IsIdentityProviderURL(redirectURL, oauthCfg.AuthUrl) && token != nil && token.Valid() {
 		if idToken, ok := token.Extra("id_token").(string); ok {
 			redirectURL = withIDTokenHint(redirectURL, idToken)
 		}

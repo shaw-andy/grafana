@@ -88,6 +88,7 @@ func (s *SocialOkta) Validate(ctx context.Context, newSettings ssoModels.SSOSett
 		validation.RequiredUrlValidator(info.AuthUrl, "Auth URL"),
 		validation.RequiredUrlValidator(info.TokenUrl, "Token URL"),
 		validation.RequiredUrlValidator(info.ApiUrl, "API URL"),
+		validation.SignoutRedirectURLValidator(info.SignoutRedirectUrl, info.AuthUrl),
 		validation.ValidateIDTokenValidator)
 	if err != nil {
 		return err

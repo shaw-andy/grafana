@@ -26,6 +26,7 @@ const (
 	googleIAMGroupsEndpoint = "https://content-cloudidentity.googleapis.com/v1/groups/-/memberships:searchDirectGroups"
 	googleIAMScope          = "https://www.googleapis.com/auth/cloud-identity.groups.readonly"
 	validateHDKey           = "validate_hd"
+	googleDefaultAuthURL    = "https://accounts.google.com/o/oauth2/v2/auth"
 )
 
 var ExtraGoogleSettingKeys = map[string]ExtraKeyInfo{
@@ -90,6 +91,7 @@ func (s *SocialGoogle) Validate(ctx context.Context, newSettings ssoModels.SSOSe
 		validation.MustBeEmptyValidator(info.AuthUrl, "Auth URL"),
 		validation.MustBeEmptyValidator(info.TokenUrl, "Token URL"),
 		validation.MustBeEmptyValidator(info.ApiUrl, "API URL"),
+		validation.SignoutRedirectURLValidator(info.SignoutRedirectUrl, fixedIdentityProviderURL(oldInfo, googleDefaultAuthURL)),
 		loginPromptValidator,
 		validation.ValidateIDTokenValidator)
 	if err != nil {

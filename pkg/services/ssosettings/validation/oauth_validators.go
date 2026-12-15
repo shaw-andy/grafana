@@ -106,6 +106,20 @@ func RequiredUrlValidator(value string, name string) ssosettings.ValidateFunc[so
 	}
 }
 
+// SignoutRedirectURLValidator requires a non-empty sign-out URL to be an https
+// URL on the identity provider host given by idpURL.
+func SignoutRedirectURLValidator(value string, idpURL string) ssosettings.ValidateFunc[social.OAuthInfo] {
+	return func(info *social.OAuthInfo, requester identity.Requester) error {
+		if value == "" {
+			return nil
+		}
+		if !social.IsIdentityProviderURL(value, idpURL) {
+			return ssosettings.ErrInvalidOAuthConfig("Sign out redirect URL must be an https URL on the identity provider host.")
+		}
+		return nil
+	}
+}
+
 func MustBeEmptyValidator(value string, name string) ssosettings.ValidateFunc[social.OAuthInfo] {
 	return func(info *social.OAuthInfo, requester identity.Requester) error {
 		if value != "" {
