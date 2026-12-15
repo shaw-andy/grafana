@@ -3,11 +3,16 @@ package prometheus
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/grafana/grafana/apps/dashvalidator/pkg/cache"
 	"github.com/grafana/grafana/apps/dashvalidator/pkg/validator"
 	"github.com/stretchr/testify/require"
 )
@@ -499,4 +504,113 @@ func TestFetchMetrics_EmptyDataArray_Succeeds(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, metrics)
 	require.Empty(t, metrics)
+}
+
+// ============================================================================
+// Category 7: Response Size Limits
+// ============================================================================
+
+// streamingServer serves body and reports, once the handler has returned, how many bytes it wrote.
+func streamingServer(t *testing.T, body func(w io.Writer) error) (*httptest.Server, <-chan int64) {
+	t.Helper()
+	written := make(chan int64, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cw := &countingWriter{w: w}
+		_ = body(cw)
+		written <- cw.n
+	}))
+	t.Cleanup(server.Close)
+	return server, written
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func writeRepeated(w io.Writer, prefix, chunk string, total int) error {
+	if _, err := io.WriteString(w, prefix); err != nil {
+		return err
+	}
+	block := strings.Repeat(chunk, 1024)
+	for n := 0; n < total; n += len(block) {
+		if _, err := io.WriteString(w, block); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestFetchMetrics_ResponseLimits_RefusedWithoutReadingFullBody(t *testing.T) {
+	const fullSize = 64 << 20
+	tests := []struct {
+		name   string
+		prefix string
+		chunk  string
+	}{
+		{name: "too many short names", prefix: `{"status":"success","data":[`, chunk: `"metric_name",`},
+		{name: "long names", prefix: `{"status":"success","data":[`, chunk: `"` + strings.Repeat("a", 4096) + `",`},
+		{name: "single huge name", prefix: `{"status":"success","data":["`, chunk: "a"},
+		{name: "huge unknown field", prefix: `{"warnings":["`, chunk: "a"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, written := streamingServer(t, func(w io.Writer) error {
+				return writeRepeated(w, tt.prefix, tt.chunk, fullSize)
+			})
+
+			metrics, err := NewFetcher().FetchMetrics(context.Background(), "test-ds-uid", server.URL, server.Client())
+
+			require.Error(t, err)
+			require.Nil(t, metrics)
+			validationErr := validator.GetValidationError(err)
+			require.NotNil(t, validationErr)
+			require.Equal(t, validator.ErrCodeAPIInvalidResponse, validationErr.Code)
+			require.Contains(t, validationErr.Message, "too large")
+			require.Less(t, <-written, int64(fullSize))
+		})
+	}
+}
+
+func TestFetchMetrics_ErrorStatus_DoesNotReadFullBody(t *testing.T) {
+	const fullSize = 64 << 20
+	server, written := streamingServer(t, func(w io.Writer) error {
+		if rw, ok := w.(*countingWriter).w.(http.ResponseWriter); ok {
+			rw.WriteHeader(http.StatusInternalServerError)
+		}
+		return writeRepeated(w, "", "a", fullSize)
+	})
+
+	metrics, err := NewFetcher().FetchMetrics(context.Background(), "test-ds-uid", server.URL, server.Client())
+
+	require.Error(t, err)
+	require.Nil(t, metrics)
+	require.Equal(t, validator.ErrCodeAPIUnavailable, validator.GetValidationError(err).Code)
+	require.Less(t, <-written, int64(fullSize))
+}
+
+func TestFetchMetrics_AtMetricCap_SucceedsAndSendsLimit(t *testing.T) {
+	var gotLimit string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotLimit = r.URL.Query().Get("limit")
+		names := make([]string, cache.MaxMetricsPerDatasource)
+		for i := range names {
+			names[i] = fmt.Sprintf("metric_%d", i)
+		}
+		require.NoError(t, json.NewEncoder(w).Encode(prometheusResponse{Status: "success", Data: names}))
+	}))
+	defer server.Close()
+
+	metrics, err := NewFetcher().FetchMetrics(context.Background(), "test-ds-uid", server.URL, server.Client())
+
+	require.NoError(t, err)
+	require.Len(t, metrics, cache.MaxMetricsPerDatasource)
+	require.Equal(t, strconv.Itoa(cache.MaxMetricsPerDatasource+1), gotLimit)
 }

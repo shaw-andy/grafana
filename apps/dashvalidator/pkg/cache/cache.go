@@ -16,7 +16,15 @@ const (
 	// DefaultMetricsCacheTTL is the default TTL for cached metrics.
 	// Providers can use this when created if they don't need custom TTL.
 	DefaultMetricsCacheTTL = 5 * time.Minute
+
+	// MaxMetricsPerDatasource bounds how many metric names a provider may return
+	// for one datasource. Each entry is held twice (slice and set) for the TTL,
+	// so an unbounded upstream list could exhaust the Grafana process memory.
+	MaxMetricsPerDatasource = 20000
 )
+
+// ErrTooManyMetrics is returned when a provider returns more than MaxMetricsPerDatasource names.
+var ErrTooManyMetrics = fmt.Errorf("datasource returned more than %d metric names", MaxMetricsPerDatasource)
 
 // cacheEntry represents a cached metrics list with expiration time.
 // The metricsSet is built eagerly alongside the slice to avoid repeated
@@ -113,6 +121,9 @@ func (c *MetricsCache) GetMetrics(ctx context.Context, orgID int64, dsType, data
 		result, err := provider.GetMetrics(ctx, datasourceUID, datasourceURL, client)
 		if err != nil {
 			return nil, err
+		}
+		if len(result.Metrics) > MaxMetricsPerDatasource {
+			return nil, ErrTooManyMetrics
 		}
 
 		// Don't cache results with zero TTL

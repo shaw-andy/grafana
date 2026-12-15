@@ -549,3 +549,23 @@ func TestMetricsCache_GetMetricsSet_ConcurrentAccess_ThreadSafe(t *testing.T) {
 	require.GreaterOrEqual(t, callCount, 2, "should have at least 2 calls (one per UID)")
 	require.LessOrEqual(t, callCount, 10, "should have at most 10 calls (cache should help)")
 }
+
+func TestMetricsCache_OversizedProviderResult_NotCached(t *testing.T) {
+	mockProv := &mockProvider{
+		metrics: make([]string, MaxMetricsPerDatasource+1),
+		ttl:     5 * time.Minute,
+	}
+	cache := setupTest(mockProv)
+
+	metrics, err := cache.GetMetrics(context.Background(), int64(1), "test", "ds-uid-1", "http://prom:9090", nil)
+	require.ErrorIs(t, err, ErrTooManyMetrics)
+	require.Nil(t, metrics)
+
+	set, err := cache.GetMetricsSet(context.Background(), int64(1), "test", "ds-uid-1", "http://prom:9090", nil)
+	require.ErrorIs(t, err, ErrTooManyMetrics)
+	require.Nil(t, set)
+
+	cache.mu.RLock()
+	defer cache.mu.RUnlock()
+	require.Empty(t, cache.entries)
+}
