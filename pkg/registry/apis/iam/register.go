@@ -191,14 +191,15 @@ func RegisterAPIService(
 		apiConfig: Config{
 			SingleOrganization: cfg.RBAC.SingleOrganization,
 		},
-		display: display.NewDisplayHandler(
-			display.NewLegacyDisplayProvider(store),   // Do legacy first
-			display.NewSearchDisplayProvider(unified), // then use search index
-		),
 		ssoLoginConfig:  sso.NewLoginConfigHandler(cfg, ssoService),
 		userPermissions: userpermissions.NewHandler(userPermissionsClient, cfg.IDUseExternalGroupsForGroupsClaim),
 		ofClient:        openfeature.NewDefaultClient(),
 	}
+	builder.display = display.NewDisplayHandler(
+		builder.hiddenUsers,
+		display.NewLegacyDisplayProvider(store),   // Do legacy first
+		display.NewSearchDisplayProvider(unified), // then use search index
+	)
 	builder.userSearchHandler = user.NewSearchHandler(tracing, builder.userSearchClient, cfg, accessClient)
 	builder.teamSearchHandler = team.NewSearchHandler(tracing, builder.teamSearchClient, accessClient)
 
@@ -249,10 +250,6 @@ func NewAPIService(
 		legacyTeamStore:         team.NewLegacyStore(store, accessClient, tracingService, nil),
 		externalGroupReconciler: legacy.NoopExternalGroupReconciler{},
 		teamBindingLegacyStore:  teambinding.NewLegacyBindingStore(store, tracingService),
-		display: display.NewDisplayHandler(
-			display.NewLegacyDisplayProvider(store),
-			// TODO: include the search client here
-		),
 		// Standalone AuthInfo already carries the selected groups claim from its signed token.
 		userPermissions:            userpermissions.NewHandler(userPermissionsClient, false),
 		tracing:                    tracingService,
@@ -347,10 +344,21 @@ func NewAPIService(
 				return authorizer.DecisionDeny, "access denied", nil
 			}),
 	}
+	builder.display = display.NewDisplayHandler(
+		builder.hiddenUsers,
+		display.NewLegacyDisplayProvider(store),
+		// TODO: include the search client here
+	)
 	for _, opt := range opts {
 		opt(builder)
 	}
 	return builder
+}
+
+// hiddenUsers returns the logins configured in users.hidden_users, from the
+// same source the user store uses to filter them.
+func (b *IdentityAccessManagementAPIBuilder) hiddenUsers(ctx context.Context) (map[string]struct{}, error) {
+	return user.NewStoreWrapper(b.cfgProvider, b.settingService).HiddenUsers(ctx)
 }
 
 func (b *IdentityAccessManagementAPIBuilder) GetGroupVersion() schema.GroupVersion {

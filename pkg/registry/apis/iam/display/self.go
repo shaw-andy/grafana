@@ -86,6 +86,13 @@ func (r *DisplayHandler) handleSelf(w http.ResponseWriter, req *http.Request) {
 	// (e.g. "user:u000000001"), so the caller identifies itself purely from context.
 	key := authInfo.GetUID()
 
+	filter, err := newHiddenFilter(ctx, r.hiddenUsers)
+	if err != nil {
+		errhttp.Write(ctx, fmt.Errorf("error loading hidden users %w", err), w) // 500
+		return
+	}
+	ctx = withHiddenFilter(ctx, filter)
+
 	for _, p := range r.resolvers {
 		partial, err := p.GetDisplayList(ctx, ns, []string{key})
 		if err != nil {

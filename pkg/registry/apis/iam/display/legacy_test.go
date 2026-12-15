@@ -31,8 +31,35 @@ func (f *fakeLegacyIdentityStore) ListDisplay(_ context.Context, ns authlib.Name
 }
 
 func TestLegacyDisplayProvider_GetDisplayList(t *testing.T) {
-	ctx := context.Background()
+	ctx := withHiddenFilter(context.Background(), &hiddenFilter{})
 	ns := authlib.NamespaceInfo{Value: "default", OrgID: 7}
+
+	t.Run("hidden logins are withheld and their keys are marked withheld", func(t *testing.T) {
+		store := &fakeLegacyIdentityStore{result: &legacy.ListUserResult{Items: []common.UserWithRole{
+			{User: user.User{UID: "u1", ID: 11, Login: "hidden"}},
+			{User: user.User{UID: "u2", ID: 12, Login: "visible"}},
+		}}}
+		filter := &hiddenFilter{
+			logins:       map[string]struct{}{"hidden": {}},
+			withheldUIDs: map[string]struct{}{},
+			withheldIDs:  map[int64]struct{}{},
+		}
+		p := NewLegacyDisplayProvider(store)
+
+		got, err := p.GetDisplayList(withHiddenFilter(context.Background(), filter), ns, []string{"11", "u2"})
+		require.NoError(t, err)
+		require.Len(t, got.Items, 1)
+		require.Equal(t, "u2", got.Items[0].Identity.Name)
+		require.True(t, filter.isWithheld("11"))
+		require.True(t, filter.isWithheld("user:u1"))
+		require.False(t, filter.isWithheld("u2"))
+	})
+
+	t.Run("missing hidden user filter is an error", func(t *testing.T) {
+		p := NewLegacyDisplayProvider(&fakeLegacyIdentityStore{result: &legacy.ListUserResult{}})
+		_, err := p.GetDisplayList(context.Background(), ns, []string{"u1"})
+		require.ErrorIs(t, err, errMissingHiddenFilter)
+	})
 
 	t.Run("empty input returns an empty list and queries the store with no keys", func(t *testing.T) {
 		store := &fakeLegacyIdentityStore{result: &legacy.ListUserResult{}}

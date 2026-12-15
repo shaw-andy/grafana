@@ -75,6 +75,11 @@ func (f *StoreWrapper) getHiddenUsers(ctx context.Context) (map[string]struct{},
 	return nil, errors.New("user store wrapper: neither cfgProvider nor settingService is configured")
 }
 
+// HiddenUsers returns the set of hidden user logins.
+func (f *StoreWrapper) HiddenUsers(ctx context.Context) (map[string]struct{}, error) {
+	return f.getHiddenUsers(ctx)
+}
+
 // AfterGet returns NotFound if the user's login is in the hidden users list
 // and the requester is not the user themselves.
 // Service identities (e.g. Zanzana) bypass hidden user filtering entirely.
