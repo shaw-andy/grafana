@@ -929,6 +929,80 @@ describe('transformSceneToSaveModel', () => {
       expect(snapshot.panels?.[4].collapsed).toEqual(true);
     });
 
+    describe('collapsed classic rows', () => {
+      const expandedQuery = 'rate(expanded_row_query_should_be_stripped[5m])';
+      const expandedDatasourceUid = 'ds-expanded-should-strip-uid';
+      const collapsedMetricsQuery = 'rate(collapsed_row_metrics_disclosure[5m])';
+      const collapsedMetricsDatasourceUid = 'ds-collapsed-metrics-uid';
+      const collapsedSql = 'SELECT collapsed_row_secret_column FROM confidential_table';
+      const collapsedSqlDatasourceUid = 'ds-collapsed-sql-uid';
+      const collapsedRepeatQuery = 'collapsed_row_repeat_disclosure';
+      const collapsedRepeatDatasourceUid = 'ds-collapsed-repeat-uid';
+      const collapsedTransformQuery = 'collapsed_row_transform_disclosure';
+      const collapsedTransformDatasourceUid = 'ds-collapsed-transform-uid';
+
+      const liveSecrets = [
+        collapsedMetricsQuery,
+        collapsedMetricsDatasourceUid,
+        collapsedSql,
+        collapsedSqlDatasourceUid,
+        collapsedRepeatQuery,
+        collapsedRepeatDatasourceUid,
+        collapsedTransformQuery,
+        collapsedTransformDatasourceUid,
+        expandedQuery,
+        expandedDatasourceUid,
+      ];
+
+      function publishClassicSnapshot(panel?: VizPanel) {
+        const scene = transformSaveModelToScene({
+          dashboard: collapsedRowQueryDashboard() as DashboardDataDTO,
+          meta: {},
+        });
+        const saveModel = transformSceneToSaveModel(scene, true);
+        return trimDashboardForSnapshot('Shared snapshot', getTimeRange({ from: 'now-6h', to: 'now' }), saveModel, panel);
+      }
+
+      it('does not publish live queries or datasource identity from a collapsed row', () => {
+        const published = publishClassicSnapshot();
+        const document = JSON.stringify(published);
+
+        expect(document).toContain('Collapsed metrics');
+        expect(document).toContain('Collapsed sql');
+        expect(document).toContain('Collapsed repeat');
+        expect(document).toContain('Collapsed transform');
+        expect(document).toContain('Expanded panel');
+
+        for (const secret of liveSecrets) {
+          expect(document).not.toContain(secret);
+        }
+      });
+
+      it('does not publish live queries when the shared snapshot is a single panel from a collapsed row', () => {
+        const scene = transformSaveModelToScene({
+          dashboard: collapsedRowQueryDashboard() as DashboardDataDTO,
+          meta: {},
+        });
+        const collapsedPanel = sceneGraph.findByKey(scene, getVizPanelKeyForPanelId(4));
+        expect(collapsedPanel).toBeInstanceOf(VizPanel);
+
+        const saveModel = transformSceneToSaveModel(scene, true);
+        const published = trimDashboardForSnapshot(
+          'Shared snapshot',
+          getTimeRange({ from: 'now-6h', to: 'now' }),
+          saveModel,
+          collapsedPanel as VizPanel
+        );
+        const document = JSON.stringify(published);
+
+        expect(document).not.toContain(collapsedMetricsQuery);
+        expect(document).not.toContain(collapsedMetricsDatasourceUid);
+        expect(document).not.toContain(collapsedSql);
+        expect(document).not.toContain(collapsedRepeatQuery);
+        expect(document).not.toContain(collapsedTransformQuery);
+      });
+    });
+
     describe('repeats', () => {
       it('handles repeated panels', async () => {
         const { scene, repeater } = buildPanelRepeaterScene({ variableQueryTime: 0, numberOfOptions: 2 });
@@ -1740,3 +1814,130 @@ describe('rowItemToSaveModel', () => {
     expect(followingRowPanel.gridPos?.y).toBe(14); // Starts after hidden header content
   });
 });
+
+function queryPanel(panel: {
+  id: number;
+  title: string;
+  x: number;
+  y: number;
+  datasourceUid: string;
+  datasourceType: string;
+  target: Record<string, unknown>;
+  repeat?: string;
+  transformations?: Array<{ id: string; options: Record<string, unknown> }>;
+}) {
+  return {
+    id: panel.id,
+    type: 'timeseries',
+    title: panel.title,
+    datasource: { type: panel.datasourceType, uid: panel.datasourceUid },
+    gridPos: { x: panel.x, y: panel.y, w: 12, h: 8 },
+    targets: [
+      {
+        refId: 'A',
+        datasource: { type: panel.datasourceType, uid: panel.datasourceUid },
+        ...panel.target,
+      },
+    ],
+    ...(panel.repeat ? { repeat: panel.repeat } : {}),
+    ...(panel.transformations ? { transformations: panel.transformations } : {}),
+  };
+}
+
+function collapsedRowQueryDashboard() {
+  return {
+    annotations: { list: [] },
+    editable: true,
+    fiscalYearStartMonth: 0,
+    graphTooltip: 0,
+    links: [],
+    panels: [
+      {
+        type: 'row',
+        id: 1,
+        title: 'Expanded row',
+        collapsed: false,
+        gridPos: { x: 0, y: 0, w: 24, h: 1 },
+        panels: [],
+      },
+      queryPanel({
+        id: 2,
+        title: 'Expanded panel',
+        x: 0,
+        y: 1,
+        datasourceUid: 'ds-expanded-should-strip-uid',
+        datasourceType: 'confidential-prom-type',
+        target: { expr: 'rate(expanded_row_query_should_be_stripped[5m])' },
+      }),
+      {
+        type: 'row',
+        id: 3,
+        title: 'Collapsed row',
+        collapsed: true,
+        gridPos: { x: 0, y: 9, w: 24, h: 1 },
+        panels: [
+          queryPanel({
+            id: 4,
+            title: 'Collapsed metrics',
+            x: 0,
+            y: 10,
+            datasourceUid: 'ds-collapsed-metrics-uid',
+            datasourceType: 'confidential-prom-type',
+            target: { expr: 'rate(collapsed_row_metrics_disclosure[5m])' },
+          }),
+          queryPanel({
+            id: 5,
+            title: 'Collapsed sql',
+            x: 12,
+            y: 10,
+            datasourceUid: 'ds-collapsed-sql-uid',
+            datasourceType: 'confidential-sql-type',
+            target: { rawSql: 'SELECT collapsed_row_secret_column FROM confidential_table' },
+          }),
+          queryPanel({
+            id: 6,
+            title: 'Collapsed repeat',
+            x: 0,
+            y: 18,
+            datasourceUid: 'ds-collapsed-repeat-uid',
+            datasourceType: 'confidential-prom-type',
+            target: { expr: 'collapsed_row_repeat_disclosure' },
+            repeat: 'server',
+          }),
+          queryPanel({
+            id: 7,
+            title: 'Collapsed transform',
+            x: 12,
+            y: 18,
+            datasourceUid: 'ds-collapsed-transform-uid',
+            datasourceType: 'confidential-prom-type',
+            target: { expr: 'collapsed_row_transform_disclosure' },
+            transformations: [{ id: 'reduce', options: {} }],
+          }),
+        ],
+      },
+    ],
+    schemaVersion: 39,
+    tags: [],
+    templating: {
+      list: [
+        {
+          name: 'server',
+          type: 'custom',
+          query: 'a,b',
+          current: { text: 'a', value: 'a' },
+          options: [
+            { text: 'a', value: 'a', selected: true },
+            { text: 'b', value: 'b', selected: false },
+          ],
+        },
+      ],
+    },
+    time: { from: 'now-6h', to: 'now' },
+    timepicker: {},
+    timezone: 'browser',
+    title: 'Collapsed row query disclosure',
+    uid: 'collapsed-row-query-disclosure',
+    version: 1,
+  };
+}
