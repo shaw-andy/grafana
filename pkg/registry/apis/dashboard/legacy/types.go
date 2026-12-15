@@ -59,6 +59,9 @@ type LibraryPanelQuery struct {
 	// Included in the continue token
 	// This is the ID from the last dashboard sent in the previous page
 	LastID int64
+
+	// Restricts the query to these library element ids
+	IDs []int64
 }
 
 type DashboardAccessor interface {

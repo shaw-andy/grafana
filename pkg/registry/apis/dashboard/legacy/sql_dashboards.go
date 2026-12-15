@@ -635,13 +635,13 @@ func (a *dashboardSqlAccess) GetLibraryPanels(ctx context.Context, query Library
 	ctx, span := tracer.Start(ctx, "legacy.dashboardSqlAccess.GetLibraryPanels")
 	defer span.End()
 
-	limit := int(query.Limit)
-	// Access control is evaluated after reading SQL rows, so stream all remaining
-	// candidates until we find one more readable item than the requested page.
-	query.Limit = 0
 	if query.OrgID == 0 {
 		return nil, fmt.Errorf("expected non zero orgID")
 	}
+	if query.Limit < 1 {
+		return nil, fmt.Errorf("expected positive limit")
+	}
+	limit := int(query.Limit)
 
 	user, err := identity.GetRequester(ctx)
 	if err != nil {
@@ -653,31 +653,30 @@ func (a *dashboardSqlAccess) GetLibraryPanels(ctx context.Context, query Library
 		return nil, err
 	}
 
-	req := newLibraryQueryReq(helper, &query)
-	rawQuery, err := sqltemplate.Execute(sqlQueryPanels, req)
-	if err != nil {
-		return nil, fmt.Errorf("execute template %q: %w", sqlQueryPanels.Name(), err)
+	// Access control is evaluated in process, so first scan only the columns the
+	// check needs, with a bounded number of rows, and load models only for the
+	// rows the caller is allowed to read.
+	idQuery := LibraryPanelQuery{
+		OrgID:  query.OrgID,
+		UID:    query.UID,
+		LastID: query.LastID,
+		Limit:  query.Limit + libraryPanelListScanBudget,
 	}
-
-	rows, err := a.executeQuery(ctx, helper, rawQuery, req.GetArgs()...)
-	defer func() {
-		if rows != nil {
-			_ = rows.Close()
-		}
-	}()
+	readable, cont, err := a.findReadableLibraryPanels(ctx, helper, idQuery, limit, func(uid string) (bool, error) {
+		return a.accessControl.Evaluate(ctx, user, accesscontrol.EvalPermission(
+			libraryelements.ActionLibraryPanelsRead,
+			libraryelements.ScopeLibraryPanelsProvider.GetResourceScopeUID(uid),
+		))
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	res, err := collectLibraryPanelPage(rows, limit, func(item dashboardV0.LibraryPanel) (bool, error) {
-		return a.accessControl.Evaluate(ctx, user, accesscontrol.EvalPermission(
-			libraryelements.ActionLibraryPanelsRead,
-			libraryelements.ScopeLibraryPanelsProvider.GetResourceScopeUID(item.Name),
-		))
-	})
+	res, err := a.loadLibraryPanels(ctx, helper, query.OrgID, readable)
 	if err != nil {
 		return res, err
 	}
+	res.Continue = cont
 	if query.UID == "" {
 		rv, err := helper.GetResourceVersion(ctx, "library_element", "updated")
 		if err == nil {
@@ -687,13 +686,120 @@ func (a *dashboardSqlAccess) GetLibraryPanels(ctx context.Context, query Library
 	return res, nil
 }
 
-func collectLibraryPanelPage(
+const (
+	// Extra rows, beyond the requested page size, that one list request may
+	// scan for permission checks before it stops and returns a continue token.
+	libraryPanelListScanBudget = 1000
+	// Max ids bound into a single model query, kept below database parameter limits.
+	libraryPanelLoadBatchSize = 500
+)
+
+type libraryPanelRef struct {
+	ID  int64
+	UID string
+}
+
+func (a *dashboardSqlAccess) findReadableLibraryPanels(
+	ctx context.Context,
+	helper *legacysql.LegacyDatabaseHelper,
+	query LibraryPanelQuery,
+	limit int,
+	evaluate func(uid string) (bool, error),
+) ([]libraryPanelRef, string, error) {
+	req := newLibraryQueryReq(helper, &query)
+	rawQuery, err := sqltemplate.Execute(sqlQueryPanelIDs, req)
+	if err != nil {
+		return nil, "", fmt.Errorf("execute template %q: %w", sqlQueryPanelIDs.Name(), err)
+	}
+
+	rows, err := a.executeQuery(ctx, helper, rawQuery, req.GetArgs()...)
+	defer func() {
+		if rows != nil {
+			_ = rows.Close()
+		}
+	}()
+	if err != nil {
+		return nil, "", err
+	}
+	return collectReadableLibraryPanels(rows, limit, int(query.Limit), evaluate)
+}
+
+// collectReadableLibraryPanels returns up to limit readable rows. It reads at
+// most scanBudget rows; when the budget runs out before the table does, the
+// continue token resumes after the last scanned row.
+func collectReadableLibraryPanels(
 	rows *sql.Rows,
 	limit int,
-	evaluate func(dashboardV0.LibraryPanel) (bool, error),
+	scanBudget int,
+	evaluate func(uid string) (bool, error),
+) ([]libraryPanelRef, string, error) {
+	var readable []libraryPanelRef
+	scanned := 0
+	var lastScannedID int64
+	for rows.Next() {
+		ref := libraryPanelRef{}
+		if err := rows.Scan(&ref.ID, &ref.UID); err != nil {
+			return nil, "", err
+		}
+		scanned++
+
+		ok, err := evaluate(ref.UID)
+		if err == nil && ok {
+			if len(readable) >= limit {
+				return readable, strconv.FormatInt(readable[len(readable)-1].ID, 10), nil
+			}
+			readable = append(readable, ref)
+		}
+		lastScannedID = ref.ID
+
+		if scanned >= scanBudget {
+			return readable, strconv.FormatInt(lastScannedID, 10), rows.Err()
+		}
+	}
+	return readable, "", rows.Err()
+}
+
+func (a *dashboardSqlAccess) loadLibraryPanels(
+	ctx context.Context,
+	helper *legacysql.LegacyDatabaseHelper,
+	orgID int64,
+	refs []libraryPanelRef,
 ) (*dashboardV0.LibraryPanelList, error) {
 	res := &dashboardV0.LibraryPanelList{}
-	var lastReturnedID int64
+	for start := 0; start < len(refs); start += libraryPanelLoadBatchSize {
+		batch := refs[start:min(start+libraryPanelLoadBatchSize, len(refs))]
+		authorized := make(map[int64]string, len(batch))
+		ids := make([]int64, 0, len(batch))
+		for _, ref := range batch {
+			authorized[ref.ID] = ref.UID
+			ids = append(ids, ref.ID)
+		}
+
+		query := LibraryPanelQuery{OrgID: orgID, IDs: ids, Limit: int64(len(ids))}
+		req := newLibraryQueryReq(helper, &query)
+		rawQuery, err := sqltemplate.Execute(sqlQueryPanels, req)
+		if err != nil {
+			return res, fmt.Errorf("execute template %q: %w", sqlQueryPanels.Name(), err)
+		}
+		rows, err := a.executeQuery(ctx, helper, rawQuery, req.GetArgs()...)
+		if err != nil {
+			if rows != nil {
+				_ = rows.Close()
+			}
+			return res, err
+		}
+		err = collectLibraryPanels(rows, authorized, res)
+		_ = rows.Close()
+		if err != nil {
+			return res, err
+		}
+	}
+	return res, nil
+}
+
+// collectLibraryPanels appends rows whose uid still matches the uid that was
+// authorized for that id.
+func collectLibraryPanels(rows *sql.Rows, authorized map[int64]string, res *dashboardV0.LibraryPanelList) error {
 	for rows.Next() {
 		p := panel{}
 		err := rows.Scan(&p.ID, &p.UID, &p.FolderUID,
@@ -702,27 +808,19 @@ func collectLibraryPanelPage(
 			&p.Name, &p.Type, &p.Description, &p.Model, &p.Version,
 		)
 		if err != nil {
-			return res, err
+			return err
+		}
+		if uid, ok := authorized[p.ID]; !ok || uid != p.UID {
+			continue
 		}
 
 		item, err := parseLibraryPanelRow(p)
 		if err != nil {
-			return res, err
-		}
-
-		ok, err := evaluate(item)
-		if err != nil || !ok {
-			continue
-		}
-
-		if limit > 0 && len(res.Items) >= limit {
-			res.Continue = strconv.FormatInt(lastReturnedID, 10)
-			break
+			return err
 		}
 		res.Items = append(res.Items, item)
-		lastReturnedID = p.ID
 	}
-	return res, rows.Err()
+	return rows.Err()
 }
 
 func parseLibraryPanelRow(p panel) (dashboardV0.LibraryPanel, error) {

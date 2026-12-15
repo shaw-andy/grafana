@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,7 +405,53 @@ func TestParseLibraryPanelRow(t *testing.T) {
 	})
 }
 
-func TestCollectLibraryPanelPagePaginatesReadableItems(t *testing.T) {
+func TestCollectReadableLibraryPanels(t *testing.T) {
+	query := func(t *testing.T, ids ...int64) *sql.Rows {
+		t.Helper()
+		mockDB, mockDBController, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = mockDB.Close() })
+		rows := sqlmock.NewRows([]string{"id", "uid"})
+		for _, id := range ids {
+			uid := fmt.Sprintf("panel-%d", id)
+			if id%2 == 1 {
+				uid = fmt.Sprintf("denied-%d", id)
+			}
+			rows.AddRow(id, uid)
+		}
+		mockDBController.ExpectQuery("SELECT").WillReturnRows(rows)
+		sqlRows, err := mockDB.Query("SELECT")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlRows.Close() })
+		return sqlRows
+	}
+	evaluate := func(uid string) (bool, error) {
+		return !strings.HasPrefix(uid, "denied"), nil
+	}
+
+	t.Run("paginates readable items", func(t *testing.T) {
+		refs, cont, err := collectReadableLibraryPanels(query(t, 5, 4, 3, 2, 1), 1, 100, evaluate)
+		require.NoError(t, err)
+		require.Equal(t, []libraryPanelRef{{ID: 4, UID: "panel-4"}}, refs)
+		require.Equal(t, "4", cont)
+	})
+
+	t.Run("returns all readable items when the table ends", func(t *testing.T) {
+		refs, cont, err := collectReadableLibraryPanels(query(t, 5, 4, 3, 2, 1), 10, 100, evaluate)
+		require.NoError(t, err)
+		require.Equal(t, []libraryPanelRef{{ID: 4, UID: "panel-4"}, {ID: 2, UID: "panel-2"}}, refs)
+		require.Empty(t, cont)
+	})
+
+	t.Run("stops at the scan budget with a continue token", func(t *testing.T) {
+		refs, cont, err := collectReadableLibraryPanels(query(t, 9, 7, 5, 3, 2, 1), 1, 3, evaluate)
+		require.NoError(t, err)
+		require.Empty(t, refs)
+		require.Equal(t, "5", cont)
+	})
+}
+
+func TestCollectLibraryPanelsSkipsRowsThatChangedSinceAuthorization(t *testing.T) {
 	mockDB, mockDBController, err := sqlmock.New()
 	require.NoError(t, err)
 	defer mockDB.Close() // nolint:errcheck
@@ -416,23 +463,21 @@ func TestCollectLibraryPanelPagePaginatesReadableItems(t *testing.T) {
 	now := time.Now()
 	model := []byte(`{"type":"text","title":"Panel","options":{},"fieldConfig":{}}`)
 	rows := sqlmock.NewRows(columns).
-		AddRow(3, "denied", "", now, nil, now, nil, "Denied", "text", "", model, 1).
-		AddRow(2, "first-readable", "", now, nil, now, nil, "First", "text", "", model, 1).
-		AddRow(1, "second-readable", "", now, nil, now, nil, "Second", "text", "", model, 1)
+		AddRow(3, "not-authorized", "", now, nil, now, nil, "Other", "text", "", model, 1).
+		AddRow(2, "replaced", "", now, nil, now, nil, "Replaced", "text", "", model, 1).
+		AddRow(1, "readable", "", now, nil, now, nil, "Readable", "text", "", model, 1)
 	mockDBController.ExpectQuery("SELECT").WillReturnRows(rows)
 
 	sqlRows, err := mockDB.Query("SELECT")
 	require.NoError(t, err)
 	defer sqlRows.Close() // nolint:errcheck
 
-	page, err := collectLibraryPanelPage(sqlRows, 1, func(item dashboardV0.LibraryPanel) (bool, error) {
-		return item.Name != "denied", nil
-	})
+	res := &dashboardV0.LibraryPanelList{}
+	err = collectLibraryPanels(sqlRows, map[int64]string{2: "original", 1: "readable"}, res)
 
 	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
-	require.Equal(t, "first-readable", page.Items[0].Name)
-	require.Equal(t, "2", page.Continue)
+	require.Len(t, res.Items, 1)
+	require.Equal(t, "readable", res.Items[0].Name)
 	require.NoError(t, mockDBController.ExpectationsWereMet())
 }
 

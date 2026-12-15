@@ -34,6 +34,8 @@ var (
 	_ rest.Storage              = (*LibraryPanelStore)(nil)
 )
 
+const maxLibraryPanelListLimit = 1000
+
 type LibraryPanelStore struct {
 	Access       legacy.DashboardAccessor
 	ResourceInfo utils.ResourceInfo
@@ -183,6 +185,10 @@ func (s *LibraryPanelStore) List(ctx context.Context, options *internalversion.L
 	}
 	if query.Limit < 1 {
 		query.Limit = 25
+	}
+	// Fewer items than requested plus a continue token is valid list behavior.
+	if query.Limit > maxLibraryPanelListLimit {
+		query.Limit = maxLibraryPanelListLimit
 	}
 	return s.Access.GetLibraryPanels(ctx, query)
 }

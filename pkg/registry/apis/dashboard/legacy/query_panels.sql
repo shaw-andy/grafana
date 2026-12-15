@@ -12,6 +12,9 @@ SELECT p.id, p.uid, p.folder_uid,
   {{ if .Query.UID }}
     AND p.uid = {{ .Arg .Query.UID }}
   {{ end }}
+  {{ if .Query.IDs }}
+    AND p.id IN ({{ .ArgList .Query.IDs }})
+  {{ end }}
   ORDER BY p.id DESC
   {{ if .Query.Limit }}
   LIMIT {{ .Arg .Query.Limit }}

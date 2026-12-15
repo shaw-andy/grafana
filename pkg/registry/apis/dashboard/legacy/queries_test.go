@@ -153,6 +153,39 @@ func TestDashboardQueries(t *testing.T) {
 						UID:   "xyz",
 					}),
 				},
+				{
+					Name: "ids",
+					Data: getLibraryQuery(&LibraryPanelQuery{
+						OrgID: 1,
+						IDs:   []int64{7, 3},
+						Limit: 2,
+					}),
+				},
+			},
+			sqlQueryPanelIDs: {
+				{
+					Name: "list",
+					Data: getLibraryQuery(&LibraryPanelQuery{
+						OrgID: 1,
+						Limit: 1001,
+					}),
+				},
+				{
+					Name: "list_page_two",
+					Data: getLibraryQuery(&LibraryPanelQuery{
+						OrgID:  1,
+						LastID: 4,
+						Limit:  1001,
+					}),
+				},
+				{
+					Name: "get_uid",
+					Data: getLibraryQuery(&LibraryPanelQuery{
+						OrgID: 1,
+						UID:   "xyz",
+						Limit: 1001,
+					}),
+				},
 			},
 		},
 	})
