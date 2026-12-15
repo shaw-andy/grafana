@@ -527,13 +527,37 @@ func (s *Service) getCachedTeamsPermissions(ctx context.Context, user identity.R
 	if len(miss) > 0 {
 		span.AddEvent("cache miss")
 		metrics.MAccessPermissionsCacheUsage.WithLabelValues(accesscontrol.CacheMiss).Inc()
-		teamsPermissions, err := s.getTeamsPermissions(ctx, miss, orgID)
+
+		// Hold the per-team locks across the read and the cache write so that a
+		// ClearTeamPermissionCache issued after a permission write cannot run between
+		// a stale read and the Set, which would put the old grants back in the cache.
+		// Locks are taken in ascending team ID order to avoid deadlocks.
+		lockOrder := slices.Clone(miss)
+		slices.Sort(lockOrder)
+		lockOrder = slices.Compact(lockOrder)
+		unlocks := make([]func(), 0, len(lockOrder))
+		for _, teamID := range lockOrder {
+			unlocks = append(unlocks, s.cache.Lock(accesscontrol.GetTeamPermissionCacheKey(teamID, orgID)))
+		}
+		defer func() {
+			for i := len(unlocks) - 1; i >= 0; i-- {
+				unlocks[i]()
+			}
+		}()
+
+		teamsPermissions, err := s.getTeamsPermissions(ctx, lockOrder, orgID)
 		span.SetAttributes(attribute.Int("num_permissions_fetched", len(teamsPermissions)))
 		if err != nil {
 			return nil, err
 		}
 
-		for teamID, teamPermissions := range teamsPermissions {
+		// Teams without any grant are absent from the result; cache an empty list for
+		// them so a full revocation replaces a previously cached allow.
+		for _, teamID := range lockOrder {
+			teamPermissions := teamsPermissions[teamID]
+			if teamPermissions == nil {
+				teamPermissions = []accesscontrol.Permission{}
+			}
 			key := accesscontrol.GetTeamPermissionCacheKey(teamID, orgID)
 			s.cache.Set(key, teamPermissions, cacheTTL)
 			permissions = append(permissions, teamPermissions...)
@@ -548,6 +572,10 @@ func (s *Service) ClearUserPermissionCache(user identity.Requester) {
 	s.cache.ExclusiveDelete(accesscontrol.GetZanzanaUserPermissionCacheKey(user))
 }
 
+func (s *Service) ClearTeamPermissionCache(orgID, teamID int64) {
+	s.cache.ExclusiveDelete(accesscontrol.GetTeamPermissionCacheKey(teamID, orgID))
+}
+
 func (s *Service) DeleteUserPermissions(ctx context.Context, orgID int64, userID int64) error {
 	ctx, span := tracer.Start(ctx, "accesscontrol.acimpl.DeleteUserPermissions")
 	defer span.End()
@@ -559,7 +587,11 @@ func (s *Service) DeleteTeamPermissions(ctx context.Context, orgID int64, teamID
 	ctx, span := tracer.Start(ctx, "accesscontrol.acimpl.DeleteTeamPermissions")
 	defer span.End()
 
-	return s.store.DeleteTeamPermissions(ctx, orgID, teamID)
+	if err := s.store.DeleteTeamPermissions(ctx, orgID, teamID); err != nil {
+		return err
+	}
+	s.ClearTeamPermissionCache(orgID, teamID)
+	return nil
 }
 
 // DeclareFixedRoles allow the caller to declare, to the service, fixed roles and their assignments

@@ -341,7 +341,7 @@ func (s *Service) SetTeamPermission(ctx context.Context, orgID, teamID int64, re
 		}
 	}
 
-	return s.store.SetTeamResourcePermission(ctx, orgID, teamID, SetResourcePermissionCommand{
+	result, err := s.store.SetTeamResourcePermission(ctx, orgID, teamID, SetResourcePermissionCommand{
 		Actions:           actions,
 		Permission:        permission,
 		Resource:          s.scopeResource(),
@@ -349,6 +349,13 @@ func (s *Service) SetTeamPermission(ctx context.Context, orgID, teamID int64, re
 		ResourceAttribute: s.options.ResourceAttribute,
 		DatasourceType:    datasourceType,
 	}, s.options.OnSetTeam)
+	if err != nil {
+		return nil, err
+	}
+
+	s.service.ClearTeamPermissionCache(orgID, teamID)
+
+	return result, nil
 }
 
 func (s *Service) SetBuiltInRolePermission(ctx context.Context, orgID int64, builtInRole, resourceID, permission string) (*accesscontrol.ResourcePermission, error) {
@@ -459,7 +466,7 @@ func (s *Service) SetPermissions(
 				metrics.MAccessResourcePermissionsBackend.WithLabelValues("k8s", "set_bulk", s.options.Resource, "error").Inc()
 				return nil, k8sErr
 			}
-			s.clearUserPermissionCaches(orgID, commands)
+			s.clearPermissionCaches(orgID, commands)
 			return []accesscontrol.ResourcePermission{}, nil
 		}
 		if k8sErr != nil {
@@ -487,19 +494,24 @@ func (s *Service) SetPermissions(
 		return nil, err
 	}
 
-	s.clearUserPermissionCaches(orgID, commands)
+	s.clearPermissionCaches(orgID, commands)
 
 	return result, nil
 }
 
-// clearUserPermissionCaches clears the permission cache of every user assigned by
-// the given commands.
-func (s *Service) clearUserPermissionCaches(orgID int64, commands []accesscontrol.SetResourcePermissionCommand) {
+// clearPermissionCaches clears the permission cache of every user and team
+// assigned by the given commands.
+func (s *Service) clearPermissionCaches(orgID int64, commands []accesscontrol.SetResourcePermissionCommand) {
 	clearedUsers := make(map[int64]bool)
+	clearedTeams := make(map[int64]bool)
 	for _, cmd := range commands {
 		if cmd.UserID != 0 && !clearedUsers[cmd.UserID] {
 			s.clearUserPermissionCache(orgID, cmd.UserID)
 			clearedUsers[cmd.UserID] = true
+		}
+		if cmd.TeamID != 0 && !clearedTeams[cmd.TeamID] {
+			s.service.ClearTeamPermissionCache(orgID, cmd.TeamID)
+			clearedTeams[cmd.TeamID] = true
 		}
 	}
 }
