@@ -148,11 +148,13 @@ export class ShareSnapshot extends PureComponent<Props, State> {
     // Remove links
     dash.links = [];
 
-    // remove panel queries & links
+    // remove panel queries & links, including panels nested inside collapsed rows
     dash.panels.forEach((panel) => {
-      panel.targets = [];
-      panel.links = [];
-      panel.datasource = null;
+      for (const p of [panel, ...(panel.panels ?? [])]) {
+        p.targets = [];
+        p.links = [];
+        p.datasource = null;
+      }
     });
 
     // remove annotation queries
