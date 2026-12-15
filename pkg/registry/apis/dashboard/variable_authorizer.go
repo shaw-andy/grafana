@@ -98,11 +98,14 @@ func newVariableAuthorizer(accessControl ac.AccessControl, fallback authorizer.A
 		})
 }
 
-// variableFolderScope returns the folders:uid scope used for variable mutation
-// checks. Empty folder UID (stack-wide/root) maps to the general folder.
+// variableFolderScope returns the folder scope used for variable mutation
+// checks. A variable without a folder is organization-wide and applies to
+// dashboards in every folder, so it requires the all-folders grant. Edit on the
+// general folder also stores variables:* on folders:uid:general, which must
+// only cover variables annotated with that folder.
 func variableFolderScope(folderUID string) string {
 	if folderUID == "" {
-		folderUID = ac.GeneralFolderUID
+		return folder.ScopeFoldersAll
 	}
 	return folder.ScopeFoldersProvider.GetResourceScopeUID(folderUID)
 }

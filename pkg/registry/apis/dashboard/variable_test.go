@@ -71,13 +71,12 @@ func TestValidateVariable(t *testing.T) {
 }
 
 func TestDashboardsAPIBuilderValidateVariable(t *testing.T) {
-	generalScope := folder.ScopeFoldersProvider.GetResourceScopeUID(accesscontrol.GeneralFolderUID)
 	builder := &DashboardsAPIBuilder{accessControl: acimpl.ProvideAccessControl(featuremgmt.WithFeatures())}
 	v := newCustomVariable("region", "region")
 	ctx := identity.WithRequester(context.Background(), &identity.StaticRequester{
 		OrgID: 1,
 		Permissions: map[int64]map[string][]string{
-			1: {ActionVariablesCreate: {generalScope}},
+			1: {ActionVariablesCreate: {folder.ScopeFoldersAll}},
 		},
 	})
 
@@ -279,13 +278,15 @@ func TestVariableMutationPermissionsStackWide(t *testing.T) {
 		op       admission.Operation
 		expected bool
 	}{
-		{name: "root writer can create global", perms: map[string][]string{ActionVariablesCreate: {generalScope}}, op: admission.Create, expected: true},
+		{name: "general folder writer cannot create global", perms: map[string][]string{ActionVariablesCreate: {generalScope}}, op: admission.Create, expected: false},
 		{name: "all-folders writer can create global", perms: map[string][]string{ActionVariablesCreate: {folder.ScopeFoldersAll}}, op: admission.Create, expected: true},
 		{name: "reader cannot create global", perms: map[string][]string{ActionVariablesRead: {generalScope}}, op: admission.Create, expected: false},
 		{name: "no perms cannot create global", perms: map[string][]string{}, op: admission.Create, expected: false},
-		{name: "root writer can update global", perms: map[string][]string{ActionVariablesWrite: {generalScope}}, op: admission.Update, expected: true},
+		{name: "general folder writer cannot update global", perms: map[string][]string{ActionVariablesWrite: {generalScope}}, op: admission.Update, expected: false},
+		{name: "all-folders writer can update global", perms: map[string][]string{ActionVariablesWrite: {folder.ScopeFoldersAll}}, op: admission.Update, expected: true},
 		{name: "reader cannot update global", perms: map[string][]string{ActionVariablesRead: {generalScope}}, op: admission.Update, expected: false},
-		{name: "root writer can delete global", perms: map[string][]string{ActionVariablesDelete: {generalScope}}, op: admission.Delete, expected: true},
+		{name: "general folder writer cannot delete global", perms: map[string][]string{ActionVariablesDelete: {generalScope}}, op: admission.Delete, expected: false},
+		{name: "all-folders writer can delete global", perms: map[string][]string{ActionVariablesDelete: {folder.ScopeFoldersAll}}, op: admission.Delete, expected: true},
 		{name: "reader cannot delete global", perms: map[string][]string{ActionVariablesRead: {generalScope}}, op: admission.Delete, expected: false},
 	}
 
@@ -343,7 +344,7 @@ func TestVariableMutationPermissionsStandaloneAccessClient(t *testing.T) {
 			Namespace: "stacks-1",
 			Name:      newVariable.GetName(),
 		}, gotRequest)
-		require.Equal(t, accesscontrol.GeneralFolderUID, gotFolder)
+		require.Equal(t, "*", gotFolder)
 	})
 
 	t.Run("allowed Check admits create", func(t *testing.T) {
@@ -359,7 +360,7 @@ func TestVariableMutationPermissionsStandaloneAccessClient(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("empty folder maps to general", func(t *testing.T) {
+	t.Run("empty folder requires all folders", func(t *testing.T) {
 		var gotFolder string
 		builder := &DashboardsAPIBuilder{
 			accessClient: &recordingAccessClient{
@@ -372,7 +373,7 @@ func TestVariableMutationPermissionsStandaloneAccessClient(t *testing.T) {
 
 		err := builder.Validate(identity.WithRequester(context.Background(), requester), buildVariableAttributesForOp(admission.Update, newVariable, oldVariable), nil)
 		require.NoError(t, err)
-		require.Equal(t, accesscontrol.GeneralFolderUID, gotFolder)
+		require.Equal(t, "*", gotFolder)
 	})
 
 	t.Run("folder-scoped create uses VerbCreate and folder UID", func(t *testing.T) {

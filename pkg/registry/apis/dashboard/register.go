@@ -847,7 +847,7 @@ func (b *DashboardsAPIBuilder) validateVariableDelete(ctx context.Context, a adm
 }
 
 // validateVariableMutationPermissions authorizes variable create/update/delete via
-// variables:* RBAC actions scoped to the target folder (general/root when empty).
+// variables:* RBAC actions scoped to the target folder (all folders when empty).
 // Embedded Grafana uses classic Evaluate. Standalone uses accessClient.Check
 // (same pattern as library panels); user variables:* still map through the
 // authz mapper.
@@ -884,9 +884,11 @@ func (b *DashboardsAPIBuilder) validateVariableMutationPermissions(ctx context.C
 		return apierrors.NewForbidden(dashv2beta1.VariableResourceInfo.GroupResource(), "", fmt.Errorf("unsupported action %s", action))
 	}
 
+	// Organization-wide variables need access to every folder; the authz
+	// service would otherwise map an empty folder to the general folder.
 	checkFolder := folderUID
 	if checkFolder == "" {
-		checkFolder = accesscontrol.GeneralFolderUID
+		checkFolder = "*"
 	}
 
 	gvr := dashv2beta1.VariableResourceInfo.GroupVersionResource()
