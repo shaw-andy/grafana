@@ -25,6 +25,9 @@ import (
 	"github.com/grafana/grafana/pkg/services/live/model"
 )
 
+// maxWatchesPerUser bounds how many distinct watch channels one user can hold open at once.
+const maxWatchesPerUser = 32
+
 // WatchRunner will start a watch task and broadcast results
 type WatchRunner struct {
 	publisher      model.ChannelPublisher
@@ -32,6 +35,7 @@ type WatchRunner struct {
 
 	watchingMu sync.Mutex
 	watching   map[string]*watcher
+	perUser    map[string]int
 }
 
 func NewWatchRunner(publisher model.ChannelPublisher, configProvider apiserver.RestConfigProvider) *WatchRunner {
@@ -39,6 +43,7 @@ func NewWatchRunner(publisher model.ChannelPublisher, configProvider apiserver.R
 		publisher:      publisher,
 		configProvider: configProvider,
 		watching:       make(map[string]*watcher),
+		perUser:        make(map[string]int),
 	}
 }
 
@@ -49,7 +54,10 @@ func (b *WatchRunner) GetHandlerForPath(_ string) (model.ChannelHandler, error) 
 // Valid paths look like: {version}/{resource}[={name}]/{user.uid}
 // * v0alpha1/dashboards/u12345
 // * v0alpha1/dashboards=ABCD/u12345
-func (b *WatchRunner) OnSubscribe(_ context.Context, u identity.Requester, e model.SubscribeEvent) (model.SubscribeReply, backend.SubscribeStreamStatus, error) {
+//
+// The watch stays open only while at least one subscription is alive: each
+// subscriber is released when its context is canceled (unsubscribe or disconnect).
+func (b *WatchRunner) OnSubscribe(ctx context.Context, u identity.Requester, e model.SubscribeEvent) (model.SubscribeReply, backend.SubscribeStreamStatus, error) {
 	// To make sure we do not share resources across users, include the UID in the path
 	userID := u.GetIdentifier()
 	if u.GetIdentityType() == types.TypeAnonymous {
@@ -60,17 +68,23 @@ func (b *WatchRunner) OnSubscribe(_ context.Context, u identity.Requester, e mod
 	if !strings.HasSuffix(e.Path, userID) {
 		return model.SubscribeReply{}, backend.SubscribeStreamStatusPermissionDenied, fmt.Errorf("path must end with user uid (%s)", userID)
 	}
+	if ctx.Err() != nil {
+		return model.SubscribeReply{}, backend.SubscribeStreamStatusNotFound, ctx.Err()
+	}
+
+	reply := model.SubscribeReply{
+		JoinLeave: false,
+		Presence:  false,
+		Recover:   false,
+	}
 
 	b.watchingMu.Lock()
 	defer b.watchingMu.Unlock()
 
-	current, ok := b.watching[e.Channel]
-	if ok && !current.done {
-		return model.SubscribeReply{
-			JoinLeave: false,
-			Presence:  false,
-			Recover:   false,
-		}, backend.SubscribeStreamStatusOK, nil
+	if current, ok := b.watching[e.Channel]; ok {
+		current.subscribers++
+		b.releaseWhenDone(ctx, current)
+		return reply, backend.SubscribeStreamStatusOK, nil
 	}
 
 	// Try to start a watcher for this request
@@ -85,16 +99,25 @@ func (b *WatchRunner) OnSubscribe(_ context.Context, u identity.Requester, e mod
 			fmt.Errorf("watching provisioned resources is OK allowed (for now)")
 	}
 
+	userKey := u.GetNamespace() + "/" + userID
+	if b.perUser[userKey] >= maxWatchesPerUser {
+		return model.SubscribeReply{}, backend.SubscribeStreamStatusPermissionDenied,
+			fmt.Errorf("too many active watches (max %d)", maxWatchesPerUser)
+	}
+
 	// doesn't matter what GetRestConfig sees for context, matters for watch below
 	cfg, err := b.configProvider.GetRestConfig(context.Background())
 	if err != nil {
 		return model.SubscribeReply{}, backend.SubscribeStreamStatusNotFound, err
 	}
 
+	// The watch is shared by every subscriber of this channel, so it must not be bound
+	// to a single subscriber's context; it is canceled when the last subscriber leaves.
 	// add user to both requester and authInfo context keys, older implementations are still using requester
-	ctx := identity.WithRequester(types.WithAuthInfo(context.Background(), u), u)
+	watchCtx, cancel := context.WithCancel(identity.WithRequester(types.WithAuthInfo(context.Background(), u), u))
 	uclient, err := dynamic.NewForConfig(cfg)
 	if err != nil {
+		cancel()
 		return model.SubscribeReply{}, backend.SubscribeStreamStatusNotFound, err
 	}
 	client := uclient.Resource(gvr).Namespace(u.GetNamespace())
@@ -114,26 +137,63 @@ func (b *WatchRunner) OnSubscribe(_ context.Context, u identity.Requester, e mod
 		}
 	}
 
-	watch, err := client.Watch(ctx, opts)
+	watch, err := client.Watch(watchCtx, opts)
 	if err != nil {
+		cancel()
 		return model.SubscribeReply{}, backend.SubscribeStreamStatusNotFound, err
 	}
 
-	current = &watcher{
-		ns:        u.GetNamespace(),
-		channel:   e.Channel,
-		publisher: b.publisher,
-		watch:     watch,
+	current := &watcher{
+		ns:          u.GetNamespace(),
+		channel:     e.Channel,
+		userKey:     userKey,
+		publisher:   b.publisher,
+		watch:       watch,
+		ctx:         watchCtx,
+		cancel:      cancel,
+		subscribers: 1,
 	}
 
 	b.watching[e.Channel] = current
-	go current.run(ctx)
+	b.perUser[userKey]++
+	go func() {
+		current.run(watchCtx)
+		b.watchingMu.Lock()
+		b.removeLocked(current)
+		b.watchingMu.Unlock()
+	}()
+	b.releaseWhenDone(ctx, current)
 
-	return model.SubscribeReply{
-		JoinLeave: false, // need unsubscribe envents
-		Presence:  false,
-		Recover:   false,
-	}, backend.SubscribeStreamStatusOK, nil
+	return reply, backend.SubscribeStreamStatusOK, nil
+}
+
+// releaseWhenDone drops one subscriber from w when subCtx ends. Must be called with watchingMu held.
+func (b *WatchRunner) releaseWhenDone(subCtx context.Context, w *watcher) {
+	go func() {
+		select {
+		case <-subCtx.Done():
+			b.watchingMu.Lock()
+			defer b.watchingMu.Unlock()
+			w.subscribers--
+			if w.subscribers <= 0 {
+				b.removeLocked(w)
+			}
+		case <-w.ctx.Done():
+		}
+	}()
+}
+
+// removeLocked stops w and forgets it. Must be called with watchingMu held.
+func (b *WatchRunner) removeLocked(w *watcher) {
+	w.cancel()
+	if b.watching[w.channel] != w {
+		return
+	}
+	delete(b.watching, w.channel)
+	b.perUser[w.userKey]--
+	if b.perUser[w.userKey] <= 0 {
+		delete(b.perUser, w.userKey)
+	}
 }
 
 func parseWatchRequest(channel string, user string) (gvr schema.GroupVersionResource, name string, err error) {
@@ -168,11 +228,14 @@ func (b *WatchRunner) OnPublish(_ context.Context, u identity.Requester, e model
 }
 
 type watcher struct {
-	ns        string
-	channel   string
-	publisher model.ChannelPublisher
-	done      bool
-	watch     watch.Interface
+	ns          string
+	channel     string
+	userKey     string
+	publisher   model.ChannelPublisher
+	watch       watch.Interface
+	ctx         context.Context
+	cancel      context.CancelFunc
+	subscribers int
 }
 
 func (b *watcher) run(ctx context.Context) {
@@ -185,15 +248,13 @@ func (b *watcher) run(ctx context.Context) {
 		case <-ctx.Done():
 			logger.Info("context done", "channel", b.channel)
 			b.watch.Stop()
-			b.done = true
 			return
 
 		// Each watch event
 		case event, ok := <-ch:
 			if !ok {
 				logger.Info("watch stream broken", "channel", b.channel)
-				b.watch.Stop()
-				b.done = true // will force reconnect from the frontend
+				b.watch.Stop() // will force reconnect from the frontend
 				return
 			}
 
@@ -206,8 +267,7 @@ func (b *watcher) run(ctx context.Context) {
 			err = b.publisher(b.ns, b.channel, data)
 			if err != nil {
 				logger.Error("publish error", "channel", b.channel, "err", err)
-				b.watch.Stop()
-				b.done = true // will force reconnect from the frontend
+				b.watch.Stop() // will force reconnect from the frontend
 				continue
 			}
 		}
