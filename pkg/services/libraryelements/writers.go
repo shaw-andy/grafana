@@ -3,6 +3,7 @@ package libraryelements
 import (
 	"bytes"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,30 @@ func writeParamSelectorSQL(builder *db.SQLBuilder, params ...Pair) {
 	if len(params) > 0 {
 		conditionString, paramValues := selectLibraryElementByParam(params)
 		builder.Write(conditionString, paramValues...)
+	}
+}
+
+const (
+	defaultLibraryElementsPerPage = 100
+	// Each row carries the full panel model, so the page size is capped
+	// regardless of what the caller asks for.
+	maxLibraryElementsPerPage = 1000
+	// Keeps PerPage*(Page-1) well inside int64 when it becomes the SQL offset.
+	maxLibraryElementsPage = math.MaxInt32
+)
+
+func normalizeSearchPagination(query *model.SearchLibraryElementsQuery) {
+	if query.PerPage <= 0 {
+		query.PerPage = defaultLibraryElementsPerPage
+	}
+	if query.PerPage > maxLibraryElementsPerPage {
+		query.PerPage = maxLibraryElementsPerPage
+	}
+	if query.Page <= 0 {
+		query.Page = 1
+	}
+	if query.Page > maxLibraryElementsPage {
+		query.Page = maxLibraryElementsPage
 	}
 }
 

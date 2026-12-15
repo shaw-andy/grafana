@@ -933,12 +933,7 @@ func (lk8s *libraryElementsK8sHandler) deleteK8sLibraryElement(c *contextmodel.R
 // returned even when its parent folder is not viewable, whereas the legacy
 // folder-tree filter would hide it.
 func (lk8s *libraryElementsK8sHandler) getAllK8sLibraryElements(c *contextmodel.ReqContext, query model.SearchLibraryElementsQuery) {
-	if query.PerPage <= 0 {
-		query.PerPage = 100
-	}
-	if query.Page <= 0 {
-		query.Page = 1
-	}
+	normalizeSearchPagination(&query)
 
 	folderUIDFilter, ok := lk8s.resolveFolderFilter(c, query)
 	if !ok {
