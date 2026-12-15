@@ -2,6 +2,7 @@ import { type FormEvent } from 'react';
 
 import { InlineField, InlineFieldRow, Input } from '@grafana/ui';
 
+import { MAX_SERIES_COUNT } from '../randomWalk';
 import { type GrafanaQuery } from '../types';
 
 interface RandomWalkEditorProps {
@@ -27,8 +28,9 @@ const coreFields: FieldConfig[] = [
     id: 'seriesCount',
     placeholder: '1',
     min: 1,
+    max: MAX_SERIES_COUNT,
     step: 1,
-    tooltip: 'Number of series to generate',
+    tooltip: `Number of series to generate (maximum ${MAX_SERIES_COUNT})`,
   },
   {
     label: 'Start value',
@@ -75,7 +77,10 @@ const labelWidth = 16;
 export const RandomWalkEditor = ({ query, onChange, onRunQuery }: RandomWalkEditorProps) => {
   const onInputChange = (e: FormEvent<HTMLInputElement>) => {
     const { name, value } = e.currentTarget;
-    const numValue = value === '' ? undefined : parseFloat(value);
+    let numValue = value === '' ? undefined : parseFloat(value);
+    if (name === 'seriesCount' && numValue !== undefined && numValue > MAX_SERIES_COUNT) {
+      numValue = MAX_SERIES_COUNT;
+    }
 
     onChange({
       ...query,

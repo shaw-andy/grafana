@@ -3,13 +3,23 @@ import { type DataFrame, DataFrameType, type DataQueryRequest, FieldType } from 
 import { type GrafanaQuery } from './types';
 
 const MAX_POINTS = 10000;
+export const MAX_SERIES_COUNT = 100;
+
+// seriesCount comes from saved dashboard JSON, so it may be any value (huge, a string, NaN).
+function getSeriesCount(value: unknown): number {
+  const count = Math.floor(Number(value ?? 1));
+  if (Number.isNaN(count) || count < 0) {
+    return 0;
+  }
+  return Math.min(count, MAX_SERIES_COUNT);
+}
 
 /**
  * Generate random walk time series data client-side.
  * Port of pkg/tsdb/grafana-testdata-datasource/scenarios.go RandomWalk().
  */
 export function randomWalk(query: GrafanaQuery, request: DataQueryRequest<GrafanaQuery>): DataFrame[] {
-  const seriesCount = query.seriesCount ?? 1;
+  const seriesCount = getSeriesCount(query.seriesCount);
   const spread = query.spread ?? 1;
   const startValue = query.startValue ?? Math.random() * 100;
   const noise = query.noise ?? 0;

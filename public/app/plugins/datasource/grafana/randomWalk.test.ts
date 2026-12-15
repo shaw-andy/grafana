@@ -1,6 +1,6 @@
 import { DataFrameType, type DataQueryRequest, dateTime, FieldType } from '@grafana/data';
 
-import { randomWalk } from './randomWalk';
+import { MAX_SERIES_COUNT, randomWalk } from './randomWalk';
 import { type GrafanaQuery, GrafanaQueryType } from './types';
 
 function makeRequest(overrides?: Partial<DataQueryRequest<GrafanaQuery>>): DataQueryRequest<GrafanaQuery> {
@@ -40,6 +40,19 @@ describe('randomWalk', () => {
   it('should return N frames when seriesCount is set', () => {
     const frames = randomWalk(makeQuery({ seriesCount: 3 }), makeRequest());
     expect(frames).toHaveLength(3);
+  });
+
+  it.each([MAX_SERIES_COUNT + 1, 20_000, 1e9, Number.MAX_VALUE, Infinity, '20000', '1e9'])(
+    'should cap seriesCount %p at MAX_SERIES_COUNT',
+    (seriesCount) => {
+      const frames = randomWalk(makeQuery({ seriesCount: seriesCount as number }), makeRequest());
+      expect(frames).toHaveLength(MAX_SERIES_COUNT);
+    }
+  );
+
+  it.each([NaN, -5, 'abc', {}])('should return no frames for invalid seriesCount %p', (seriesCount) => {
+    const frames = randomWalk(makeQuery({ seriesCount: seriesCount as number }), makeRequest());
+    expect(frames).toHaveLength(0);
   });
 
   it('should have correct frame structure', () => {
