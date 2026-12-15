@@ -66,6 +66,10 @@ func (s *PipelinePushHandler) ServeHTTP(rw http.ResponseWriter, r *http.Request)
 			break
 		}
 
+		if !sessionStillValid(r.Context()) {
+			return
+		}
+
 		logger.Debug("Live channel push request",
 			"protocol", "http",
 			"channel", channelID,

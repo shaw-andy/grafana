@@ -33,6 +33,7 @@ import (
 	"github.com/grafana/grafana/pkg/middleware/requestmeta"
 	"github.com/grafana/grafana/pkg/plugins"
 	"github.com/grafana/grafana/pkg/services/apiserver"
+	"github.com/grafana/grafana/pkg/services/authn"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
 	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/datasources"
@@ -221,6 +222,7 @@ func ProvideService(cfg *setting.Cfg, routeRegister routing.RouteRegister, plugC
 		}
 		logger.Debug("Client connected", "user", client.UserID(), "client", client.ID())
 		connectedAt := time.Now()
+		go g.watchSession(client)
 
 		// Called when client issues RPC (async request over Live connection).
 		client.OnRPC(func(e centrifuge.RPCEvent, cb centrifuge.RPCCallback) {
@@ -665,6 +667,50 @@ func runConcurrentlyIfNeeded(ctx context.Context, semaphore chan struct{}, fn fu
 	return nil
 }
 
+// sessionCheckInterval bounds how long an idle connection keeps receiving
+// publications after its session is logged out or revoked.
+var sessionCheckInterval = 30 * time.Second
+
+// checkSession re-checks the session that opened the connection and disconnects
+// the client once that session is gone. Connections not opened with a session
+// carry no check and are left alone.
+func (g *GrafanaLive) checkSession(ctx context.Context, client *centrifuge.Client) error {
+	check, ok := authn.SessionCheckFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	err := check(ctx)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, authn.ErrSessionNotValid) {
+		logger.Debug("Session is no longer valid, disconnecting client", "user", client.UserID(), "client", client.ID())
+		client.Disconnect(centrifuge.DisconnectExpired)
+		return centrifuge.ErrorUnauthorized
+	}
+	logger.Error("Failed to validate session", "user", client.UserID(), "client", client.ID(), "error", err)
+	return centrifuge.ErrorInternal
+}
+
+func (g *GrafanaLive) watchSession(client *centrifuge.Client) {
+	ctx := client.Context()
+	if _, ok := authn.SessionCheckFromContext(ctx); !ok {
+		return
+	}
+	ticker := time.NewTicker(sessionCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := g.checkSession(ctx, client); errors.Is(err, centrifuge.ErrorUnauthorized) {
+				return
+			}
+		}
+	}
+}
+
 func (g *GrafanaLive) checkIDTokenExpirationAndRefresh(user identity.Requester, client *centrifuge.Client) bool {
 	if !identity.IsIDTokenExpired(user) {
 		return false
@@ -711,6 +757,10 @@ func (g *GrafanaLive) handleOnRPC(clientContextWithSpan context.Context, client 
 		return centrifuge.RPCReply{}, centrifuge.ErrorInternal
 	}
 
+	if err := g.checkSession(clientContextWithSpan, client); err != nil {
+		return centrifuge.RPCReply{}, err
+	}
+
 	// Check if ID token is expired and trigger refresh if needed
 	if expired := g.checkIDTokenExpirationAndRefresh(user, client); expired {
 		return centrifuge.RPCReply{}, errorExpiredTemporary
@@ -727,6 +777,10 @@ func (g *GrafanaLive) handleOnSubscribe(clientContextWithSpan context.Context, c
 	if err != nil {
 		logger.Error("No user found in context", "user", client.UserID(), "client", client.ID(), "channel", e.Channel)
 		return centrifuge.SubscribeReply{}, centrifuge.ErrorInternal
+	}
+
+	if err := g.checkSession(clientContextWithSpan, client); err != nil {
+		return centrifuge.SubscribeReply{}, err
 	}
 
 	// Check if ID token is expired and trigger refresh if needed
@@ -837,6 +891,10 @@ func (g *GrafanaLive) handleOnPublish(clientCtxWithSpan context.Context, client 
 	if err != nil {
 		logger.Error("No user found in context", "user", client.UserID(), "client", client.ID(), "channel", e.Channel)
 		return centrifuge.PublishReply{}, centrifuge.ErrorInternal
+	}
+
+	if err := g.checkSession(clientCtxWithSpan, client); err != nil {
+		return centrifuge.PublishReply{}, err
 	}
 
 	// Check if ID token is expired and trigger refresh if needed

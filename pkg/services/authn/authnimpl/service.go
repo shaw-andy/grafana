@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
@@ -303,6 +304,31 @@ func (s *Service) RedirectURL(ctx context.Context, client string, r *authn.Reque
 
 func (s *Service) RegisterPreLogoutHook(hook authn.PreLogoutHookFn, priority uint) {
 	s.preLogoutHooks.insert(hook, priority)
+}
+
+// ValidateSession looks the token up by its id rather than its value, so the check
+// keeps passing after the browser rotates the session cookie.
+func (s *Service) ValidateSession(ctx context.Context, token *auth.UserToken) error {
+	if token == nil {
+		return authn.ErrSessionNotValid
+	}
+
+	current, err := s.sessionService.GetUserToken(ctx, token.UserId, token.Id)
+	if err != nil {
+		if errors.Is(err, auth.ErrUserTokenNotFound) {
+			return authn.ErrSessionNotValid
+		}
+		return err
+	}
+
+	now := time.Now()
+	if current.RevokedAt > 0 ||
+		current.CreatedAt <= now.Add(-s.cfg.LoginMaxLifetime).Unix() ||
+		current.RotatedAt <= now.Add(-s.cfg.LoginMaxInactiveLifetime).Unix() {
+		return authn.ErrSessionNotValid
+	}
+
+	return nil
 }
 
 func (s *Service) Logout(ctx context.Context, user identity.Requester, sessionToken *auth.UserToken) (*authn.Redirect, error) {
