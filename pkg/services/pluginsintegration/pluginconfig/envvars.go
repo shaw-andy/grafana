@@ -75,7 +75,7 @@ func (p *EnvVarsProvider) PluginEnvVars(ctx context.Context, plugin *plugins.Plu
 	hostEnv = append(hostEnv, marketplaceEnvVars...)
 
 	hostEnv = append(hostEnv, p.awsEnvVars(plugin.PluginID())...)
-	hostEnv = append(hostEnv, p.secureSocksProxyEnvVars()...)
+	hostEnv = append(hostEnv, p.secureSocksProxyEnvVars(NewPluginIdentity(plugin))...)
 	azureSettings := p.getAzureSettings()
 	hostEnv = append(hostEnv, azsettings.WriteToEnvStr(azureSettings)...)
 	hostEnv = append(hostEnv, p.azureHostEnvVars(azureSettings, plugin.PluginID())...)
@@ -250,8 +250,8 @@ func (p *EnvVarsProvider) azureHostEnvVars(azureSettings *azsettings.AzureSettin
 	return variables
 }
 
-func (p *EnvVarsProvider) secureSocksProxyEnvVars() []string {
-	if p.cfg.ProxySettings.Enabled {
+func (p *EnvVarsProvider) secureSocksProxyEnvVars(plugin PluginIdentity) []string {
+	if p.cfg.secureSocksProxyAllowed(plugin) {
 		return []string{
 			// nolint:staticcheck
 			p.envVar(proxy.PluginSecureSocksProxyClientCertFilePathEnvVarName, p.cfg.ProxySettings.ClientCertFilePath),

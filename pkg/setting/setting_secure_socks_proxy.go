@@ -6,6 +6,8 @@ import (
 	"os"
 
 	"gopkg.in/ini.v1"
+
+	"github.com/grafana/grafana/pkg/util"
 )
 
 type SecureSocksDSProxySettings struct {
@@ -20,6 +22,9 @@ type SecureSocksDSProxySettings struct {
 	RootCAFilePaths    []string
 	ProxyAddress       string
 	ServerName         string
+	// ForwardSettingsPlugins lists plugin IDs, in addition to core and Grafana Labs signed plugins,
+	// that receive the proxy client credentials.
+	ForwardSettingsPlugins []string
 }
 
 func readSecureSocksDSProxySettings(iniFile *ini.File) (SecureSocksDSProxySettings, error) {
@@ -36,6 +41,9 @@ func readSecureSocksDSProxySettings(iniFile *ini.File) (SecureSocksDSProxySettin
 	s.ClientCertFilePath = secureSocksProxySection.Key("client_cert").MustString("")
 	s.ClientKeyFilePath = secureSocksProxySection.Key("client_key").MustString("")
 	s.RootCAFilePaths = secureSocksProxySection.Key("root_ca_cert").Strings(" ")
+	if forwardTo := secureSocksProxySection.Key("forward_settings_to_plugins").String(); forwardTo != "" {
+		s.ForwardSettingsPlugins = util.SplitString(forwardTo)
+	}
 
 	if !s.Enabled {
 		return s, nil

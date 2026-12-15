@@ -32,15 +32,16 @@ To complete this task, you must first have a SOCKS5 proxy server running, using 
 
 1. For Grafana to send data source connections to the socks5 server, use the following table to configure the `secure_socks_datasource_proxy` section of the `config.ini`:
 
-   | Key              | Description                                                                 | Example                         |
-   | ---------------- | --------------------------------------------------------------------------- | ------------------------------- |
-   | `enabled`        | Enable this feature in Grafana                                              | true                            |
-   | `root_ca_cert`   | The file path of the root ca cert used to sign the proxy server certificate | /etc/ca.crt                     |
-   | `client_key`     | The file path of the client private key                                     | /etc/client.key                 |
-   | `client_cert`    | The file path of the client public key                                      | /etc/client.crt                 |
-   | `server_name`    | The domain name of the proxy, used for SNI                                  | proxy.grafana.svc.cluster.local |
-   | `proxy_address`  | The address of the proxy                                                    | localhost:9090                  |
-   | `allow_insecure` | Disable TLS in the socks proxy                                              | false                           |
+   | Key                           | Description                                                                                                                                               | Example                         |
+   | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+   | `enabled`                     | Enable this feature in Grafana                                                                                                                            | true                            |
+   | `root_ca_cert`                | The file path of the root ca cert used to sign the proxy server certificate                                                                               | /etc/ca.crt                     |
+   | `client_key`                  | The file path of the client private key                                                                                                                   | /etc/client.key                 |
+   | `client_cert`                 | The file path of the client public key                                                                                                                    | /etc/client.crt                 |
+   | `server_name`                 | The domain name of the proxy, used for SNI                                                                                                                | proxy.grafana.svc.cluster.local |
+   | `proxy_address`               | The address of the proxy                                                                                                                                  | localhost:9090                  |
+   | `allow_insecure`              | Disable TLS in the socks proxy                                                                                                                            | false                           |
+   | `forward_settings_to_plugins` | Comma-separated IDs of additional plugins that receive the proxy client credentials. Core plugins and plugins signed by Grafana Labs always receive them. | my-socks-datasource             |
 
 1. Set up a data source and configure it to send data source connections through the proxy.
 
