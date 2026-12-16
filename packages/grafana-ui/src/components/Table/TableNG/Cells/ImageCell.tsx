@@ -1,6 +1,7 @@
 import { css } from '@emotion/css';
 import { useState } from 'react';
 
+import { getSafeImageUrl } from '../../cellUtils';
 import { TableCellDisplayMode } from '../../types';
 import { MaybeWrapWithLink } from '../components/MaybeWrapWithLink';
 import { type ImageCellProps, type TableCellStyles } from '../types';
@@ -15,9 +16,11 @@ export const ImageCell = ({ cellOptions, field, value, rowIdx }: ImageCellProps)
     return null;
   }
 
+  const src = getSafeImageUrl(text);
+
   return (
     <MaybeWrapWithLink field={field} rowIdx={rowIdx}>
-      {error ? (alt ?? text) : <img alt={alt} src={text} title={title} onError={() => setError(true)} />}
+      {error || !src ? (alt ?? text) : <img alt={alt} src={src} title={title} onError={() => setError(true)} />}
     </MaybeWrapWithLink>
   );
 };

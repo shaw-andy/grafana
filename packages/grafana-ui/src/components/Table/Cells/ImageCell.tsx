@@ -7,6 +7,7 @@ import {
   type DataLinksActionsTooltipCoords,
   getCellOptions,
   getDataLinksActionsTooltipUtils,
+  getSafeImageUrl,
 } from '../cellUtils';
 import { TableCellDisplayMode, type TableCellProps } from '../types';
 
@@ -25,15 +26,19 @@ export const ImageCell = (props: TableCellProps) => {
   const { shouldShowLink, hasMultipleLinksOrActions } = getDataLinksActionsTooltipUtils(links);
   const shouldShowTooltip = hasMultipleLinksOrActions && tooltipCoords !== undefined;
 
+  const src = getSafeImageUrl(displayValue.text);
+
   // The image element
-  const img = (
+  const img = src ? (
     <img
       style={{ height: tableStyles.cellHeight - DATALINKS_HEIGHT_OFFSET, width: 'auto' }}
-      src={displayValue.text}
+      src={src}
       className={tableStyles.imageCell}
       alt={alt}
       title={title}
     />
+  ) : (
+    <span>{alt ?? displayValue.text}</span>
   );
 
   return (
