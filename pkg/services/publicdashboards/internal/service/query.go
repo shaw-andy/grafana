@@ -56,11 +56,11 @@ func (pd *PublicDashboardServiceImpl) FindAnnotations(ctx context.Context, reqDT
 		}
 
 		if anno.Target != nil {
-			annoQuery.Limit = anno.Target.Limit
+			annoQuery.Limit = capAnnotationsLimit(anno.Target.Limit)
 			annoQuery.MatchAny = anno.Target.MatchAny
+			// The query runs as the service identity, which can read every dashboard in the org,
+			// so tag filters must stay scoped to the shared dashboard instead of searching the org.
 			if anno.Target.Type == "tags" {
-				annoQuery.DashboardID = 0 // nolint: staticcheck
-				annoQuery.DashboardUID = ""
 				annoQuery.Tags = anno.Target.Tags
 			}
 		}
@@ -695,4 +695,15 @@ func getAnnotationsTimeRange(d *dashboards.Dashboard, reqDTO models.AnnotationsQ
 	timeTo, _ := timeRange.ParseTo(gtime.WithLocation(timezone))
 
 	return timeFrom.UnixMilli(), timeTo.UnixMilli()
+}
+
+// maxAnnotationsLimit bounds the per-query limit stored in the dashboard JSON, since anyone
+// with the share token can trigger the query. A negative limit would otherwise disable the LIMIT clause.
+const maxAnnotationsLimit int64 = 1000
+
+func capAnnotationsLimit(limit int64) int64 {
+	if limit < 0 || limit > maxAnnotationsLimit {
+		return maxAnnotationsLimit
+	}
+	return limit
 }
