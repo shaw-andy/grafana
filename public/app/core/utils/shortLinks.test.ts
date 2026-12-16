@@ -18,15 +18,15 @@ import {
   buildShortUrl,
 } from './shortLinks';
 
+const mockPostShortURL = jest.fn(() =>
+  Promise.resolve({ url: 'https://www.test.grafana.com/goto/bewyw48durgu8d?orgId=1' })
+);
+
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
-  getBackendSrv: () => {
-    return {
-      post: () => {
-        return Promise.resolve({ url: 'https://www.test.grafana.com/goto/bewyw48durgu8d?orgId=1' });
-      },
-    };
-  },
+  getBackendSrv: () => ({
+    post: (...args: unknown[]) => mockPostShortURL(...args),
+  }),
 }));
 
 jest.mock('app/store/store', () => ({
@@ -67,6 +67,9 @@ beforeEach(() => {
 
   // Clear any caches between tests
   jest.clearAllMocks();
+  mockPostShortURL.mockImplementation(() =>
+    Promise.resolve({ url: 'https://www.test.grafana.com/goto/bewyw48durgu8d?orgId=1' })
+  );
 });
 
 describe('createShortLink', () => {
@@ -292,6 +295,99 @@ describe('createDashboardShareUrl', () => {
     const url = createDashboardShareUrl(dashboard, opts);
 
     expect(url).toBe('/d/original-dashboard-uid/my-dashboard?orgId=1');
+  });
+});
+
+const loginQueryValue = 'placeholder-auth-token';
+
+function queryFromStoredPath(storedPath: string): URLSearchParams {
+  return new URLSearchParams(storedPath.split('?')[1] ?? '');
+}
+
+describe('short links do not keep a URL login credential', () => {
+  const pageAddress = `http://localhost/explore?orgId=1&from=now-1h&auth_token=${loginQueryValue}&panes=%7B%7D`;
+
+  beforeEach(() => {
+    config.appSubUrl = '';
+    // Earlier cases in this file replace window.location. Point that origin at the
+    // page address so the short-link helper stores a relative path, as it does in the browser.
+    window.location.protocol = 'http:';
+    window.location.host = 'localhost';
+  });
+
+  it('does not submit auth_token when a page address is stored through the legacy short URL API', async () => {
+    await createShortLink(pageAddress);
+
+    expect(mockPostShortURL).toHaveBeenCalled();
+    const storedPath = String(mockPostShortURL.mock.calls[0][1].path);
+    const params = queryFromStoredPath(storedPath);
+    expect(params.getAll('auth_token')).toEqual([]);
+    expect(storedPath).not.toContain(loginQueryValue);
+    expect(storedPath).toContain('explore');
+    expect(params.get('orgId')).toBe('1');
+    expect(params.get('from')).toBe('now-1h');
+  });
+
+  it('does not submit auth_token when a page address is stored through the Kubernetes short URL API', async () => {
+    setTestFlags({ [FlagKeys.UseKubernetesShortURLsAPI]: true });
+    const { dispatch } = require('app/store/store');
+    const seen: unknown[] = [];
+    dispatch.mockImplementationOnce((action: unknown) => {
+      const record = (value: unknown) => {
+        if (typeof value === 'function') {
+          try {
+            return value(record, () => ({}), undefined);
+          } catch {
+            return undefined;
+          }
+        }
+        seen.push(value);
+        return value;
+      };
+      if (typeof action === 'function') {
+        try {
+          action(record, () => ({}), undefined);
+        } catch {
+          // The mutation payload stops once the recorded arguments are available.
+        }
+      }
+      return Promise.resolve({
+        data: {
+          metadata: { name: 'bewyw48durgu8d', namespace: '1' },
+        },
+      });
+    });
+
+    await createShortLink(pageAddress);
+
+    const serialized = JSON.stringify(seen);
+    expect(serialized).not.toContain(loginQueryValue);
+    expect(serialized).not.toContain('auth_token');
+    expect(serialized).toContain('explore');
+    expect(serialized).toContain('orgId');
+    expect(mockPostShortURL).not.toHaveBeenCalled();
+  });
+
+  it('does not keep auth_token on a dashboard share URL taken from the current address', () => {
+    locationService.push(`/d/uid/my-dashboard?orgId=1&from=now-6h&to=now&auth_token=${loginQueryValue}`);
+
+    const dashboard = new DashboardScene({
+      uid: 'uid',
+      meta: { isSnapshot: false, slug: 'my-dashboard' },
+      $timeRange: new SceneTimeRange({}),
+    });
+
+    const url = createDashboardShareUrl(dashboard, {
+      useAbsoluteTimeRange: false,
+      theme: 'current',
+      useShortUrl: true,
+    });
+    const params = new URL(url, 'http://localhost').searchParams;
+
+    expect(params.getAll('auth_token')).toEqual([]);
+    expect(url).not.toContain(loginQueryValue);
+    expect(url).toContain('/d/uid/my-dashboard');
+    expect(params.get('orgId')).toBe('1');
   });
 });
 
