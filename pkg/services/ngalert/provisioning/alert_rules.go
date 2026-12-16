@@ -1054,43 +1054,47 @@ func (service *AlertRuleService) DeleteAlertRule(ctx context.Context, user ident
 		OrgID: user.GetOrgID(),
 		UID:   ruleUID,
 	}
-	storedManager, err := service.provenanceStore.GetManagerProperties(ctx, rule, rule.OrgID)
-	if err != nil {
-		return err
-	}
-	if !validation.CanUpdateManagerInRuleGroup(storedManager, manager) {
-		return errProvenanceMismatch.Build(errutil.TemplateData{
-			Public: map[string]any{
-				"ProvidedProvenance": manager.Kind,
-				"StoredProvenance":   storedManager.Kind,
-				"Operation":          "delete",
-			},
-		})
-	}
 
-	can, err := service.authz.CanWriteAllRules(ctx, user)
-	if err != nil {
-		return err
-	}
-	if !can {
-		delta, err := store.CalculateRuleDelete(ctx, service.ruleStore, rule.GetKey())
-		if err != nil {
-			if errors.Is(err, models.ErrAlertRuleNotFound) {
-				// Rule already gone; return early so non-admin users
-				// get the same idempotent behaviour as admins.
-				return nil
-			}
-			return err
-		}
-		if err = service.authz.AuthorizeRuleGroupWrite(ctx, user, delta); err != nil {
-			return err
-		}
-	}
-
-	// The single delete is idempotent, and doesn't error when deleting a group that already doesn't exist.
-	// This is different from deleting groups. We delete the rules directly rather than persisting a delta here to keep the semantics the same.
-	// TODO: Either persist a delta here as a breaking change, or deprecate this endpoint in favor of the group endpoint.
 	return service.xact.InTransaction(ctx, func(ctx context.Context) error {
+		// Authorization must happen before the stored provenance is read, because the
+		// provenance mismatch error reveals the stored manager kind to the caller.
+		can, err := service.authz.CanWriteAllRules(ctx, user)
+		if err != nil {
+			return err
+		}
+		if !can {
+			delta, err := store.CalculateRuleDelete(ctx, service.ruleStore, rule.GetKey())
+			if err != nil {
+				if errors.Is(err, models.ErrAlertRuleNotFound) {
+					// Rule already gone; return early so non-admin users
+					// get the same idempotent behaviour as admins.
+					return nil
+				}
+				return err
+			}
+			if err = service.authz.AuthorizeRuleGroupWrite(ctx, user, delta); err != nil {
+				return err
+			}
+			rule = delta.Delete[0]
+		}
+
+		storedManager, err := service.provenanceStore.GetManagerProperties(ctx, rule, rule.OrgID)
+		if err != nil {
+			return err
+		}
+		if !validation.CanUpdateManagerInRuleGroup(storedManager, manager) {
+			return errProvenanceMismatch.Build(errutil.TemplateData{
+				Public: map[string]any{
+					"ProvidedProvenance": manager.Kind,
+					"StoredProvenance":   storedManager.Kind,
+					"Operation":          "delete",
+				},
+			})
+		}
+
+		// The single delete is idempotent, and doesn't error when deleting a group that already doesn't exist.
+		// This is different from deleting groups. We delete the rules directly rather than persisting a delta here to keep the semantics the same.
+		// TODO: Either persist a delta here as a breaking change, or deprecate this endpoint in favor of the group endpoint.
 		return service.deleteRules(ctx, user, rule)
 	})
 }
