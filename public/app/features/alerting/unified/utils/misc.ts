@@ -176,6 +176,35 @@ export function makeLabelBasedSilenceLink(alertManagerSourceName: string, labels
   return createRelativeUrl('/alerting/silence/new', silenceUrlParams);
 }
 
+const GRAFANA_RULE_VIEW_PATH = /\/alerting\/grafana\/([A-Za-z0-9_-]+)\/view\/?$/;
+
+/**
+ * Builds a same-origin rule view link from a Grafana-managed alert's generatorURL.
+ * The generatorURL is not trusted (alerts can arrive through alertmanager clustering),
+ * so only the rule UID is taken from it; anything that is not a rule view URL yields no link.
+ */
+export function makeGrafanaRuleViewLinkFromGeneratorURL(generatorURL?: string): string | undefined {
+  if (!generatorURL) {
+    return undefined;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(generatorURL, window.location.origin);
+  } catch {
+    return undefined;
+  }
+
+  const ruleUID = GRAFANA_RULE_VIEW_PATH.exec(url.pathname)?.[1];
+  if (!ruleUID) {
+    return undefined;
+  }
+
+  const orgId = url.searchParams.get('orgId');
+  const queryParams = orgId && /^\d+$/.test(orgId) ? { orgId } : undefined;
+  return createRelativeUrl(`/alerting/grafana/${ruleUID}/view`, queryParams);
+}
+
 export function makeDataSourceLink(uid: string) {
   return createRelativeUrl(`/datasources/edit/${uid}`);
 }

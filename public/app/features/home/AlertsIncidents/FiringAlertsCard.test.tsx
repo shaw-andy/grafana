@@ -357,7 +357,7 @@ describe('FiringAlertsCard', () => {
 
     it('tracks alert_detail when an alert title link is clicked', async () => {
       const linkedAlert = makeAlert({
-        generatorURL: 'https://grafana.example/alerting/foo?bar=1',
+        generatorURL: 'https://grafana.example/alerting/grafana/abc123/view?orgId=1',
         labels: { alertname: 'Linked alert', severity: 'critical', team: 'platform' },
       });
       mockTeams([]);
