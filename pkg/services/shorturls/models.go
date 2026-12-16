@@ -28,6 +28,37 @@ type ShortUrl struct {
 	LastSeenAt int64  `json:"lastSeenAt"`
 }
 
+// urlLoginQueryParam is the query parameter JWT URL login reads a token from.
+const urlLoginQueryParam = "auth_token"
+
+// RemoveURLLoginToken drops the URL login token from the query of a path or URL.
+// The token authenticates whoever opens the address, so it must never be stored
+// in, or served from, a short URL.
+// IMPORTANT: This logic is duplicated in apps/shorturl/pkg/app/validate.go — keep both in sync.
+func RemoveURLLoginToken(rawURL string) string {
+	withoutFragment, fragment, hasFragment := strings.Cut(rawURL, "#")
+	base, rawQuery, hasQuery := strings.Cut(withoutFragment, "?")
+	if !hasQuery {
+		return rawURL
+	}
+
+	// ParseQuery keeps every well-formed pair even when it reports an error for another pair.
+	query, _ := url.ParseQuery(rawQuery)
+	if !query.Has(urlLoginQueryParam) {
+		return rawURL
+	}
+	query.Del(urlLoginQueryParam)
+
+	result := base
+	if encoded := query.Encode(); encoded != "" {
+		result += "?" + encoded
+	}
+	if hasFragment {
+		result += "#" + fragment
+	}
+	return result
+}
+
 // ValidateRelativePath checks that a short URL path is a safe relative path
 // that will not redirect to an external domain. It returns an appropriate error
 // if the path is invalid, or nil if the path is safe.

@@ -40,7 +40,7 @@ func (s ShortURLService) List(ctx context.Context, orgID int64) ([]*shorturls.Sh
 }
 
 func (s ShortURLService) CreateShortURL(ctx context.Context, user identity.Requester, cmd *dtos.CreateShortURLCmd) (*shorturls.ShortUrl, error) {
-	relPath := strings.TrimSpace(cmd.Path)
+	relPath := shorturls.RemoveURLLoginToken(strings.TrimSpace(cmd.Path))
 
 	if err := shorturls.ValidateRelativePath(relPath); err != nil {
 		return nil, err

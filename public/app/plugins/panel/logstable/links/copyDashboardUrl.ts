@@ -17,6 +17,8 @@ export function copyLogsTableDashboardUrl(logId: string, timeRange: TimeRange): 
 
   // Grab the current dashboard URL
   const currentURL = new URL(window.location.href);
+  // The URL login token belongs to the current user and must not be shared in the link.
+  currentURL.searchParams.delete('auth_token');
 
   // Add panel state containing the rowId, and absolute time range from the current query, but leave everything else the same, if the user is in edit mode when grabbing the link, that's what will be linked to, etc.
   currentURL.searchParams.set('panelState', JSON.stringify(panelState));
