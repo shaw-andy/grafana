@@ -64,17 +64,34 @@ export const playlistAPIv1 = generatedAPI.enhanceEndpoints({
 
 /** @deprecated -- this migrates playlists saved with internal ids to uid  */
 async function migrateInternalIDs(playlist?: PlaylistSpec) {
-  if (playlist?.items) {
-    for (const item of playlist.items) {
-      if (item.type === 'dashboard_by_id') {
-        item.type = 'dashboard_by_uid';
-        const uids = await getBackendSrv().get<string[]>(`/api/dashboards/ids/${item.value}`);
-        if (uids?.length) {
-          item.value = uids[0];
-        }
-      }
-    }
+  if (!playlist?.items) {
+    return;
   }
+
+  const items: PlaylistSpec['items'] = [];
+  for (const item of playlist.items) {
+    if (item.type !== 'dashboard_by_id') {
+      items.push(item);
+      continue;
+    }
+    // The value is stored as an arbitrary string, so anything other than a plain numeric id
+    // could steer this credentialed request to another same-origin endpoint.
+    if (!/^\d+$/.test(item.value)) {
+      continue;
+    }
+    item.type = 'dashboard_by_uid';
+    const uids = await getBackendSrv().get<string[]>(
+      `/api/dashboards/ids/${encodeURIComponent(item.value)}`,
+      undefined,
+      undefined,
+      { validatePath: true }
+    );
+    if (uids?.length) {
+      item.value = uids[0];
+    }
+    items.push(item);
+  }
+  playlist.items = items;
 }
 
 export const {
