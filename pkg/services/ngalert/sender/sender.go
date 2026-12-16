@@ -63,6 +63,10 @@ type ExternalAMcfg struct {
 	TLSClientCert string
 	// TLSClientKey specifies the private key associated with the TLS client certificate for secure communication.
 	TLSClientKey string
+	// TLSCACert is the PEM-encoded CA certificate used to verify the server instead of the system trust store.
+	TLSCACert string
+	// TLSServerName overrides the hostname used to verify the server's TLS certificate.
+	TLSServerName string
 }
 
 type ExternalAMOptions struct {
@@ -132,6 +136,8 @@ func (cfg *ExternalAMcfg) SHA256() string {
 		skipVerify,
 		cfg.TLSClientCert,
 		cfg.TLSClientKey,
+		cfg.TLSCACert,
+		cfg.TLSServerName,
 	})
 }
 
@@ -364,11 +370,13 @@ func externalAMcfgToAlertmanagerConfig(am ExternalAMcfg) (*config.AlertmanagerCo
 	}
 
 	// Set TLS configuration if any TLS options are provided
-	if am.InsecureSkipVerify || am.TLSClientCert != "" {
+	if am.InsecureSkipVerify || am.TLSClientCert != "" || am.TLSCACert != "" || am.TLSServerName != "" {
 		amConfig.HTTPClientConfig.TLSConfig = common_config.TLSConfig{
 			InsecureSkipVerify: am.InsecureSkipVerify,
 			Cert:               am.TLSClientCert,
 			Key:                common_config.Secret(am.TLSClientKey),
+			CA:                 am.TLSCACert,
+			ServerName:         am.TLSServerName,
 		}
 	}
 
