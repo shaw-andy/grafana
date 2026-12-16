@@ -396,7 +396,65 @@ func (hs *HTTPServer) serveLocalPluginAsset(c *contextmodel.ReqContext, plugin p
 		c.Resp.Header().Set("Cache-Control", "public, max-age=3600")
 	}
 
+	setPluginAssetSecurityHeaders(c.Resp.Header(), assetPath)
+
 	http.ServeContent(c.Resp, c.Req, assetPath, f.ModTime, bytes.NewReader(f.Content))
+}
+
+// pluginAssetContentTypes lists the passive file types a plugin may serve from
+// the Grafana origin. Anything else, including HTML or XML documents and files
+// without an extension, is sent as a download so plugin-supplied markup can never
+// render as a page on this origin with the viewer's session.
+var pluginAssetContentTypes = map[string]string{
+	".js":    "text/javascript; charset=utf-8",
+	".mjs":   "text/javascript; charset=utf-8",
+	".cjs":   "text/javascript; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".json":  "application/json",
+	".map":   "application/json",
+	".txt":   "text/plain; charset=utf-8",
+	".md":    "text/plain; charset=utf-8",
+	".wasm":  "application/wasm",
+	".png":   "image/png",
+	".apng":  "image/apng",
+	".jpg":   "image/jpeg",
+	".jpeg":  "image/jpeg",
+	".gif":   "image/gif",
+	".webp":  "image/webp",
+	".avif":  "image/avif",
+	".bmp":   "image/bmp",
+	".ico":   "image/x-icon",
+	".svg":   "image/svg+xml",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+	".ttf":   "font/ttf",
+	".otf":   "font/otf",
+	".eot":   "application/vnd.ms-fontobject",
+	".mp3":   "audio/mpeg",
+	".wav":   "audio/wav",
+	".ogg":   "audio/ogg",
+	".mp4":   "video/mp4",
+	".webm":  "video/webm",
+}
+
+func setPluginAssetSecurityHeaders(h http.Header, assetPath string) {
+	h.Set("X-Content-Type-Options", "nosniff")
+
+	ext := strings.ToLower(path.Ext(assetPath))
+	contentType, allowed := pluginAssetContentTypes[ext]
+	if !allowed {
+		contentType = "application/octet-stream"
+		h.Set("Content-Disposition", "attachment")
+	}
+	h.Set("Content-Type", contentType)
+
+	// SVG and downloaded files can still be rendered as a document when opened
+	// directly, so they are sandboxed onto an opaque origin with scripts disabled.
+	// Scripts are left without this policy because a CSP delivered with a worker
+	// script applies to that worker. Add keeps any operator-configured policy.
+	if !strings.HasPrefix(contentType, "text/javascript") && ext != ".wasm" {
+		h.Add("Content-Security-Policy", "sandbox")
+	}
 }
 
 // redirectCDNPluginAsset redirects the http request to specified asset path on the configured plugins CDN.
