@@ -582,65 +582,59 @@ export function fieldValueColors(f: Field, theme: GrafanaTheme2): FieldColorValu
   let getAll: GetAllValues = () => [];
   let getOne: GetOneValue = () => -1;
 
-  let conds = '';
+  let matchOne: GetOneValue | null = null;
 
   // if any mappings exist, use them regardless of other settings
   if (f.config.mappings?.length ?? 0 > 0) {
     let mappings = f.config.mappings!;
+    let rules: MappingColorRule[] = [];
 
-    for (let i = 0; i < mappings.length; i++) {
+    for (let i = 0; i < mappings.length && index.length < MAX_COLOR_MAPPINGS; i++) {
       let m = mappings[i];
 
       if (m.type === MappingType.ValueToText) {
+        let keys = new Map<unknown, number>();
+
         for (let k in m.options) {
+          if (index.length >= MAX_COLOR_MAPPINGS) {
+            break;
+          }
+
           let { color } = m.options[k];
 
           if (color != null) {
-            let rhs = f.type === FieldType.string ? JSON.stringify(k) : Number(k);
-            conds += `v === ${rhs} ? ${index.length} : `;
+            let key = f.type === FieldType.string ? k : Number(k);
+
+            // NaN never strictly equals anything, but Map keys would match it
+            if (!Number.isNaN(key) && !keys.has(key)) {
+              keys.set(key, index.length);
+            }
+
             index.push(getHex8Color(color, theme));
           }
         }
+
+        if (keys.size > 0) {
+          rules.push((v) => keys.get(v) ?? -1);
+        }
       } else if (m.options.result.color != null) {
         let { color } = m.options.result;
+        let idx = index.length;
 
         if (m.type === MappingType.RangeToText) {
-          let range = [];
+          let from = m.options.from != null ? Number(m.options.from) : null;
+          let to = m.options.to != null ? Number(m.options.to) : null;
 
-          if (m.options.from != null) {
-            range.push(`v >= ${Number(m.options.from)}`);
-          }
-
-          if (m.options.to != null) {
-            range.push(`v <= ${Number(m.options.to)}`);
-          }
-
-          if (range.length > 0) {
-            conds += `${range.join(' && ')} ? ${index.length} : `;
+          if (from != null || to != null) {
+            rules.push((v) => {
+              let n = toNumber(v);
+              return (from == null || n >= from) && (to == null || n <= to) ? idx : -1;
+            });
             index.push(getHex8Color(color, theme));
           }
         } else if (m.type === MappingType.SpecialValue) {
-          let spl = m.options.match;
-
-          if (spl === SpecialValueMatch.NaN) {
-            conds += `isNaN(v)`;
-          } else if (spl === SpecialValueMatch.NullAndNaN) {
-            conds += `v == null || isNaN(v)`;
-          } else {
-            conds += `v ${
-              spl === SpecialValueMatch.True
-                ? '=== true'
-                : spl === SpecialValueMatch.False
-                  ? '=== false'
-                  : spl === SpecialValueMatch.Null
-                    ? '== null'
-                    : spl === SpecialValueMatch.Empty
-                      ? '=== ""'
-                      : '== null'
-            }`;
-          }
-
-          conds += ` ? ${index.length} : `;
+          let test = specialValueTest(m.options.match);
+          rules.push((v) => (test(v) ? idx : -1));
           index.push(getHex8Color(color, theme));
         } else if (m.type === MappingType.RegexToText) {
           // TODO
@@ -648,18 +642,22 @@ export function fieldValueColors(f: Field, theme: GrafanaTheme2): FieldColorValu
       }
     }
 
-    conds += '-1'; // ?? what default here? null? FALLBACK_COLOR?
+    matchOne = (v) => {
+      for (let i = 0; i < rules.length; i++) {
+        let idx = rules[i](v);
+
+        if (idx !== -1) {
+          return idx;
+        }
+      }
+
+      return -1; // ?? what default here? null? FALLBACK_COLOR?
+    };
   } else if (f.config.color?.mode === FieldColorModeId.Thresholds) {
     if (f.config.thresholds?.mode === ThresholdsMode.Absolute) {
       let steps = f.config.thresholds.steps;
-      let lasti = steps.length - 1;
 
-      for (let i = lasti; i > 0; i--) {
-        let rhs = Number(steps[i].value);
-        conds += `v >= ${rhs} ? ${i} : `;
-      }
-
-      conds += '0';
+      matchOne = thresholdStepMatcher(steps.map((s) => Number(s.value)));
 
       index = steps.map((s) => getHex8Color(s.color, theme));
     } else {
@@ -678,27 +676,102 @@ export function fieldValueColors(f: Field, theme: GrafanaTheme2): FieldColorValu
     getAll = (vals, min, max) => valuesToFills(vals as number[], index, min!, max!);
   }
 
-  if (conds !== '') {
-    getOne = new Function('v', `return ${conds};`) as GetOneValue;
+  if (matchOne != null) {
+    let match = matchOne;
 
-    getAll = new Function(
-      'vals',
-      `
+    getOne = (v) => match(v);
+
+    getAll = (vals) => {
       let idxs = Array(vals.length);
 
       for (let i = 0; i < vals.length; i++) {
-        let v = vals[i];
-        idxs[i] = ${conds};
+        idxs[i] = match(vals[i]);
       }
 
       return idxs;
-    `
-    ) as GetAllValues;
+    };
   }
 
   return {
     index,
     getOne,
     getAll,
+  };
+}
+
+// Mappings come from saved dashboard JSON and are evaluated for every point, so an
+// unbounded list would let one panel config stall every viewer's browser.
+export const MAX_COLOR_MAPPINGS = 256;
+
+type MappingColorRule = (v: unknown) => number;
+
+// same coercion that relational operators and global isNaN apply to their operand
+function toNumber(v: unknown): number {
+  return typeof v === 'number' ? v : Number(v);
+}
+
+function specialValueTest(match: SpecialValueMatch): (v: unknown) => boolean {
+  switch (match) {
+    case SpecialValueMatch.NaN:
+      return (v) => Number.isNaN(toNumber(v));
+    case SpecialValueMatch.NullAndNaN:
+      return (v) => v == null || Number.isNaN(toNumber(v));
+    case SpecialValueMatch.True:
+      return (v) => v === true;
+    case SpecialValueMatch.False:
+      return (v) => v === false;
+    case SpecialValueMatch.Empty:
+      return (v) => v === '';
+    case SpecialValueMatch.Null:
+    default:
+      return (v) => v == null;
+  }
+}
+
+/**
+ * Returns the highest step index i >= 1 whose value is <= v, else 0 (the base step).
+ * Steps are not assumed to be sorted; lookups are a binary search over the sorted
+ * step values with a running max of the original indexes.
+ */
+function thresholdStepMatcher(stepValues: number[]): GetOneValue {
+  let order: number[] = [];
+
+  for (let i = 1; i < stepValues.length; i++) {
+    if (!Number.isNaN(stepValues[i])) {
+      order.push(i);
+    }
+  }
+
+  order.sort((a, b) => stepValues[a] - stepValues[b] || a - b);
+
+  let sortedValues = order.map((i) => stepValues[i]);
+  let maxIdx: number[] = Array(order.length);
+
+  for (let j = 0, max = 0; j < order.length; j++) {
+    max = Math.max(max, order[j]);
+    maxIdx[j] = max;
+  }
+
+  return (v) => {
+    let n = toNumber(v);
+
+    if (Number.isNaN(n)) {
+      return 0;
+    }
+
+    let lo = 0;
+    let hi = sortedValues.length;
+
+    while (lo < hi) {
+      let mid = (lo + hi) >>> 1;
+
+      if (sortedValues[mid] <= n) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+
+    return lo === 0 ? 0 : maxIdx[lo - 1];
   };
 }
