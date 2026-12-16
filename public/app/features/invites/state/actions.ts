@@ -20,6 +20,6 @@ export const addInvitee = createAsyncThunk('users/addInvitee', async (addInviteF
 });
 
 export const revokeInvite = createAsyncThunk('users/revokeInvite', async (code: string) => {
-  await getBackendSrv().patch(`/api/org/invites/${code}/revoke`, {});
+  await getBackendSrv().patch(`/api/org/invites/${encodeURIComponent(code)}/revoke`, {}, { validatePath: true });
   return code;
 });
