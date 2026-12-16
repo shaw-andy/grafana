@@ -100,12 +100,18 @@ function getExternalGeneratorUrl(generatorURL?: string): string | undefined {
     return undefined;
   }
 
-  const grafanaHosts = [window.location.host, parseAbsoluteUrl(config.appUrl)?.host];
-  if (grafanaHosts.includes(url.host)) {
+  const appUrl = parseAbsoluteUrl(config.appUrl);
+  const grafanaHosts = [normalizeHost(window.location), appUrl && normalizeHost(appUrl)];
+  if (grafanaHosts.includes(normalizeHost(url))) {
     return undefined;
   }
 
   return url.href;
+}
+
+// "grafana.example." resolves to the same server as "grafana.example"
+function normalizeHost({ hostname, port }: Pick<URL, 'hostname' | 'port'>): string {
+  return `${hostname.replace(/\.$/, '')}:${port}`;
 }
 
 function parseAbsoluteUrl(value: string): URL | undefined {
