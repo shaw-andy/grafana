@@ -28,9 +28,15 @@ func SetPublicDashboardOrgIdOnContext(publicDashboardService publicdashboards.Se
 	}
 }
 
-// SetPublicDashboardAccessToken Adds public dashboard flag on context
+// SetPublicDashboardAccessToken Adds public dashboard flag on context. The token is rendered into the
+// boot page and used to build request paths, so anything that is not a valid access token is rejected.
 func SetPublicDashboardAccessToken(c *contextmodel.ReqContext) {
-	c.PublicDashboardAccessToken = web.Params(c.Req)[":accessToken"]
+	accessToken := web.Params(c.Req)[":accessToken"]
+	if !validation.IsValidAccessToken(accessToken) {
+		c.JsonApiErr(http.StatusNotFound, "Public dashboard not found", nil)
+		return
+	}
+	c.PublicDashboardAccessToken = accessToken
 }
 
 // RequiresExistingAccessToken Middleware to enforce that a public dashboards exists before continuing to handler. This

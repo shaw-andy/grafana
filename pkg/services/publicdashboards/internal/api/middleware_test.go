@@ -146,10 +146,27 @@ func TestSetPublicDashboardOrgIdOnContext(t *testing.T) {
 
 func TestSetPublicDashboardFlag(t *testing.T) {
 	t.Run("Adds context.PublicDashboardAccessToken to request", func(t *testing.T) {
-		ctx := &contextmodel.ReqContext{Context: &web.Context{Req: web.SetURLParams(&http.Request{}, map[string]string{":accessToken": "asdfasdfasdfsadfasdfsfd"})}}
-		SetPublicDashboardAccessToken(ctx)
-		assert.NotEmpty(t, ctx.PublicDashboardAccessToken)
+		params := map[string]string{":accessToken": validAccessToken}
+		ctx, response := runMw(t, nil, "GET", "/public-dashboards/"+validAccessToken, params, SetPublicDashboardAccessToken)
+		assert.Equal(t, validAccessToken, ctx.PublicDashboardAccessToken)
+		assert.False(t, ctx.Resp.Written())
+		assert.Equal(t, http.StatusOK, response.Code)
 	})
+
+	for _, accessToken := range []string{
+		"",
+		"asdfasdfasdfsadfasdfsfd",
+		"../../logout",
+		"../../profile/switch-org/7",
+		validAccessToken + "/../../logout",
+	} {
+		t.Run(fmt.Sprintf("Rejects invalid access token %q", accessToken), func(t *testing.T) {
+			params := map[string]string{":accessToken": accessToken}
+			ctx, response := runMw(t, nil, "GET", "/public-dashboards/x", params, SetPublicDashboardAccessToken)
+			assert.Empty(t, ctx.PublicDashboardAccessToken)
+			assert.Equal(t, http.StatusNotFound, response.Code)
+		})
+	}
 }
 
 // This is a helper to test middleware. It handles creating a
