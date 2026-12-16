@@ -26,7 +26,7 @@ const enhancedApi = generatedAPI.enhanceEndpoints({
   endpoints: {
     createReceiverTest: (endpoint) => {
       endpoint.query = (queryArg: CreateReceiverTestOverrideArg) => ({
-        url: `/receivers/${queryArg.name || NEW_RECEIVER_PLACEHOLDER}/test`,
+        url: `/receivers/${encodeURIComponent(queryArg.name || NEW_RECEIVER_PLACEHOLDER)}/test`,
         method: 'POST' as const,
         body: queryArg.body,
       });
