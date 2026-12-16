@@ -326,8 +326,9 @@ async function fetchConnectedDashboardsCount(uid: string): Promise<number> {
       await lastValueFrom(
         getBackendSrv().fetch<{ result: unknown[] }>({
           method: 'GET',
-          url: `/api/library-elements/${uid}/connections`,
+          url: `/api/library-elements/${encodeURIComponent(uid)}/connections`,
           showErrorAlert: false,
+          validatePath: true,
         })
       )
     ).data;
@@ -500,9 +501,10 @@ export const libraryPanelsK8sClient = {
       await lastValueFrom(
         getBackendSrv().fetch<LibraryPanelResource>({
           method: 'GET',
-          url: `${client.url}/${uid}`,
+          url: `${client.url}/${encodeURIComponent(uid)}`,
           showSuccessAlert: !isHandled,
           showErrorAlert: !isHandled,
+          validatePath: true,
         })
       )
     ).data;
@@ -529,7 +531,7 @@ export const libraryPanelsK8sClient = {
 
   async update(uid: string, name: string, model: object, version: number, folderUid?: string): Promise<LibraryPanel> {
     const client = resourceClient();
-    const existing = await client.get(uid);
+    const existing = await client.get(encodeURIComponent(uid));
     const currentVersion = existing.metadata.generation ?? 1;
     if (currentVersion !== version) {
       const message = 'the library element has been changed by someone else';
@@ -569,7 +571,7 @@ export const libraryPanelsK8sClient = {
   },
 
   async remove(uid: string): Promise<{ message: string }> {
-    await resourceClient().delete(uid, false);
+    await resourceClient().delete(encodeURIComponent(uid), false);
     return { message: 'Library element deleted' };
   },
 };
