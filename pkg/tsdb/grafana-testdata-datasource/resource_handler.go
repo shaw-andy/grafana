@@ -1,6 +1,7 @@
 package testdatasource
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -73,6 +74,13 @@ func (s *Service) getScenariosHandler(rw http.ResponseWriter, req *http.Request)
 		ctxLogger.Error("Failed to write response", "error", err)
 	}
 }
+
+// The stream's line count and delay come from the request, so both the delay
+// between lines and the total time a single stream may run are bounded.
+const (
+	maxStreamLineDelay = maxQueryDelay
+	maxStreamDuration  = 10 * time.Minute
+)
 
 func (s *Service) testStreamHandler(rw http.ResponseWriter, req *http.Request) {
 	ctxLogger := s.logger.FromContext(req.Context())
@@ -149,9 +157,17 @@ func (s *Service) testStreamHandler(rw http.ResponseWriter, req *http.Request) {
 			return fmt.Sprintf("measurement,tag1=value1,tag2=value2 message=%d,value=%.3f %d", i, val, time.Now().UnixMilli())
 		}
 	}
+	speed = max(0, min(speed, maxStreamLineDelay))
+
+	ctx, cancel := context.WithTimeout(req.Context(), maxStreamDuration)
+	defer cancel()
+
 	rw.WriteHeader(http.StatusOK)
 
 	for i := start; i <= count; i++ {
+		if ctx.Err() != nil {
+			return
+		}
 		if _, err := io.WriteString(rw, line(i)+"\n"); err != nil {
 			ctxLogger.Error("Failed to write response", "error", err)
 			return
@@ -160,7 +176,9 @@ func (s *Service) testStreamHandler(rw http.ResponseWriter, req *http.Request) {
 		if flush > rand.Intn(100) {
 			rw.(http.Flusher).Flush()
 		}
-		time.Sleep(speed)
+		if err := sleepContext(ctx, speed); err != nil {
+			return
+		}
 	}
 }
 

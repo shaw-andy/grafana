@@ -314,6 +314,35 @@ func TestFlakyQueryDelay(t *testing.T) {
 			require.LessOrEqual(t, delay, base+base/2)
 		}
 	})
+
+	t.Run("never exceeds maxQueryDelay", func(t *testing.T) {
+		for i := 0; i < 1000; i++ {
+			require.LessOrEqual(t, flakyQueryDelay(1000000*time.Hour, 0), maxQueryDelay)
+			require.LessOrEqual(t, flakyQueryDelay(1000000*time.Hour, 1e12), maxQueryDelay)
+			require.Equal(t, time.Second, flakyQueryDelay(time.Second, -1e12))
+		}
+	})
+}
+
+func TestDelayBudget(t *testing.T) {
+	t.Run("caps the total wait across calls", func(t *testing.T) {
+		b := newDelayBudget()
+		b.remaining = 50 * time.Millisecond
+		start := time.Now()
+		for i := 0; i < 10; i++ {
+			require.NoError(t, b.wait(context.Background(), time.Hour))
+		}
+		require.Less(t, time.Since(start), 5*time.Second)
+		require.Equal(t, time.Duration(0), b.remaining)
+	})
+
+	t.Run("returns when the context is cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		start := time.Now()
+		require.ErrorIs(t, newDelayBudget().wait(ctx, time.Hour), context.Canceled)
+		require.Less(t, time.Since(start), 5*time.Second)
+	})
 }
 
 func TestExemplarsScenario(t *testing.T) {

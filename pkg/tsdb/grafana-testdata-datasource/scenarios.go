@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -513,6 +514,7 @@ func (s *Service) handleRandomWalkWithErrorScenario(ctx context.Context, req *ba
 
 func (s *Service) handleRandomWalkSlowScenario(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	resp := backend.NewQueryDataResponse()
+	budget := delayBudgetFromContext(ctx)
 
 	for _, q := range req.Queries {
 		model, err := GetJSONModel(q.JSON)
@@ -522,7 +524,9 @@ func (s *Service) handleRandomWalkSlowScenario(ctx context.Context, req *backend
 
 		stringInput := model.StringInput
 		parsedInterval, _ := time.ParseDuration(stringInput)
-		time.Sleep(parsedInterval)
+		if err := budget.wait(ctx, parsedInterval); err != nil {
+			return nil, err
+		}
 
 		respD := resp.Responses[q.RefID]
 		respD.Frames = append(respD.Frames, RandomWalk(q, model, 0))
@@ -534,6 +538,7 @@ func (s *Service) handleRandomWalkSlowScenario(ctx context.Context, req *backend
 
 func (s *Service) handleFlakyQueryScenario(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	resp := backend.NewQueryDataResponse()
+	budget := delayBudgetFromContext(ctx)
 
 	shouldError := false
 	if len(req.Queries) > 0 {
@@ -551,7 +556,9 @@ func (s *Service) handleFlakyQueryScenario(ctx context.Context, req *backend.Que
 		}
 
 		baseDelay, _ := time.ParseDuration(model.QueryDelay)
-		time.Sleep(flakyQueryDelay(baseDelay, model.QueryDelayVariability))
+		if err := budget.wait(ctx, flakyQueryDelay(baseDelay, model.QueryDelayVariability)); err != nil {
+			return nil, err
+		}
 
 		if shouldError {
 			status := backend.Status(model.ErrorStatusCode)
@@ -574,22 +581,80 @@ func (s *Service) handleFlakyQueryScenario(ctx context.Context, req *backend.Que
 	return resp, nil
 }
 
+// maxQueryDelay bounds every artificial delay a query can request, and the sum
+// of those delays within one handler call. Delays come straight from the query
+// model, so without a bound any user who can query the data source could hold
+// a server goroutine and its connection for an arbitrary time.
+const maxQueryDelay = 30 * time.Second
+
 // flakyQueryDelay applies a symmetric jitter to base, where variability is a
 // percentage (0-100). A variability of 100 yields a uniform delay in [0, 2*base].
-// The result is clamped to a non-negative duration.
+// The result is clamped to [0, maxQueryDelay].
 func flakyQueryDelay(base time.Duration, variability float64) time.Duration {
 	if base <= 0 {
 		return 0
 	}
+	base = min(base, maxQueryDelay)
 
-	v := variability / 100
+	v := max(0, min(variability, 100)) / 100
 	factor := 1 + (rand.Float64()*2-1)*v
 	delay := time.Duration(float64(base) * factor)
 	if delay < 0 {
 		return 0
 	}
 
-	return delay
+	return min(delay, maxQueryDelay)
+}
+
+// delayBudget caps the total time one request spends in artificial delays.
+// A request is split across several scenario handlers, so the budget travels
+// in the context and is shared by all of them.
+type delayBudget struct {
+	mu        sync.Mutex
+	remaining time.Duration
+}
+
+type delayBudgetKey struct{}
+
+func newDelayBudget() *delayBudget {
+	return &delayBudget{remaining: maxQueryDelay}
+}
+
+func withDelayBudget(ctx context.Context) context.Context {
+	return context.WithValue(ctx, delayBudgetKey{}, newDelayBudget())
+}
+
+func delayBudgetFromContext(ctx context.Context) *delayBudget {
+	if b, ok := ctx.Value(delayBudgetKey{}).(*delayBudget); ok {
+		return b
+	}
+	return newDelayBudget()
+}
+
+// wait blocks for d, limited to the remaining budget, and returns early with
+// the context error if ctx is done first.
+func (b *delayBudget) wait(ctx context.Context, d time.Duration) error {
+	b.mu.Lock()
+	d = min(d, b.remaining)
+	if d > 0 {
+		b.remaining -= d
+	}
+	b.mu.Unlock()
+	return sleepContext(ctx, d)
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // handleExemplarsScenario returns exemplars and nothing else. There is no delay
