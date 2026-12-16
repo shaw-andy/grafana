@@ -99,6 +99,12 @@ function migrateLibraryPanelModel(result: LibraryElementDTO): LibraryElementDTO 
   };
 }
 
+// Library panel uids come from dashboard JSON that any editor can write, so they must never be
+// able to add path segments or a query string to the request URL.
+function libraryElementPath(uid: string): string {
+  return `/api/library-elements/${encodeURIComponent(uid)}`;
+}
+
 export async function getLibraryPanel(uid: string, isHandled = false): Promise<LibraryElementDTO> {
   if (await isK8sLibraryPanelsClientEnabled()) {
     const result = await libraryPanelsK8sClient.get(uid, isHandled);
@@ -108,9 +114,10 @@ export async function getLibraryPanel(uid: string, isHandled = false): Promise<L
   const response = await lastValueFrom(
     getBackendSrv().fetch<{ result: LibraryElementDTO }>({
       method: 'GET',
-      url: `/api/library-elements/${uid}`,
+      url: libraryElementPath(uid),
       showSuccessAlert: !isHandled,
       showErrorAlert: !isHandled,
+      validatePath: true,
     })
   );
   return migrateLibraryPanelModel(response.data.result);
@@ -159,13 +166,17 @@ export async function updateLibraryPanel(panelSaveModel: PanelModelWithLibraryPa
   }
 
   const kind = LibraryElementKind.Panel;
-  const { result } = await getBackendSrv().patch(`/api/library-elements/${uid}`, {
-    folderUid,
-    name,
-    model,
-    version,
-    kind,
-  });
+  const { result } = await getBackendSrv().patch(
+    libraryElementPath(uid),
+    {
+      folderUid,
+      name,
+      model,
+      version,
+      kind,
+    },
+    { validatePath: true }
+  );
   return result;
 }
 
@@ -174,14 +185,17 @@ export async function deleteLibraryPanel(uid: string): Promise<{ message: string
     return libraryPanelsK8sClient.remove(uid);
   }
 
-  return getBackendSrv().delete(`/api/library-elements/${uid}`);
+  return getBackendSrv().delete(libraryElementPath(uid), undefined, { validatePath: true });
 }
 
 export async function getLibraryPanelConnectedDashboards(
   libraryPanelUid: string
 ): Promise<LibraryElementConnectionDTO[]> {
   const { result } = await getBackendSrv().get<{ result: LibraryElementConnectionDTO[] }>(
-    `/api/library-elements/${libraryPanelUid}/connections`
+    `${libraryElementPath(libraryPanelUid)}/connections`,
+    undefined,
+    undefined,
+    { validatePath: true }
   );
   return result;
 }
@@ -243,13 +257,17 @@ async function updateLibraryVizPanel(vizPanel: VizPanel): Promise<LibraryPanel> 
     return libraryPanelsK8sClient.update(uid, name, model, version, folderUid);
   }
 
-  const { result } = await getBackendSrv().patch(`/api/library-elements/${uid}`, {
-    folderUid,
-    name,
-    model,
-    version,
-    kind,
-  });
+  const { result } = await getBackendSrv().patch(
+    libraryElementPath(uid),
+    {
+      folderUid,
+      name,
+      model,
+      version,
+      kind,
+    },
+    { validatePath: true }
+  );
   return result;
 }
 
