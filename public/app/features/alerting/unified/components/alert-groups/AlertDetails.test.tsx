@@ -92,7 +92,7 @@ describe('AlertDetails', () => {
       grantUserPermissions([GRAFANA_AM_VISIBILITY_PERMISSION, AccessControlAction.AlertingRuleRead]);
       const alert = mockAlertmanagerAlert({
         status: { state: AlertState.Active, silencedBy: [], inhibitedBy: [] },
-        generatorURL: 'https://play.grafana.com/alerting/grafana/rule/123/view',
+        generatorURL: 'https://play.grafana.com/alerting/grafana/123/view',
       });
 
       renderAlertDetails(alert, amSource);
@@ -105,7 +105,7 @@ describe('AlertDetails', () => {
       grantUserPermissions([GRAFANA_AM_VISIBILITY_PERMISSION]);
       const alert = mockAlertmanagerAlert({
         status: { state: AlertState.Active, silencedBy: [], inhibitedBy: [] },
-        generatorURL: 'https://play.grafana.com/alerting/grafana/rule/123/view',
+        generatorURL: 'https://play.grafana.com/alerting/grafana/123/view',
       });
 
       renderAlertDetails(alert, amSource);

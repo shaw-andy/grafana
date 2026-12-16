@@ -3,7 +3,7 @@ import { useFlagGrafanaGrowthHomepage } from '@grafana/runtime/internal';
 import { Badge, LinkButton, Stack, Tooltip } from '@grafana/ui';
 import { SeverityBars } from 'app/features/alerting/unified/triage/scene/filters/SeverityBars';
 import { type SeverityLevel } from 'app/features/alerting/unified/triage/scene/filters/severity';
-import { type AlertmanagerAlert } from 'app/plugins/datasource/alertmanager/types';
+import { makeGrafanaRuleViewLinkFromGeneratorURL } from 'app/features/alerting/unified/utils/misc';
 import { ListRow } from 'app/plugins/panel/dashlist/ListRow';
 
 import { ctaClicked } from '../analytics/main';
@@ -13,20 +13,6 @@ import { SummaryCard, SummaryCardAge, SummaryCardPrefix } from './SummaryCard';
 import { severityLevelColor } from './severity';
 import { type TeamSelection, resolveTeamScope } from './teamFilter';
 import { type FiringAlertsData } from './useFiringAlerts';
-
-/** Extract the path (with query string) from an absolute generatorURL, falling back to the raw value. */
-function alertDetailHref(alert: AlertmanagerAlert) {
-  const raw = alert.generatorURL;
-  if (!raw) {
-    return undefined;
-  }
-  try {
-    const url = new URL(raw);
-    return url.pathname + url.search;
-  } catch {
-    return raw;
-  }
-}
 
 function severityLabel(level?: SeverityLevel): string {
   switch (level) {
@@ -130,7 +116,7 @@ export function FiringAlertsCard({
       items={visibleAlerts}
       getItemKey={({ alert }) => alert.fingerprint}
       renderItem={({ alert, level, startedAt }) => {
-        const detailHref = alertDetailHref(alert);
+        const detailHref = makeGrafanaRuleViewLinkFromGeneratorURL(alert.generatorURL);
         return (
           <ListRow
             isCompact

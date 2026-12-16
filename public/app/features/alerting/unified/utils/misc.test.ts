@@ -6,6 +6,7 @@ import {
   makeFolderAlertsLink,
   makeFolderLink,
   makeFolderSettingsLink,
+  makeGrafanaRuleViewLinkFromGeneratorURL,
   makeLabelBasedSilenceLink,
   makePanelLink,
   sortAlerts,
@@ -126,6 +127,35 @@ describe('create links', () => {
   });
   it('should make panel link', () => {
     expect(makePanelLink('dashboard uid', '1')).toBe('/d/dashboard%20uid?viewPanel=1');
+  });
+});
+
+describe('makeGrafanaRuleViewLinkFromGeneratorURL', () => {
+  it.each([
+    ['https://grafana.example.com/alerting/grafana/abc123/view?orgId=1', '/alerting/grafana/abc123/view?orgId=1'],
+    ['https://grafana.example.com/sub/alerting/grafana/abc-12_3/view', '/alerting/grafana/abc-12_3/view'],
+    ['/alerting/grafana/abc123/view?orgId=2&returnTo=//attacker.example', '/alerting/grafana/abc123/view?orgId=2'],
+  ])('links %s to the rule view page', (generatorURL, expected) => {
+    expect(makeGrafanaRuleViewLinkFromGeneratorURL(generatorURL)).toBe(expected);
+  });
+
+  it.each([
+    undefined,
+    '',
+    ' javascript:alert(1)',
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    '//attacker.example/phish',
+    'https://attacker.example/phish',
+    'https://grafana.example//attacker.example/phish',
+    'https://grafana.example/logout',
+    'https://grafana.example/foo/../logout',
+    '/logout',
+    'https://grafana.example/alerting/grafana/abc123/view/../../../../logout',
+    'https://grafana.example/alerting/grafana/a%2F..%2F..%2Flogout/view',
+    'https://grafana.example/',
+  ])('returns no link for %s', (generatorURL) => {
+    expect(makeGrafanaRuleViewLinkFromGeneratorURL(generatorURL)).toBeUndefined();
   });
 });
 

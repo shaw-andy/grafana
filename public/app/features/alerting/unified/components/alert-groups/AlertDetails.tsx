@@ -1,6 +1,6 @@
 import { css } from '@emotion/css';
 
-import { type GrafanaTheme2 } from '@grafana/data';
+import { type GrafanaTheme2, textUtil } from '@grafana/data';
 import { Trans, t } from '@grafana/i18n';
 import { LinkButton, useStyles2 } from '@grafana/ui';
 import { AlertState, type AlertmanagerAlert } from 'app/plugins/datasource/alertmanager/types';
@@ -10,7 +10,7 @@ import { useSilenceAbility } from '../../hooks/abilities/alertmanager/useSilence
 import { useGlobalRuleAbility } from '../../hooks/abilities/rules/ruleAbilities';
 import { RuleAction, SilenceAction } from '../../hooks/abilities/types';
 import { isGrafanaRulesSource } from '../../utils/datasource';
-import { makeAMLink, makeLabelBasedSilenceLink } from '../../utils/misc';
+import { makeAMLink, makeGrafanaRuleViewLinkFromGeneratorURL, makeLabelBasedSilenceLink } from '../../utils/misc';
 import { AnnotationDetailsField } from '../AnnotationDetailsField';
 
 interface AmNotificationsAlertDetailsProps {
@@ -28,6 +28,9 @@ export const AlertDetails = ({ alert, alertManagerSourceName }: AmNotificationsA
   const isSeeSourceButtonEnabled = isGrafanaSource ? isGranted(viewRuleAbility) : true;
   const canCreateSilence = isGranted(useSilenceAbility({ action: SilenceAction.Create }));
   const canUpdateSilence = isGranted(useSilenceAbility({ action: SilenceAction.Update }));
+  const sourceHref = isGrafanaSource
+    ? makeGrafanaRuleViewLinkFromGeneratorURL(alert.generatorURL)
+    : sanitizeExternalSourceUrl(alert.generatorURL);
 
   return (
     <>
@@ -55,8 +58,8 @@ export const AlertDetails = ({ alert, alertManagerSourceName }: AmNotificationsA
             <Trans i18nKey="alerting.alert-details.silence">Silence</Trans>
           </LinkButton>
         )}
-        {isSeeSourceButtonEnabled && alert.generatorURL && (
-          <LinkButton className={styles.button} href={alert.generatorURL} icon={'chart-line'} size={'sm'}>
+        {isSeeSourceButtonEnabled && sourceHref && (
+          <LinkButton className={styles.button} href={sourceHref} icon={'chart-line'} size={'sm'}>
             {isGrafanaSource
               ? t('alerting.alert-details.button-see-rule', 'See alert rule')
               : t('alerting.alert-details.button-see-source', 'See source')}
@@ -82,6 +85,14 @@ export const AlertDetails = ({ alert, alertManagerSourceName }: AmNotificationsA
     </>
   );
 };
+
+function sanitizeExternalSourceUrl(generatorURL?: string): string | undefined {
+  if (!generatorURL) {
+    return undefined;
+  }
+  const sanitized = textUtil.sanitizeUrl(generatorURL);
+  return sanitized === 'about:blank' ? undefined : sanitized;
+}
 
 const getStyles = (theme: GrafanaTheme2) => ({
   button: css({
