@@ -1024,6 +1024,11 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
     if ('links' in panel) {
       panel.links = [];
     }
+    if (panel.type === 'row' && 'panels' in panel) {
+      panel.panels?.forEach((rowPanel) => {
+        rowPanel.links = [];
+      });
+    }
   });
 
   // Remove annotation queries, attach snapshotData: [] for backwards compatibility
