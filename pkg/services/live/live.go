@@ -741,7 +741,7 @@ func (g *GrafanaLive) handleOnSubscribe(clientContextWithSpan context.Context, c
 		return centrifuge.SubscribeReply{}, centrifuge.ErrorInternal
 	}
 
-	ns := user.GetNamespace()
+	ns := orgchannel.LiveNamespaceFor(user)
 	if ns != info.Value {
 		logger.Info("Error subscribing: wrong orgId", "user", client.UserID(), "client", client.ID(), "channel", e.Channel)
 		return centrifuge.SubscribeReply{}, centrifuge.ErrorPermissionDenied
@@ -851,7 +851,7 @@ func (g *GrafanaLive) handleOnPublish(clientCtxWithSpan context.Context, client 
 		return centrifuge.PublishReply{}, centrifuge.ErrorInternal
 	}
 
-	if user.GetNamespace() != ns.Value {
+	if orgchannel.LiveNamespaceFor(user) != ns.Value {
 		logger.Info("Error subscribing: wrong namespace", "user", client.UserID(), "client", client.ID(), "channel", e.Channel)
 		return centrifuge.PublishReply{}, centrifuge.ErrorPermissionDenied
 	}
@@ -1060,7 +1060,7 @@ func (g *GrafanaLive) handlePluginScope(ctx context.Context, _ identity.Requeste
 }
 
 func (g *GrafanaLive) handleStreamScope(u identity.Requester, namespace string) (model.ChannelHandlerFactory, error) {
-	return g.ManagedStreamRunner.GetOrCreateStream(u.GetNamespace(), live.ScopeStream, namespace)
+	return g.ManagedStreamRunner.GetOrCreateStream(orgchannel.LiveNamespaceFor(u), live.ScopeStream, namespace)
 }
 
 func (g *GrafanaLive) handleDatasourceScope(ctx context.Context, user identity.Requester, namespace string) (model.ChannelHandlerFactory, error) {
@@ -1109,7 +1109,7 @@ func (g *GrafanaLive) HandleHTTPPublish(ctx *contextmodel.ReqContext) response.R
 	logger.Debug("Publish API cmd", "identity", ctx.GetUsername(), "channel", cmd.Channel)
 	user := ctx.SignedInUser
 	channel := cmd.Channel
-	ns := user.GetNamespace()
+	ns := orgchannel.LiveNamespaceFor(user)
 
 	if g.Pipeline != nil {
 		rule, ok, err := g.Pipeline.Get(ns, channel)
@@ -1158,7 +1158,7 @@ func (g *GrafanaLive) HandleHTTPPublish(ctx *contextmodel.ReqContext) response.R
 		return response.Error(code, text, nil)
 	}
 	if reply.Data != nil {
-		err = g.Publish(ctx.GetNamespace(), cmd.Channel, cmd.Data)
+		err = g.Publish(orgchannel.LiveNamespaceFor(ctx.SignedInUser), cmd.Channel, cmd.Data)
 		if err != nil {
 			logger.Error("Error publish to channel", "error", err, "channel", cmd.Channel)
 			return response.Error(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), nil)
@@ -1177,9 +1177,9 @@ func (g *GrafanaLive) HandleListHTTP(c *contextmodel.ReqContext) response.Respon
 	var channels []*managedstream.ManagedChannel
 	var err error
 	if g.IsHA() {
-		channels, err = g.surveyCaller.CallManagedStreams(c.GetNamespace())
+		channels, err = g.surveyCaller.CallManagedStreams(orgchannel.LiveNamespaceFor(c.SignedInUser))
 	} else {
-		channels, err = g.ManagedStreamRunner.GetManagedChannels(c.GetNamespace())
+		channels, err = g.ManagedStreamRunner.GetManagedChannels(orgchannel.LiveNamespaceFor(c.SignedInUser))
 	}
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), err)
@@ -1199,7 +1199,7 @@ func (g *GrafanaLive) HandleInfoHTTP(ctx *contextmodel.ReqContext) response.Resp
 
 // HandleChannelRulesListHTTP ...
 func (g *GrafanaLive) HandleChannelRulesListHTTP(c *contextmodel.ReqContext) response.Response {
-	result, err := g.pipelineStorage.ListChannelRules(c.Req.Context(), c.GetNamespace())
+	result, err := g.pipelineStorage.ListChannelRules(c.Req.Context(), orgchannel.LiveNamespaceFor(c.SignedInUser))
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Failed to get channel rules", err)
 	}
@@ -1284,7 +1284,7 @@ func (g *GrafanaLive) HandlePipelineConvertTestHTTP(c *contextmodel.ReqContext) 
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Error creating pipeline", err)
 	}
-	rule, ok, err := channelRuleGetter.Get(c.GetNamespace(), req.Channel)
+	rule, ok, err := channelRuleGetter.Get(orgchannel.LiveNamespaceFor(c.SignedInUser), req.Channel)
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Error getting channel rule", err)
 	}
@@ -1294,7 +1294,7 @@ func (g *GrafanaLive) HandlePipelineConvertTestHTTP(c *contextmodel.ReqContext) 
 	if rule.Converter == nil {
 		return response.Error(http.StatusNotFound, "No converter found", nil)
 	}
-	channelFrames, err := pipe.DataToChannelFrames(c.Req.Context(), *rule, c.GetNamespace(), req.Channel, []byte(req.Data))
+	channelFrames, err := pipe.DataToChannelFrames(c.Req.Context(), *rule, orgchannel.LiveNamespaceFor(c.SignedInUser), req.Channel, []byte(req.Data))
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Error converting data", err)
 	}
@@ -1314,7 +1314,7 @@ func (g *GrafanaLive) HandleChannelRulesPostHTTP(c *contextmodel.ReqContext) res
 	if err != nil {
 		return response.Error(http.StatusBadRequest, "Error decoding channel rule", err)
 	}
-	rule, err := g.pipelineStorage.CreateChannelRule(c.Req.Context(), c.GetNamespace(), cmd)
+	rule, err := g.pipelineStorage.CreateChannelRule(c.Req.Context(), orgchannel.LiveNamespaceFor(c.SignedInUser), cmd)
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Failed to create channel rule", err)
 	}
@@ -1337,7 +1337,7 @@ func (g *GrafanaLive) HandleChannelRulesPutHTTP(c *contextmodel.ReqContext) resp
 	if cmd.Pattern == "" {
 		return response.Error(http.StatusBadRequest, "Rule pattern required", nil)
 	}
-	rule, err := g.pipelineStorage.UpdateChannelRule(c.Req.Context(), c.GetNamespace(), cmd)
+	rule, err := g.pipelineStorage.UpdateChannelRule(c.Req.Context(), orgchannel.LiveNamespaceFor(c.SignedInUser), cmd)
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Failed to update channel rule", err)
 	}
@@ -1360,7 +1360,7 @@ func (g *GrafanaLive) HandleChannelRulesDeleteHTTP(c *contextmodel.ReqContext) r
 	if cmd.Pattern == "" {
 		return response.Error(http.StatusBadRequest, "Rule pattern required", nil)
 	}
-	err = g.pipelineStorage.DeleteChannelRule(c.Req.Context(), c.GetNamespace(), cmd)
+	err = g.pipelineStorage.DeleteChannelRule(c.Req.Context(), orgchannel.LiveNamespaceFor(c.SignedInUser), cmd)
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Failed to delete channel rule", err)
 	}
@@ -1380,7 +1380,7 @@ func (g *GrafanaLive) HandlePipelineEntitiesListHTTP(_ *contextmodel.ReqContext)
 
 // HandleWriteConfigsListHTTP ...
 func (g *GrafanaLive) HandleWriteConfigsListHTTP(c *contextmodel.ReqContext) response.Response {
-	backends, err := g.pipelineStorage.ListWriteConfigs(c.Req.Context(), c.GetNamespace())
+	backends, err := g.pipelineStorage.ListWriteConfigs(c.Req.Context(), orgchannel.LiveNamespaceFor(c.SignedInUser))
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Failed to get write configs", err)
 	}
@@ -1404,7 +1404,7 @@ func (g *GrafanaLive) HandleWriteConfigsPostHTTP(c *contextmodel.ReqContext) res
 	if err != nil {
 		return response.Error(http.StatusBadRequest, "Error decoding write config create command", err)
 	}
-	result, err := g.pipelineStorage.CreateWriteConfig(c.Req.Context(), c.GetNamespace(), cmd)
+	result, err := g.pipelineStorage.CreateWriteConfig(c.Req.Context(), orgchannel.LiveNamespaceFor(c.SignedInUser), cmd)
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "Failed to create write config", err)
 	}

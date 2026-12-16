@@ -47,6 +47,17 @@ func TestStripK8sNamespace(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestLiveNamespace(t *testing.T) {
+	require.Equal(t, "default", LiveNamespace("default", 1))
+	require.Equal(t, "org-2", LiveNamespace("org-2", 2))
+	require.Equal(t, "stacks-4242", LiveNamespace("stacks-4242", 1))
+	// A stack namespace resolves to org 1, so other orgs on the stack get their own namespace.
+	require.Equal(t, "org-2", LiveNamespace("stacks-4242", 2))
+	require.Equal(t, "org-3", LiveNamespace("stacks-4242", 3))
+	require.Equal(t, "org-3", LiveNamespace("org-2", 3))
+	require.Equal(t, "default", LiveNamespace("", 1))
+}
+
 func TestPrependOrgID(t *testing.T) {
 	channel := "plugin/testdata/random-20Hz-stream"
 	channelID := PrependK8sNamespace("org-2", channel)
