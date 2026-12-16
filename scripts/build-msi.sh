@@ -75,6 +75,14 @@ else
 fi
 MANUFACTURER="Grafana Labs"
 
+# Build inputs are pinned by content so a replaced download or a moved image tag
+# cannot change the installer. Update the digest together with the tag/URL.
+WINE_IMAGE="scottyhardy/docker-wine:stable-10.0-20250608@sha256:337d81a03405ea8580690641673bd4f167a533c9a3ba7391190a65f1d06c6398"
+NSSM_URL="https://dl.grafana.com/ci/nssm-2.24.zip"
+NSSM_SHA256="727d1e42275c605e0f04aba98095c38a8e1e46def453cdffce42869428aa6743"
+WIX_URL="https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip"
+WIX_SHA256="6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31"
+
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
@@ -92,19 +100,26 @@ docker run --rm \
   -v "${TARGZ_FILE}:/tmp/grafana.tar.gz:ro" \
   -v "${PACKAGING_DIR}/resources:/src/resources:ro" \
   -v "${WORK_DIR}:/work" \
-  scottyhardy/docker-wine:stable-10.0-20250608 \
+  "${WINE_IMAGE}" \
   /bin/bash -c '
     set -euo pipefail
+    nssm_url="$1"; nssm_sha256="$2"; wix_url="$3"; wix_sha256="$4"
 
     mkdir -p /src
 
-    # Download NSSM (Windows service manager)
-    wget -q "https://dl.grafana.com/ci/nssm-2.24.zip" -O /tmp/nssm.zip
+    # Download NSSM (Windows service manager) and the WiX3 toolchain
+    wget -q "${nssm_url}" -O /tmp/nssm.zip
+    wget -q "${wix_url}" -O /tmp/wix.zip
+
+    # Refuse to unpack or run either archive unless it matches its pinned digest
+    echo "${nssm_sha256}  /tmp/nssm.zip" | sha256sum -c - \
+      || { echo "error: checksum mismatch for ${nssm_url}" >&2; exit 1; }
+    echo "${wix_sha256}  /tmp/wix.zip" | sha256sum -c - \
+      || { echo "error: checksum mismatch for ${wix_url}" >&2; exit 1; }
+
     unzip -q /tmp/nssm.zip -d /tmp/nssm
     mv /tmp/nssm/nssm-2.24 /src/nssm-2.24
 
-    # Download WiX3 toolchain
-    wget -q "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -O /tmp/wix.zip
     mkdir -p /src/wix3
     unzip -q /tmp/wix.zip -d /src/wix3
 
@@ -167,7 +182,7 @@ docker run --rm \
       -out "$(winepath -w /src/grafana.msi)"
 
     cp /src/grafana.msi /work/grafana.msi
-  '
+  ' _ "${NSSM_URL}" "${NSSM_SHA256}" "${WIX_URL}" "${WIX_SHA256}"
 
 mkdir -p "${REPO_ROOT}/dist"
 cp "${WORK_DIR}/grafana.msi" "${REPO_ROOT}/dist/${FILENAME}"
