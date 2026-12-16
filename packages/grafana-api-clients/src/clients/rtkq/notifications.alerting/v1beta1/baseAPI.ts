@@ -11,6 +11,7 @@ export const api = createApi({
   reducerPath: 'notificationsAlertingAPIv1beta1',
   baseQuery: createBaseQuery({
     baseURL: BASE_URL,
+    validatePath: true,
   }),
   endpoints: () => ({}),
 });

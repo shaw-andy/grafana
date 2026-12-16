@@ -10,7 +10,19 @@ export interface RequestOptions extends BackendSrvRequest {
   body?: BackendSrvRequest['data'];
 }
 
-export type CreateBaseQueryOptions = { baseURL: string } | { getBaseURL: () => Promise<string> };
+export type CreateBaseQueryOptions = ({ baseURL: string } | { getBaseURL: () => Promise<string> }) & {
+  /**
+   * Reject request URLs that contain path traversal, such as resource names with `../`.
+   */
+  validatePath?: boolean;
+};
+
+// `validatePath` in backend_srv catches `..`, but a lone `.` segment still collapses when the browser
+// resolves the URL, so a resource named `.` would address a different endpoint.
+function hasDotSegment(url: string) {
+  const path = url.split(/[?#]/)[0];
+  return path.split('/').some((segment) => /^(\.|%2e){1,2}$/i.test(segment));
+}
 
 export function createBaseQuery(options: CreateBaseQueryOptions): BaseQueryFn<RequestOptions> {
   // Get the correct resolver once for all API calls
@@ -19,6 +31,12 @@ export function createBaseQuery(options: CreateBaseQueryOptions): BaseQueryFn<Re
   async function backendSrvBaseQuery(requestOptions: RequestOptions) {
     try {
       const baseURL = await resolveBaseURL();
+      const url = baseURL + requestOptions.url;
+      const validatePath = requestOptions.validatePath ?? options.validatePath;
+      if (validatePath && hasDotSegment(url)) {
+        throw new Error('Invalid request path');
+      }
+
       const headers: Record<string, string> = {
         ...requestOptions.headers,
       };
@@ -38,10 +56,11 @@ export function createBaseQuery(options: CreateBaseQueryOptions): BaseQueryFn<Re
       const { data: responseData, ...meta } = await lastValueFrom(
         getBackendSrv().fetch({
           ...requestOptions,
-          url: baseURL + requestOptions.url,
+          url,
           // Default to GET so backend_srv correctly skips success alerts for queries
           method: requestOptions.method ?? 'GET',
           showErrorAlert: requestOptions.showErrorAlert ?? false,
+          validatePath,
           data: requestOptions.body,
           headers,
         })
