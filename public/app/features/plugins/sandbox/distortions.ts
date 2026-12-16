@@ -7,6 +7,7 @@ import { type Monaco } from '@grafana/ui';
 import { loadScriptIntoSandbox } from './codeLoader';
 import { forbiddenElements } from './constants';
 import { recursivePatchObjectAsLiveTarget } from './documentSandbox';
+import { distortMonacoApis, distortMonacoObject } from './monacoSandbox';
 import { type SandboxEnvironment, type SandboxPluginMeta } from './types';
 import { logWarning, unboxRegexesFromMembraneProxy } from './utils';
 
@@ -68,6 +69,8 @@ type DistortionMap = Map<
 const generalDistortionMap: DistortionMap = new Map();
 
 const SANDBOX_LIVE_API_PATCHED = Symbol.for('@SANDBOX_LIVE_API_PATCHED');
+// module namespace objects (e.g. an ES module build of monaco) cannot carry the patched marker
+const patchedMonacoInstances = new WeakSet<object>();
 
 export function getGeneralSandboxDistortionMap() {
   if (generalDistortionMap.size === 0) {
@@ -458,9 +461,15 @@ async function distortMonacoEditor(distortions: DistortionMap) {
   const monacoEditor: Monaco = Reflect.get(window, 'monaco');
 
   // do not double patch
-  if (!monacoEditor || Object.hasOwn(monacoEditor, SANDBOX_LIVE_API_PATCHED)) {
+  if (
+    !monacoEditor ||
+    patchedMonacoInstances.has(monacoEditor) ||
+    Object.hasOwn(monacoEditor, SANDBOX_LIVE_API_PATCHED)
+  ) {
     return;
   }
+  patchedMonacoInstances.add(monacoEditor);
+  distortMonacoApis(monacoEditor, distortions);
   const originalSetMonarchTokensProvider = monacoEditor.languages.setMonarchTokensProvider;
 
   // NOTE: this function in particular is called only once per intialized custom language inside a plugin which is a
@@ -514,6 +523,15 @@ async function distortPostMessage(distortions: DistortionMap) {
 export function distortLiveApis(_originalValue: ProxyTarget): ProxyTarget | undefined {
   distortMonacoEditor(generalDistortionMap);
   return;
+}
+
+/**
+ * Returns a replacement when `originalValue` is a monaco editor or model the plugin does not own.
+ * The page's monaco instance can be created after the sandbox, so it is patched here first.
+ */
+export function distortForeignMonacoObject(originalValue: ProxyTarget, pluginId: string): ProxyTarget | undefined {
+  distortMonacoEditor(generalDistortionMap);
+  return distortMonacoObject(originalValue, pluginId) as ProxyTarget | undefined;
 }
 
 function distortLodash(distortions: DistortionMap) {
