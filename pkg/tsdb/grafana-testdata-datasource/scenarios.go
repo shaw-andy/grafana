@@ -1337,6 +1337,9 @@ func predictableCSVWave(query backend.DataQuery, model kinds.TestDataQuery) ([]*
 		var err error
 
 		rawValues := strings.TrimRight(strings.TrimSpace(subQ.ValuesCSV), ",") // Strip Trailing Comma
+		if err = checkCSVValueList(rawValues); err != nil {
+			return nil, err
+		}
 		rawValesCSV := strings.Split(rawValues, ",")
 		values := make([]*float64, len(rawValesCSV))
 

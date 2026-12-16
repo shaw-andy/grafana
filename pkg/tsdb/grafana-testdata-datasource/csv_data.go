@@ -17,6 +17,15 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 )
 
+// Limits on user-supplied CSV so a single query cannot allocate memory in
+// proportion to an arbitrarily large request body. maxCSVRows matches the
+// point ceiling used by the generated scenarios such as random walk.
+const (
+	maxCSVContentBytes = 1 << 20
+	maxCSVRows         = 10000
+	maxCSVColumns      = 1000
+)
+
 func (s *Service) handleCsvContentScenario(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	resp := backend.NewQueryDataResponse()
 
@@ -29,6 +38,9 @@ func (s *Service) handleCsvContentScenario(ctx context.Context, req *backend.Que
 		csvContent := model.CsvContent
 		if len(csvContent) == 0 {
 			continue
+		}
+		if len(csvContent) > maxCSVContentBytes {
+			return nil, fmt.Errorf("csv content exceeds the maximum size of %d bytes", maxCSVContentBytes)
 		}
 
 		alias := model.Alias
@@ -127,6 +139,10 @@ func LoadCsvContent(ioReader io.Reader, name string) (*data.Frame, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read header line: %v", err)
 	}
+	if len(headerFields) > maxCSVColumns {
+		return nil, fmt.Errorf("csv has more than %d columns", maxCSVColumns)
+	}
+	reader.ReuseRecord = true
 
 	fields := []*data.Field{}
 	fieldNames := []string{}
@@ -137,12 +153,15 @@ func LoadCsvContent(ioReader io.Reader, name string) (*data.Frame, error) {
 		fieldRawValues = append(fieldRawValues, []string{})
 	}
 
-	for {
+	for rows := 0; ; rows++ {
 		lineValues, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			break // reached end of the file
 		} else if err != nil {
 			return nil, fmt.Errorf("failed to read line: %v", err)
+		}
+		if rows >= maxCSVRows {
+			return nil, fmt.Errorf("csv has more than %d rows", maxCSVRows)
 		}
 
 		for fieldIndex, value := range lineValues {
@@ -194,7 +213,22 @@ func LoadCsvContent(ioReader io.Reader, name string) (*data.Frame, error) {
 }
 
 func csvLineToField(stringInput string) (*data.Field, error) {
+	if err := checkCSVValueList(stringInput); err != nil {
+		return nil, err
+	}
 	return csvValuesToField(strings.Split(strings.ReplaceAll(stringInput, " ", ""), ","))
+}
+
+// checkCSVValueList rejects a comma separated value list before it is split,
+// so an oversized list is never expanded into per-value allocations.
+func checkCSVValueList(values string) error {
+	if len(values) > maxCSVContentBytes {
+		return fmt.Errorf("csv values exceed the maximum size of %d bytes", maxCSVContentBytes)
+	}
+	if strings.Count(values, ",") >= maxCSVRows {
+		return fmt.Errorf("csv values have more than %d entries", maxCSVRows)
+	}
+	return nil
 }
 
 func csvValuesToField(parts []string) (*data.Field, error) {
