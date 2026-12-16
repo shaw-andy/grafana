@@ -41,7 +41,13 @@ export const SignupInvitedPage = () => {
   const styles = useStyles2(getStyles);
 
   useAsync(async () => {
-    const invite = await getBackendSrv().get(`/api/user/invite/${code}`);
+    if (!code) {
+      return;
+    }
+
+    const invite = await getBackendSrv().get(`/api/user/invite/${encodeURIComponent(code)}`, undefined, undefined, {
+      validatePath: true,
+    });
 
     setInitFormModel({
       email: invite.email,
