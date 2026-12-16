@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/grafana/dskit/services"
+	"github.com/grafana/grafana/pkg/api"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/util"
@@ -111,7 +112,14 @@ func (s *instrumentationService) stop(failureReason error) error {
 
 func (s *instrumentationService) newInstrumentationServer() (*http.Server, *mux.Router) {
 	router := mux.NewRouter()
-	router.Handle("/metrics", promhttp.HandlerFor(s.promGatherer, promhttp.HandlerOpts{EnableOpenMetrics: true}))
+	metricsHandler := promhttp.HandlerFor(s.promGatherer, promhttp.HandlerOpts{EnableOpenMetrics: true})
+	router.Handle("/metrics", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if metricsBasicAuthConfigured(s.cfg) && !api.BasicAuthenticatedRequest(r, s.cfg.MetricsEndpointBasicAuthUsername, s.cfg.MetricsEndpointBasicAuthPassword) {
+			requestBasicAuth(w)
+			return
+		}
+		metricsHandler.ServeHTTP(w, r)
+	}))
 
 	RegisterHealthEndpoints(router, s.healthNotifier)
 
@@ -124,4 +132,27 @@ func (s *instrumentationService) newInstrumentationServer() (*http.Server, *mux.
 	}
 
 	return srv, router
+}
+
+func metricsBasicAuthConfigured(cfg *setting.Cfg) bool {
+	return cfg.MetricsEndpointBasicAuthUsername != "" && cfg.MetricsEndpointBasicAuthPassword != ""
+}
+
+func requestBasicAuth(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Basic realm="Grafana"`)
+	http.Error(w, "Unauthorized", http.StatusUnauthorized)
+}
+
+// requireAdminAuth guards cluster administration pages (memberlist, ring) on the
+// instrumentation server. These pages expose cluster membership and can remove
+// ring instances, so unlike /metrics they fail closed: without [metrics]
+// basic_auth_username and basic_auth_password configured, every request is refused.
+func requireAdminAuth(cfg *setting.Cfg, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !metricsBasicAuthConfigured(cfg) || !api.BasicAuthenticatedRequest(r, cfg.MetricsEndpointBasicAuthUsername, cfg.MetricsEndpointBasicAuthPassword) {
+			requestBasicAuth(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
