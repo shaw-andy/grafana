@@ -131,7 +131,14 @@ func (s *FolderUIDRepairService) isOrgRepaired(ctx context.Context, orgID int64)
 // per-org: gating on a per-org marker would leave orgs created after the pass disabled
 // forever, most obviously once the one-shot toggle is turned off again.
 func (s *FolderUIDRepairService) cleanupAllowed(ctx context.Context) (bool, error) {
-	v, ok, err := s.kv.Get(ctx, kvstore.AllOrganizations, repairKVNamespace, repairKVKeyAllOrgs)
+	return folderUIDRepairComplete(ctx, s.kv)
+}
+
+func folderUIDRepairComplete(ctx context.Context, kv kvstore.KVStore) (bool, error) {
+	if kv == nil {
+		return false, nil
+	}
+	v, ok, err := kv.Get(ctx, kvstore.AllOrganizations, repairKVNamespace, repairKVKeyAllOrgs)
 	if err != nil {
 		return false, err
 	}

@@ -7,6 +7,7 @@ import (
 	"github.com/grafana/grafana/pkg/api/routing"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/db"
+	"github.com/grafana/grafana/pkg/infra/kvstore"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
 	grafanaapiserver "github.com/grafana/grafana/pkg/services/apiserver"
@@ -22,6 +23,7 @@ func ProvideService(cfg *setting.Cfg, sqlStore db.DB, routeRegister routing.Rout
 	l := &LibraryElementService{
 		Cfg:               cfg,
 		SQLStore:          sqlStore,
+		kv:                kvstore.ProvideService(sqlStore),
 		RouteRegister:     routeRegister,
 		folderService:     folderService,
 		dashboardsService: dashboardsService,
@@ -56,6 +58,7 @@ type Service interface {
 type LibraryElementService struct {
 	Cfg               *setting.Cfg
 	SQLStore          db.DB
+	kv                kvstore.KVStore
 	RouteRegister     routing.RouteRegister
 	folderService     folder.Service
 	dashboardsService dashboards.DashboardService
