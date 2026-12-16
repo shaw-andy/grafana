@@ -117,6 +117,7 @@ func (pd *PublicDashboardServiceImpl) GetPublicDashboardForView(ctx context.Cont
 		dash.Data.Get("timepicker").Set("hidden", !pubdash.TimeSelectionEnabled)
 		sanitizeData(dash.Data)
 	}
+	sanitizeAnnotations(dash.Data)
 
 	return &dtos.DashboardFullWithMeta{Meta: meta, Dashboard: dash.Data}, nil
 }

@@ -479,6 +479,84 @@ func sanitizeDataV2(data *simplejson.Json) {
 	}
 }
 
+// Public annotations are only served for the Grafana datasource, and FindAnnotations
+// reads their filters from the stored dashboard, not from the view. The view keeps
+// only fields the frontend needs to render annotation toggles, so query text under
+// any datasource-specific key is dropped.
+var (
+	publicAnnotationKeys = map[string]bool{
+		"name": true, "datasource": true, "enable": true, "hide": true, "iconColor": true,
+		"filter": true, "target": true, "type": true, "builtIn": true, "placement": true,
+		"mappings": true, "showIn": true, "limit": true, "matchAny": true, "tags": true,
+	}
+	publicAnnotationSpecV2Keys = map[string]bool{
+		"name": true, "enable": true, "hide": true, "iconColor": true, "builtIn": true,
+		"filter": true, "placement": true, "mappings": true, "query": true, "legacyOptions": true,
+	}
+	publicAnnotationDataQueryV2Keys = map[string]bool{
+		"kind": true, "group": true, "version": true, "datasource": true, "spec": true,
+	}
+	publicAnnotationTargetKeys = map[string]bool{
+		"limit": true, "matchAny": true, "tags": true, "type": true, "refId": true,
+	}
+)
+
+// sanitizeAnnotations removes annotation query text from both the classic
+// (annotations.list[].target) and v2 (annotations[].spec.query.spec) layouts.
+func sanitizeAnnotations(data *simplejson.Json) {
+	annotations := data.Get("annotations")
+
+	for _, annoObj := range annotations.Get("list").MustArray() {
+		anno, ok := annoObj.(map[string]any)
+		if !ok {
+			continue
+		}
+		keepOnlyKeys(anno, publicAnnotationKeys)
+		sanitizeAnnotationTarget(anno, "target")
+	}
+
+	for _, annoObj := range annotations.MustArray() {
+		anno, ok := annoObj.(map[string]any)
+		if !ok {
+			continue
+		}
+		spec, ok := anno["spec"].(map[string]any)
+		if !ok {
+			delete(anno, "spec")
+			continue
+		}
+		keepOnlyKeys(spec, publicAnnotationSpecV2Keys)
+		sanitizeAnnotationTarget(spec, "legacyOptions")
+		if query, ok := spec["query"].(map[string]any); ok {
+			keepOnlyKeys(query, publicAnnotationDataQueryV2Keys)
+			sanitizeAnnotationTarget(query, "spec")
+		} else {
+			delete(spec, "query")
+		}
+	}
+}
+
+func sanitizeAnnotationTarget(parent map[string]any, key string) {
+	value, exists := parent[key]
+	if !exists {
+		return
+	}
+	target, ok := value.(map[string]any)
+	if !ok {
+		delete(parent, key)
+		return
+	}
+	keepOnlyKeys(target, publicAnnotationTargetKeys)
+}
+
+func keepOnlyKeys(obj map[string]any, allowed map[string]bool) {
+	for k := range obj {
+		if !allowed[k] {
+			delete(obj, k)
+		}
+	}
+}
+
 // isDashboardV2 returns true for dashboard API versions v2 and above.
 // v0/v1 (including empty, which implies legacy v1) use the panels schema.
 func isDashboardV2(dash *dashboards.Dashboard) bool {
