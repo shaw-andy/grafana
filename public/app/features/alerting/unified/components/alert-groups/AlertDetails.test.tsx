@@ -112,6 +112,61 @@ describe('AlertDetails', () => {
 
       expect(screen.queryByRole('link', { name: /see alert rule/i })).not.toBeInTheDocument();
     });
+
+    // Same property as the homepage firing-alerts card: a generator address on a
+    // Grafana alert instance must not become a link that runs script, leaves this
+    // origin, or hits logout. No link is safe.
+    function harmfulGeneratorLink(href: string): string {
+      const value = href.trim();
+      if (value === '' || value === 'about:blank') {
+        return '';
+      }
+      if (/^(javascript|data|vbscript):/i.test(value)) {
+        return 'script-url';
+      }
+      if (value.startsWith('//') || value.startsWith('\\')) {
+        return 'off-origin';
+      }
+      if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+        try {
+          const parsed = new URL(value);
+          if (parsed.origin !== window.location.origin) {
+            return 'off-origin';
+          }
+          return harmfulGeneratorLink(parsed.pathname + parsed.search);
+        } catch {
+          return 'off-origin';
+        }
+      }
+      const pathname = value.split(/[?#]/)[0];
+      if (pathname.startsWith('//') || pathname.includes('\\')) {
+        return 'off-origin';
+      }
+      if (pathname === '/logout' || pathname.endsWith('/logout')) {
+        return 'logout';
+      }
+      return '';
+    }
+
+    it.each([
+      ['a javascript address', ' javascript:alert(1)'],
+      ['a protocol-relative address', '//attacker.example/phish'],
+      ['an absolute address on another host', 'https://attacker.example/phish'],
+      ['an absolute address whose path is logout', 'https://grafana.example/logout'],
+    ])('does not turn %s into a harmful See alert rule link', (label, generatorURL) => {
+      const amSource = setupGrafanaAlertmanager();
+      grantUserPermissions([GRAFANA_AM_VISIBILITY_PERMISSION, AccessControlAction.AlertingRuleRead]);
+      const alert = mockAlertmanagerAlert({
+        status: { state: AlertState.Active, silencedBy: [], inhibitedBy: [] },
+        generatorURL,
+      });
+
+      renderAlertDetails(alert, amSource);
+
+      const link = screen.queryByRole('link', { name: /see alert rule/i });
+      const href = link?.getAttribute('href') ?? '';
+      expect({ label, href, harm: harmfulGeneratorLink(href) }).toEqual({ label, href, harm: '' });
+    });
   });
 
   describe('See source button — external source', () => {

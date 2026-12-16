@@ -133,6 +133,78 @@ describe('FiringAlertsCard', () => {
     );
   });
 
+  // Security property for generator addresses that arrive on an alert instance.
+  // A link is harmful when following it would run a script, leave this origin,
+  // or hit the logout route. Absence of a link is safe. A same-origin path that
+  // is not logout is safe, including the rule view used for ordinary alerts.
+  function harmfulGeneratorLink(href: string): string {
+    const value = href.trim();
+    if (value === '' || value === 'about:blank') {
+      return '';
+    }
+    if (/^(javascript|data|vbscript):/i.test(value)) {
+      return 'script-url';
+    }
+    if (value.startsWith('//') || value.startsWith('\\')) {
+      return 'off-origin';
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+      try {
+        const parsed = new URL(value);
+        if (parsed.origin !== window.location.origin) {
+          return 'off-origin';
+        }
+        return harmfulGeneratorLink(parsed.pathname + parsed.search);
+      } catch {
+        return 'off-origin';
+      }
+    }
+    const pathname = value.split(/[?#]/)[0];
+    if (pathname.startsWith('//') || pathname.includes('\\')) {
+      return 'off-origin';
+    }
+    if (pathname === '/logout' || pathname.endsWith('/logout')) {
+      return 'logout';
+    }
+    return '';
+  }
+
+  it.each([
+    ['a javascript address', ' javascript:alert(1)', 'Script alert'],
+    ['a javascript address without surrounding space', 'javascript:alert(1)', 'Plain script alert'],
+    ['a protocol-relative address', '//attacker.example/phish', 'Protocol relative'],
+    [
+      'an absolute address whose path is a double slash',
+      'https://grafana.example//attacker.example/phish',
+      'Double slash',
+    ],
+    ['an absolute address whose path logs the user out', 'https://grafana.example/logout', 'Logout alert'],
+    [
+      'an absolute address whose path normalizes to logout',
+      'https://grafana.example/foo/../logout',
+      'Normalized logout',
+    ],
+    ['a raw logout path', '/logout', 'Raw logout'],
+  ])(
+    'does not turn %s into a link that runs script, leaves the origin, or logs the user out',
+    async (_label, generatorURL, alertname) => {
+      mockTeams([]);
+      mockAlerts([
+        makeAlert({
+          generatorURL,
+          labels: { alertname, severity: 'critical', team: 'platform' },
+        }),
+      ]);
+
+      render(<FiringAlertsCardWithData />);
+
+      expect(await screen.findByText(alertname)).toBeInTheDocument();
+      const link = screen.queryByRole('link', { name: new RegExp(`^${alertname}`) });
+      const href = link?.getAttribute('href') ?? '';
+      expect({ href, harm: harmfulGeneratorLink(href) }).toEqual({ href, harm: '' });
+    }
+  );
+
   it('counts non-canonical severity aliases by canonical level', async () => {
     mockTeams([]);
     mockAlerts([critAliasAlert, sev2Alert]);
