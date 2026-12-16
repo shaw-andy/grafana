@@ -810,11 +810,19 @@ func (l *LibraryElementService) deleteLibraryElementsInFolderUID(c context.Conte
 // checking folder permissions; callers must have already confirmed the folder is gone. Elements
 // still connected to a dashboard are kept and block the delete (as in the permission-checked path).
 func (l *LibraryElementService) deleteLibraryElementsInFolderUIDUnchecked(c context.Context, orgID int64, folderUID string) error {
+	where, args, err := l.libraryElementsInFolderFilter(c, orgID, folderUID)
+	if err != nil {
+		return err
+	}
+	if where == "" {
+		return nil
+	}
+
 	var elements []struct {
 		UID string `xorm:"uid"`
 	}
-	err := l.SQLStore.WithDbSession(c, func(session *db.Session) error {
-		return session.SQL("SELECT uid FROM library_element WHERE folder_uid=? AND org_id=?", folderUID, orgID).Find(&elements)
+	err = l.SQLStore.WithDbSession(c, func(session *db.Session) error {
+		return session.SQL("SELECT uid FROM library_element WHERE "+where, args...).Find(&elements)
 	})
 	if err != nil {
 		return err
@@ -832,9 +840,41 @@ func (l *LibraryElementService) deleteLibraryElementsInFolderUIDUnchecked(c cont
 	}
 
 	return l.SQLStore.WithTransactionalDbSession(c, func(session *db.Session) error {
-		_, err := session.Exec("DELETE FROM library_element WHERE folder_uid=? AND org_id=?", folderUID, orgID)
+		_, err := session.Exec(append([]any{"DELETE FROM library_element WHERE " + where}, args...)...)
 		return err
 	})
+}
+
+// libraryElementsInFolderFilter returns the WHERE clause selecting the library elements that belong
+// to folderUID, or an empty clause when none can be attributed to it. Until the folder UID repair has
+// finished, folder_uid can name a different folder than folder_id, which the repair treats as
+// authoritative, so elements are matched by the folder's numeric ID instead.
+func (l *LibraryElementService) libraryElementsInFolderFilter(c context.Context, orgID int64, folderUID string) (string, []any, error) {
+	repaired, err := folderUIDRepairComplete(c, l.kv)
+	if err != nil {
+		return "", nil, err
+	}
+	if repaired {
+		return "folder_uid=? AND org_id=?", []any{folderUID, orgID}, nil
+	}
+
+	if l.folderService == nil {
+		return "", nil, errors.New("cannot resolve folder for library element deletion before the folder UID repair has run")
+	}
+	serviceCtx, serviceUser := identity.WithServiceIdentity(c, orgID)
+	f, err := l.folderService.Get(serviceCtx, &folder.GetFolderQuery{
+		OrgID:        orgID,
+		UID:          &folderUID,
+		SignedInUser: serviceUser,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	// folder_id 0 is the general folder, so a folder without a numeric ID owns no elements yet.
+	if f.ID == 0 { // nolint:staticcheck
+		return "", nil, nil
+	}
+	return "folder_id=? AND org_id=?", []any{f.ID, orgID}, nil // nolint:staticcheck
 }
 
 // folderUIDsInUse returns the distinct folder UIDs that contain library elements in the org.
