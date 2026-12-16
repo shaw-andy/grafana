@@ -342,7 +342,12 @@ export function useRuleWithLocation({
   }, [ruleIdentifier, rulerRuleGroup, ruleSource, ruleLocation]);
 
   return {
-    loading: isLoadingRuleLocation || isLoadingDsFeatures || isLoadingRulerGroup || isUninitializedRulerGroup,
+    // The ruler group is only fetched once the rule location is known, so a failed location lookup
+    // would otherwise leave it uninitialized and the caller loading forever.
+    loading:
+      isLoadingRuleLocation ||
+      isLoadingDsFeatures ||
+      (!ruleLocationError && (isLoadingRulerGroup || isUninitializedRulerGroup)),
     error: ruleLocationError ?? rulerRuleGroupError,
     result: ruleWithLocation,
   };
