@@ -579,6 +579,8 @@ async function copyDashboardUrl(row: LogRowModel, rows: LogRowModel[], timeRange
   };
 
   const currentURL = new URL(window.location.href);
+  // The URL login token belongs to the current user and must not be shared in the link.
+  currentURL.searchParams.delete('auth_token');
 
   currentURL.searchParams.set('panelState', JSON.stringify(panelState));
   const range = getLogsPermalinkRange(row, rows, {

@@ -207,7 +207,8 @@ func (sk8s *shortURLK8sHandler) getKubernetesRedirectFromShortURL(c *contextmode
 		return
 	}
 
-	c.Resp.Header().Add("Location", value.Url)
+	// Links stored before the token was stripped at creation may still carry it.
+	c.Resp.Header().Add("Location", shorturls.RemoveURLLoginToken(value.Url))
 	c.Resp.WriteHeader(http.StatusFound)
 }
 
@@ -224,6 +225,7 @@ func (sk8s *shortURLK8sHandler) createKubernetesShortURLsHandler(c *contextmodel
 		return
 	}
 
+	cmd.Path = shorturls.RemoveURLLoginToken(cmd.Path)
 	c.Logger.Debug("Creating short URL", "path", cmd.Path)
 	obj := shorturl.LegacyCreateCommandToUnstructured(cmd)
 	obj.SetGenerateName("s") // becomes a prefix

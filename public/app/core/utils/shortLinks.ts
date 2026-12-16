@@ -37,8 +37,30 @@ export function buildShortUrl(k8sShortUrl: ShortURL) {
   return `${hostUrl}/goto/${key}`;
 }
 
+// The URL login token identifies the signed-in user, so it must never end up in a stored or shared link.
+const URL_LOGIN_PARAM = 'auth_token';
+
+function removeUrlLoginToken(path: string): string {
+  const hashIndex = path.indexOf('#');
+  const hash = hashIndex >= 0 ? path.substring(hashIndex) : '';
+  const withoutHash = hashIndex >= 0 ? path.substring(0, hashIndex) : path;
+  const queryIndex = withoutHash.indexOf('?');
+  if (queryIndex < 0) {
+    return path;
+  }
+
+  const params = new URLSearchParams(withoutHash.substring(queryIndex + 1));
+  if (!params.has(URL_LOGIN_PARAM)) {
+    return path;
+  }
+  params.delete(URL_LOGIN_PARAM);
+
+  const query = params.toString();
+  return withoutHash.substring(0, queryIndex) + (query ? `?${query}` : '') + hash;
+}
+
 function getRelativeURLPath(url: string) {
-  let path = url.replace(buildHostUrl(), '');
+  let path = removeUrlLoginToken(url.replace(buildHostUrl(), ''));
   return path.startsWith('/') ? path.substring(1, path.length) : path;
 }
 
@@ -129,7 +151,7 @@ export const createDashboardShareUrl = (dashboard: DashboardScene, opts: ShareLi
     uid: isSnapshot ? (dashboard.state.meta.snapshotKey ?? dashboard.state.uid) : dashboard.state.uid,
     slug: isSnapshot ? undefined : dashboard.state.meta.slug,
     currentQueryParams: location.search,
-    updateQuery: urlParamsUpdate,
+    updateQuery: { ...urlParamsUpdate, [URL_LOGIN_PARAM]: null },
     absolute: !opts.useShortUrl,
     isSnapshot,
   });

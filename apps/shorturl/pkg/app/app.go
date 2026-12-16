@@ -111,7 +111,7 @@ func New(cfg app.Config) (app.App, error) {
 							}
 						}()
 
-						redirectURL := appURL + "/" + info.Spec.Path
+						redirectURL := removeURLLoginToken(appURL + "/" + info.Spec.Path)
 						if req.URL.Query().Get("redirect") == "false" { // helpful for testing
 							return json.NewEncoder(w).Encode(shorturlv1beta1.GetGotoResponse{
 								Url: redirectURL,
