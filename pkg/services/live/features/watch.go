@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/services/apiserver"
 	"github.com/grafana/grafana/pkg/services/live/model"
+	"github.com/grafana/grafana/pkg/services/live/orgchannel"
 )
 
 // WatchRunner will start a watch task and broadcast results
@@ -120,7 +121,7 @@ func (b *WatchRunner) OnSubscribe(_ context.Context, u identity.Requester, e mod
 	}
 
 	current = &watcher{
-		ns:        u.GetNamespace(),
+		ns:        orgchannel.LiveNamespaceFor(u),
 		channel:   e.Channel,
 		publisher: b.publisher,
 		watch:     watch,

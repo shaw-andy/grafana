@@ -243,7 +243,7 @@ func (s *Stream) GetHandlerForPath(_ string) (model.ChannelHandler, error) {
 
 func (s *Stream) OnSubscribe(ctx context.Context, u identity.Requester, e model.SubscribeEvent) (model.SubscribeReply, backend.SubscribeStreamStatus, error) {
 	reply := model.SubscribeReply{}
-	frameJSON, ok, err := s.frameCache.GetFrame(ctx, u.GetNamespace(), e.Channel)
+	frameJSON, ok, err := s.frameCache.GetFrame(ctx, orgchannel.LiveNamespaceFor(u), e.Channel)
 	if err != nil {
 		return reply, 0, err
 	}

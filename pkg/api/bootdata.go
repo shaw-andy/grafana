@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/licensing"
+	"github.com/grafana/grafana/pkg/services/live/orgchannel"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginsettings"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginstore"
 	dashboardkind "github.com/grafana/grafana/pkg/services/store/kind/dashboard"
@@ -210,6 +211,9 @@ func (hs *HTTPServer) getFrontendSettings(c *contextmodel.ReqContext) (*dtos.Fro
 	}
 
 	frontendSettings.Namespace = hs.namespacer(c.OrgID)
+	// A stack namespace is shared by every org on the stack, so Live channels fall back
+	// to the org id prefix for orgs the stack namespace does not resolve to.
+	frontendSettings.LiveNamespaced = orgchannel.LiveNamespace(frontendSettings.Namespace, c.OrgID) == frontendSettings.Namespace
 
 	// [TODO] Probably needs to be moved to GetBaseFrontendSettings, and toggle moved to open feature
 	// experimental scope features
