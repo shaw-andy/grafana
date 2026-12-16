@@ -126,14 +126,31 @@ type FuncNode struct {
 	F      *Func
 	Args   []Node
 	Prefix string
+	depth  int
 }
 
 func newFunc(pos Pos, name string, f Func) *FuncNode {
-	return &FuncNode{NodeType: NodeFunc, Pos: pos, Name: name, F: &f}
+	return &FuncNode{NodeType: NodeFunc, Pos: pos, Name: name, F: &f, depth: 1}
 }
 
 func (f *FuncNode) append(arg Node) {
 	f.Args = append(f.Args, arg)
+	f.depth = max(f.depth, nodeDepth(arg)+1)
+}
+
+// nodeDepth returns the height of the subtree rooted at n. Heights are
+// recorded when nodes are built so that measuring them never recurses.
+func nodeDepth(n Node) int {
+	switch n := n.(type) {
+	case *BinaryNode:
+		return n.depth
+	case *UnaryNode:
+		return n.depth
+	case *FuncNode:
+		return n.depth
+	default:
+		return 1
+	}
 }
 
 // String returns the string representation of the FuncNode so it fulfills the Node interface.
@@ -303,10 +320,12 @@ type BinaryNode struct {
 	Args     [2]Node
 	Operator item
 	OpStr    string
+	depth    int
 }
 
 func newBinary(operator item, arg1, arg2 Node) *BinaryNode {
-	return &BinaryNode{NodeType: NodeBinary, Pos: operator.pos, Args: [2]Node{arg1, arg2}, Operator: operator, OpStr: operator.val}
+	return &BinaryNode{NodeType: NodeBinary, Pos: operator.pos, Args: [2]Node{arg1, arg2}, Operator: operator, OpStr: operator.val,
+		depth: max(nodeDepth(arg1), nodeDepth(arg2)) + 1}
 }
 
 // String returns the string representation of the BinaryNode so it fulfills the Node interface.
@@ -341,10 +360,11 @@ type UnaryNode struct {
 	Arg      Node
 	Operator item
 	OpStr    string
+	depth    int
 }
 
 func newUnary(operator item, arg Node) *UnaryNode {
-	return &UnaryNode{NodeType: NodeUnary, Pos: operator.pos, Arg: arg, Operator: operator, OpStr: operator.val}
+	return &UnaryNode{NodeType: NodeUnary, Pos: operator.pos, Arg: arg, Operator: operator, OpStr: operator.val, depth: nodeDepth(arg) + 1}
 }
 
 // String returns the string representation of the UnaryNode so it fulfills the Node interface.

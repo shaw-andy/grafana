@@ -26,7 +26,14 @@ type Tree struct {
 	lex       *lexer
 	token     [1]item // one-token lookahead for parser.
 	peekCount int
+	nesting   int // current recursion depth of F.
 }
+
+// MaxNestingDepth bounds both parser recursion and the height of the parsed
+// tree. Parsing, checking, and evaluating an expression all recurse once per
+// level, and a Go stack overflow aborts the process rather than panicking, so
+// deeper input must be rejected before it is recursed into.
+const MaxNestingDepth = 1000
 
 // Func holds the structure of a parsed function call.
 type Func struct {
@@ -121,13 +128,19 @@ func (t *Tree) unexpected(token item, context string) {
 func (t *Tree) recover(errp *error) {
 	e := recover()
 	if e != nil {
-		if _, ok := e.(runtime.Error); ok {
-			panic(e)
-		}
 		if t != nil {
+			t.Root = nil
 			t.stopParse()
 		}
-		*errp = e.(error)
+		if rerr, ok := e.(runtime.Error); ok {
+			*errp = fmt.Errorf("expr: internal parser error: %w", rerr)
+			return
+		}
+		if err, ok := e.(error); ok {
+			*errp = err
+			return
+		}
+		*errp = fmt.Errorf("expr: %v", e)
 	}
 }
 
@@ -136,6 +149,15 @@ func (t *Tree) startParse(funcs []map[string]Func, lex *lexer) {
 	t.Root = nil
 	t.lex = lex
 	t.funcs = funcs
+	t.nesting = 0
+}
+
+// checkDepth terminates processing if n is nested deeper than MaxNestingDepth.
+func (t *Tree) checkDepth(n Node) Node {
+	if nodeDepth(n) > MaxNestingDepth {
+		t.errorf("expression exceeds maximum nesting depth of %d", MaxNestingDepth)
+	}
+	return n
 }
 
 // stopParse terminates parsing.
@@ -188,7 +210,7 @@ func (t *Tree) O() Node {
 	for {
 		switch t.peek().typ {
 		case itemOr:
-			n = newBinary(t.next(), n, t.A())
+			n = t.checkDepth(newBinary(t.next(), n, t.A()))
 		default:
 			return n
 		}
@@ -201,7 +223,7 @@ func (t *Tree) A() Node {
 	for {
 		switch t.peek().typ {
 		case itemAnd:
-			n = newBinary(t.next(), n, t.C())
+			n = t.checkDepth(newBinary(t.next(), n, t.C()))
 		default:
 			return n
 		}
@@ -214,7 +236,7 @@ func (t *Tree) C() Node {
 	for {
 		switch t.peek().typ {
 		case itemEq, itemNotEq, itemGreater, itemGreaterEq, itemLess, itemLessEq:
-			n = newBinary(t.next(), n, t.P())
+			n = t.checkDepth(newBinary(t.next(), n, t.P()))
 		default:
 			return n
 		}
@@ -227,7 +249,7 @@ func (t *Tree) P() Node {
 	for {
 		switch t.peek().typ {
 		case itemPlus, itemMinus:
-			n = newBinary(t.next(), n, t.M())
+			n = t.checkDepth(newBinary(t.next(), n, t.M()))
 		default:
 			return n
 		}
@@ -240,7 +262,7 @@ func (t *Tree) M() Node {
 	for {
 		switch t.peek().typ {
 		case itemMult, itemDiv, itemMod:
-			n = newBinary(t.next(), n, t.E())
+			n = t.checkDepth(newBinary(t.next(), n, t.E()))
 		default:
 			return n
 		}
@@ -253,7 +275,7 @@ func (t *Tree) E() Node {
 	for {
 		switch t.peek().typ {
 		case itemPow:
-			n = newBinary(t.next(), n, t.F())
+			n = t.checkDepth(newBinary(t.next(), n, t.F()))
 		default:
 			return n
 		}
@@ -262,11 +284,18 @@ func (t *Tree) E() Node {
 
 // F is v | "(" O ")" | "!" O | "-" O in the grammar.
 func (t *Tree) F() Node {
+	// Every recursive production (parentheses, unary operators, and function
+	// arguments) passes through F, so bounding it bounds parser recursion.
+	t.nesting++
+	defer func() { t.nesting-- }()
+	if t.nesting > MaxNestingDepth {
+		t.errorf("expression exceeds maximum nesting depth of %d", MaxNestingDepth)
+	}
 	switch token := t.peek(); token.typ {
 	case itemNumber, itemFunc, itemVar:
 		return t.v()
 	case itemNot, itemMinus:
-		return newUnary(t.next(), t.F())
+		return t.checkDepth(newUnary(t.next(), t.F()))
 	case itemLeftParen:
 		t.next()
 		n := t.O()
@@ -323,6 +352,7 @@ func (t *Tree) Func() (f *FuncNode) {
 			t.backup()
 			node := t.O()
 			f.append(node)
+			t.checkDepth(f)
 			if len(f.Args) == 1 && f.F.VariantReturn {
 				f.F.Return = node.Return()
 			}
