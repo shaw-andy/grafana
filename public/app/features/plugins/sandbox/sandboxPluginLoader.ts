@@ -91,6 +91,10 @@ async function doImportPluginModuleInSandbox(meta: SandboxPluginMeta): Promise<S
       // distortions are interceptors to modify the behavior of objects when
       // the code inside the sandbox tries to access them
       distortionCallback,
+      // `window.top` is unforgeable, so the membrane cannot proxy it. While the sandbox iframe
+      // stays attached, `top` hands plugin code the raw Grafana window (bypassing every
+      // distortion). Detaching the iframe makes `top` resolve to null.
+      keepAlive: false,
       defaultPolicy: defaultTrustedTypesPolicy,
       liveTargetCallback: isLiveTarget,
       // endowments are custom variables we make available to plugins in their window object

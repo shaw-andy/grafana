@@ -4,6 +4,8 @@ import { cloneDeep, isFunction } from 'lodash';
 
 import { type Monaco } from '@grafana/ui';
 
+import { SystemJS } from '../loader/systemjs';
+
 import { loadScriptIntoSandbox } from './codeLoader';
 import { forbiddenElements } from './constants';
 import { recursivePatchObjectAsLiveTarget } from './documentSandbox';
@@ -84,6 +86,8 @@ export function getGeneralSandboxDistortionMap() {
     distortMonacoEditor(generalDistortionMap);
     distortPostMessage(generalDistortionMap);
     distortLodash(generalDistortionMap);
+    distortSystemJS(generalDistortionMap);
+    distortStringTimers(generalDistortionMap);
   }
   return generalDistortionMap;
 }
@@ -539,4 +543,85 @@ function distortLodash(distortions: DistortionMap) {
     };
   }
   distortions.set(cloneDeep, cloneDeepDistortion);
+}
+
+/**
+ * SystemJS fetches and evaluates modules in the Grafana page (outside the sandbox),
+ * so sandboxed plugins must not reach the loader through any path
+ * (window.System, window.top.System, System.constructor.prototype, ...).
+ * The membrane hands every host value to the distortion callback, so hiding the loader
+ * objects by identity covers every route to them.
+ */
+function distortSystemJS(distortions: DistortionMap) {
+  const loader: unknown = SystemJS;
+  if (!loader || typeof loader !== 'object') {
+    return;
+  }
+
+  function getBlockedLoaderDistortion(_originalValue: unknown, meta: SandboxPluginMeta) {
+    logWarning(`Plugin ${meta.id} tried to access the SystemJS module loader`, {
+      pluginId: meta.id,
+      attrOrMethod: 'System',
+      entity: 'window',
+    });
+    return Object.freeze(Object.create(null));
+  }
+
+  function getBlockedMethodDistortion(_originalValue: unknown, meta: SandboxPluginMeta) {
+    logWarning(`Plugin ${meta.id} tried to use a SystemJS module loader method`, {
+      pluginId: meta.id,
+      attrOrMethod: 'System',
+      entity: 'window',
+    });
+    return () => {
+      throw new Error('The SystemJS module loader is not available in sandboxed plugins');
+    };
+  }
+
+  function blockMethodsOf(target: object) {
+    for (const key of Reflect.ownKeys(target)) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      for (const value of [descriptor?.value, descriptor?.get, descriptor?.set]) {
+        if (typeof value === 'function') {
+          distortions.set(value, getBlockedMethodDistortion);
+        }
+      }
+    }
+  }
+
+  blockMethodsOf(loader);
+  distortions.set(loader, getBlockedLoaderDistortion);
+
+  let proto: object | null = Reflect.getPrototypeOf(loader);
+  while (proto && proto !== Object.prototype) {
+    blockMethodsOf(proto);
+    distortions.set(proto, getBlockedLoaderDistortion);
+    proto = Reflect.getPrototypeOf(proto);
+  }
+}
+
+// Host timers evaluate string handlers in the Grafana page, outside the sandbox.
+function distortStringTimers(distortions: DistortionMap) {
+  function getTimerDistortion(originalMethod: unknown, meta: SandboxPluginMeta) {
+    return function timerDistortion(this: unknown, handler: unknown, ...args: unknown[]) {
+      if (typeof handler !== 'function') {
+        logWarning(`Plugin ${meta.id} tried to use a string handler in a timer`, {
+          pluginId: meta.id,
+          attrOrMethod: 'setTimeout',
+          entity: 'window',
+        });
+        throw new Error('String handlers for timers are not allowed in sandboxed plugins');
+      }
+      if (isFunction(originalMethod)) {
+        return originalMethod.call(this, handler, ...args);
+      }
+    };
+  }
+
+  for (const method of ['setTimeout', 'setInterval']) {
+    const descriptor = Object.getOwnPropertyDescriptor(window, method);
+    if (descriptor?.value) {
+      distortions.set(descriptor.value, getTimerDistortion);
+    }
+  }
 }
