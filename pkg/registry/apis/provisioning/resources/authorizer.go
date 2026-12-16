@@ -236,15 +236,15 @@ func (a *ProvisioningAuthorizer) getFolderID(ctx context.Context, path string) (
 // Returns an error if the file does not exist, cannot be parsed, or its resource
 // type is not in SupportedProvisioningResources — we block operations on missing,
 // unrecognisable, or unsupported files.
-func (a *ProvisioningAuthorizer) resolveFileGVR(ctx context.Context, path string) (schema.GroupVersionResource, error) {
+func (a *ProvisioningAuthorizer) resolveFileGVR(ctx context.Context, path string) (schema.GroupVersionResource, string, error) {
 	info, err := a.reader.Read(ctx, path, "")
 	if err != nil {
-		return schema.GroupVersionResource{}, fmt.Errorf("read file %q: %w", path, err)
+		return schema.GroupVersionResource{}, "", fmt.Errorf("read file %q: %w", path, err)
 	}
 
-	_, gvk, _, err := ParseFileResource(ctx, info)
+	obj, gvk, _, err := ParseFileResource(ctx, info)
 	if err != nil {
-		return schema.GroupVersionResource{}, fmt.Errorf("parse file %q: %w", path, err)
+		return schema.GroupVersionResource{}, "", fmt.Errorf("parse file %q: %w", path, err)
 	}
 
 	// Folders are authorized through their own dedicated path (authorizeFolder,
@@ -259,13 +259,13 @@ func (a *ProvisioningAuthorizer) resolveFileGVR(ctx context.Context, path string
 		if supported.Group == gvk.Group && supported.Kind == gvk.Kind {
 			_, gvr, err := a.clients.ForKind(ctx, schema.GroupVersionKind{Group: supported.Group, Kind: supported.Kind})
 			if err != nil {
-				return schema.GroupVersionResource{}, fmt.Errorf("resolve client for %s/%s: %w", supported.Group, supported.Kind, err)
+				return schema.GroupVersionResource{}, "", fmt.Errorf("resolve client for %s/%s: %w", supported.Group, supported.Kind, err)
 			}
-			return gvr, nil
+			return gvr, obj.GetName(), nil
 		}
 	}
 
-	return schema.GroupVersionResource{}, fmt.Errorf("unsupported resource type %s/%s at %q", gvk.Group, gvk.Kind, path)
+	return schema.GroupVersionResource{}, "", fmt.Errorf("unsupported resource type %s/%s at %q", gvk.Group, gvk.Kind, path)
 }
 
 // authorizeFileVerb checks if the user has the given verb permission on a file at path
@@ -274,17 +274,31 @@ func (a *ProvisioningAuthorizer) resolveFileGVR(ctx context.Context, path string
 //
 // Returns an error if the file does not exist, is unparseable, or contains an
 // unsupported resource type.
+//
+// Checks on an existing resource (anything but create) name the resource
+// declared in the file. Without a name, a check against the root of a
+// folderless or instance repository carries neither a name nor a folder, which
+// the access checker answers as "can the user do this to any resource of this
+// type", so such checks are refused instead.
 func (a *ProvisioningAuthorizer) authorizeFileVerb(ctx context.Context, path, folderID, verb string) error {
-	gvr, err := a.resolveFileGVR(ctx, path)
+	gvr, name, err := a.resolveFileGVR(ctx, path)
 	if err != nil {
 		return err
 	}
 
-	return a.access.Check(ctx, authlib.CheckRequest{
+	req := authlib.CheckRequest{
 		Group:    gvr.Group,
 		Resource: gvr.Resource,
 		Verb:     verb,
-	}, folderID)
+	}
+	if verb != utils.VerbCreate {
+		if name == "" {
+			return fmt.Errorf("file %q does not declare a resource name", path)
+		}
+		req.Name = name
+	}
+
+	return a.access.Check(ctx, req, folderID)
 }
 
 // authorizeFolder is a private helper that checks if the user has permission to perform
