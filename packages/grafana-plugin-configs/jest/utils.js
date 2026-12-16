@@ -5,6 +5,7 @@ export const grafanaESModules = [
   '@wojtekmaj/date-utils',
   'ol',
   'd3',
+  'd3-random',
   'd3-color',
   'd3-interpolate',
   'd3-scale-chromatic',
