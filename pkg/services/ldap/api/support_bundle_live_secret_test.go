@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -123,10 +124,13 @@ func TestSupportBundleCollectorPreservesLiveLDAPSecrets(t *testing.T) {
 	_, _ = ldapSvc.User("directory-user")
 	_, _ = ldapSvc.Client().Users([]string{"directory-user"})
 
-	requireClientCertDialReachesNetwork(t, ldapSvc)
+	assertClientCertDialReachesNetwork(t, ldapSvc)
 
 	got := countPayloadsContaining(payloads, configuredBindSecret, 3, 5*time.Second)
-	require.Equal(t, 3, got, "login, user search, and multi-user search must still bind with the configured directory secret after a support bundle is collected")
+	if got != 3 {
+		t.Errorf("login, user search, and multi-user search presented the configured directory secret %d times, want 3", got)
+	}
+	require.False(t, t.Failed())
 }
 
 func ldapServerSettings(port int, extra map[string]any) map[string]any {
@@ -151,15 +155,22 @@ func ldapServerSettings(port int, extra map[string]any) map[string]any {
 // network error means the configured key is still the one the client uses.
 func requireClientCertDialReachesNetwork(t *testing.T, ldapSvc *service.LDAPImpl) {
 	t.Helper()
+	assertClientCertDialReachesNetwork(t, ldapSvc)
+	require.False(t, t.Failed())
+}
+
+func assertClientCertDialReachesNetwork(t *testing.T, ldapSvc *service.LDAPImpl) {
+	t.Helper()
 
 	statuses, err := ldapSvc.Client().Ping()
 	require.NoError(t, err)
 	require.Len(t, statuses, 3)
 
-	for _, status := range statuses[1:] {
+	for i, status := range statuses[1:] {
 		var opErr *net.OpError
-		require.Error(t, status.Error)
-		require.ErrorAs(t, status.Error, &opErr)
+		if status.Error == nil || !errors.As(status.Error, &opErr) {
+			t.Errorf("client certificate dial for server %d did not reach the network: %v", i+1, status.Error)
+		}
 	}
 }
 
