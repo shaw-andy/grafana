@@ -16,6 +16,12 @@ interface Props {
   onSave: (v: string | object) => void;
 }
 
+// The stream is joined onto a relative URL, so separators, dot segments or escapes
+// would let a saved dashboard redirect the credentialed POST to another API route.
+function isSinglePathSegment(stream: string): boolean {
+  return stream.length > 0 && stream !== '.' && !stream.includes('..') && !/[\/\\%?#\u0000-\u001f\u007f]/.test(stream);
+}
+
 export function LivePublish({ height, mode, body, addr, onSave }: Props) {
   const txt = useMemo(() => {
     if (mode === MessagePublishMode.JSON) {
@@ -41,7 +47,11 @@ export function LivePublish({ height, mode, body, addr, onSave }: Props) {
         alert('expected stream scope!');
         return;
       }
-      return getBackendSrv().post(`api/live/push/${addr.stream}`, body);
+      if (!isSinglePathSegment(addr.stream)) {
+        alert('invalid stream name');
+        return;
+      }
+      return getBackendSrv().post(`api/live/push/${encodeURIComponent(addr.stream)}`, body, { validatePath: true });
     }
 
     if (!isValidLiveChannelAddress(addr)) {
