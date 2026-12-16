@@ -22,6 +22,7 @@ import { getBackendSrv } from '@grafana/runtime';
 
 import { getRandomLine } from './LogIpsum';
 import { type TestDataDataQuery, type StreamingQuery } from './dataquery';
+import { clampCount, MAX_STREAMING_BANDS } from './limits';
 
 export const defaultStreamQuery: StreamingQuery = {
   type: 'signal',
@@ -68,7 +69,8 @@ function runSignalStream(
       ],
     };
 
-    const { spread, speed, bands = 0, noise } = query;
+    const { spread, speed, noise } = query;
+    const bands = clampCount(query.bands ?? 0, 0, MAX_STREAMING_BANDS);
     for (let i = 0; i < bands; i++) {
       const suffix = bands > 1 ? ` ${i + 1}` : '';
       schema.fields.push({ name: 'Min' + suffix, type: FieldType.number });

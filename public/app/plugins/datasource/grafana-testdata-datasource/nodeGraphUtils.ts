@@ -10,10 +10,12 @@ import {
   addRow,
 } from '@grafana/data';
 
+import { clampCount } from './limits';
 import * as serviceMapResponseSmall from './testData/serviceMapResponse';
 import * as serviceMapResponsMedium from './testData/serviceMapResponseMedium';
 
-export function generateRandomNodes(count = 10, seed?: number) {
+export function generateRandomNodes(requestedCount = 10, seed?: number) {
+  const count = clampCount(requestedCount, 10);
   const nodes = [];
   const edges: string[] = [];
   const rand = randomLcg(seed);
