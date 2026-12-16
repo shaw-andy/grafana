@@ -1,6 +1,7 @@
 package testdatasource
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -151,7 +152,13 @@ func (s *Service) testStreamHandler(rw http.ResponseWriter, req *http.Request) {
 	}
 	rw.WriteHeader(http.StatusOK)
 
+	ctx, cancel := context.WithTimeout(req.Context(), maxStreamDuration)
+	defer cancel()
+
 	for i := start; i <= count; i++ {
+		if ctx.Err() != nil {
+			return
+		}
 		if _, err := io.WriteString(rw, line(i)+"\n"); err != nil {
 			ctxLogger.Error("Failed to write response", "error", err)
 			return
@@ -160,7 +167,9 @@ func (s *Service) testStreamHandler(rw http.ResponseWriter, req *http.Request) {
 		if flush > rand.Intn(100) {
 			rw.(http.Flusher).Flush()
 		}
-		time.Sleep(speed)
+		if err := sleepContext(ctx, speed); err != nil {
+			return
+		}
 	}
 }
 
