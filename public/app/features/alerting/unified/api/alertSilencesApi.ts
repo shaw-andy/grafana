@@ -8,6 +8,14 @@ export type SilenceCreatedResponse = {
   silenceId: string;
 };
 
+function silencesUrl(datasourceUid: string) {
+  return `/api/alertmanager/${encodeURIComponent(datasourceUid)}/api/v2/silences`;
+}
+
+function silenceUrl(datasourceUid: string, silenceId: string) {
+  return `/api/alertmanager/${encodeURIComponent(datasourceUid)}/api/v2/silence/${encodeURIComponent(silenceId)}`;
+}
+
 export const alertSilencesApi = alertingApi.injectEndpoints({
   endpoints: (build) => ({
     getSilences: build.query<
@@ -19,7 +27,8 @@ export const alertSilencesApi = alertingApi.injectEndpoints({
       }
     >({
       query: ({ datasourceUid, ruleMetadata, accessControl }) => ({
-        url: `/api/alertmanager/${datasourceUid}/api/v2/silences`,
+        url: silencesUrl(datasourceUid),
+        validatePath: true,
         params: {
           ruleMetadata,
           // query param is lowercased on backend for consistency with folder endpoint
@@ -46,7 +55,8 @@ export const alertSilencesApi = alertingApi.injectEndpoints({
       }
     >({
       query: ({ datasourceUid, id, ruleMetadata, accessControl }) => ({
-        url: `/api/alertmanager/${datasourceUid}/api/v2/silence/${id}`,
+        url: silenceUrl(datasourceUid, id),
+        validatePath: true,
         showErrorAlert: false,
         params: {
           ruleMetadata,
@@ -66,7 +76,8 @@ export const alertSilencesApi = alertingApi.injectEndpoints({
       }
     >({
       query: ({ datasourceUid, payload }) => ({
-        url: `/api/alertmanager/${datasourceUid}/api/v2/silences`,
+        url: silencesUrl(datasourceUid),
+        validatePath: true,
         method: 'POST',
         data: payload,
       }),
@@ -91,7 +102,8 @@ export const alertSilencesApi = alertingApi.injectEndpoints({
       }
     >({
       query: ({ datasourceUid, silenceId }) => ({
-        url: `/api/alertmanager/${datasourceUid}/api/v2/silence/${silenceId}`,
+        url: silenceUrl(datasourceUid, silenceId),
+        validatePath: true,
         method: 'DELETE',
       }),
       invalidatesTags: ['AlertmanagerSilences'],
