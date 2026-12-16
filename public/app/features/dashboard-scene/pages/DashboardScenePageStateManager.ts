@@ -35,6 +35,7 @@ import {
   isDashboardV2Spec,
   isV2StoredVersion,
 } from 'app/features/dashboard/api/utils';
+import { assertDashboardIsSafe } from 'app/features/dashboard/dashgrid/DashboardLibrary/utils/dashboardSafety';
 import { initializeDashboardAnalyticsAggregator } from 'app/features/dashboard/services/DashboardAnalyticsAggregator';
 import { recordDashboardFetchTiming } from 'app/features/dashboard/services/DashboardFetchTiming';
 import { dashboardLoaderSrv, DashboardLoaderSrvV2 } from 'app/features/dashboard/services/DashboardLoaderSrv';
@@ -769,6 +770,7 @@ export class DashboardScenePageStateManager extends DashboardScenePageStateManag
         value: datasource ?? '',
       },
     ]);
+    assertDashboardIsSafe(interpolatedDashboard, gnetId);
     // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
     return this.buildDashboardDTOFromInterpolated(interpolatedDashboard as DashboardDataDTO);
   }
@@ -798,6 +800,7 @@ export class DashboardScenePageStateManager extends DashboardScenePageStateManag
 
     // Interpolate in the frontend — no backend round-trip needed
     const interpolatedDashboard = await interpolateV1Dashboard(dashboardJson, mappings);
+    assertDashboardIsSafe(interpolatedDashboard, String(gnetId));
     // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
     return this.buildDashboardDTOFromInterpolated(interpolatedDashboard as DashboardDataDTO);
   }
