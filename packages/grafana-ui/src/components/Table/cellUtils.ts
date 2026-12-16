@@ -196,6 +196,51 @@ export function getCellColors(
   return { textColor, bgColor, bgHoverColor };
 }
 
+const normalizeHostname = (hostname: string) => hostname.toLowerCase().replace(/\.+$/, '');
+
+/**
+ * Returns an address that is safe to use as an image `src`, or undefined when the value must not be fetched.
+ *
+ * Image requests to Grafana's own host carry the viewer's session cookie and skip CSRF checks, so a cell value
+ * such as `/logout` would act on behalf of whoever views the table. Only static assets under `<appSubUrl>/public/`
+ * may be loaded from Grafana's host. Cookies are scoped by hostname regardless of scheme or port, and browsers may
+ * upgrade `http` images to `https`, so any other address on the same hostname is rejected.
+ */
+export function getSafeImageUrl(value: string | undefined | null): string | undefined {
+  const raw = value?.trim();
+  if (!raw) {
+    return undefined;
+  }
+
+  if (/^data:image\//i.test(raw)) {
+    return raw;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(raw, document.baseURI);
+  } catch {
+    return undefined;
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return undefined;
+  }
+
+  if (normalizeHostname(url.hostname) !== normalizeHostname(window.location.hostname)) {
+    return url.href;
+  }
+
+  const appSubUrl: string = window.grafanaBootData?.settings?.appSubUrl ?? '';
+  const isStaticAsset =
+    url.origin === window.location.origin &&
+    url.pathname.startsWith(`${appSubUrl.replace(/\/+$/, '')}/public/`) &&
+    !/%2e|%2f|%5c/i.test(url.pathname) &&
+    url.search === '';
+
+  return isStaticAsset ? url.href : undefined;
+}
+
 export interface DataLinksActionsTooltipState {
   coords: DataLinksActionsTooltipCoords;
   links?: LinkModel[];
