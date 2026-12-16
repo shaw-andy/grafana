@@ -1714,85 +1714,6 @@ func validateListHistoryRequest(req *resourcepb.ListRequest) error {
 	return nil
 }
 
-// filterHistoryKeysByVersion filters history keys based on version match criteria
-func filterHistoryKeysByVersion(historyKeys []DataKey, req *resourcepb.ListRequest) ([]DataKey, error) {
-	switch req.GetVersionMatchV2() {
-	case resourcepb.ResourceVersionMatchV2_Exact:
-		exactKeys := make([]DataKey, 0, len(historyKeys))
-		for _, key := range historyKeys {
-			if key.ResourceVersion == req.ResourceVersion {
-				exactKeys = append(exactKeys, key)
-			}
-		}
-		return exactKeys, nil
-	case resourcepb.ResourceVersionMatchV2_NotOlderThan:
-		if req.ResourceVersion > 0 {
-			filteredKeys := make([]DataKey, 0, len(historyKeys))
-			for _, key := range historyKeys {
-				if key.ResourceVersion >= req.ResourceVersion {
-					filteredKeys = append(filteredKeys, key)
-				}
-			}
-			return filteredKeys, nil
-		}
-	default:
-		if req.ResourceVersion > 0 {
-			filteredKeys := make([]DataKey, 0, len(historyKeys))
-			for _, key := range historyKeys {
-				if key.ResourceVersion <= req.ResourceVersion {
-					filteredKeys = append(filteredKeys, key)
-				}
-			}
-			return filteredKeys, nil
-		}
-	}
-	return historyKeys, nil
-}
-
-// applyLiveHistoryFilter applies "live" history logic by ignoring events before the last delete
-func applyLiveHistoryFilter(filteredKeys []DataKey, req *resourcepb.ListRequest) []DataKey {
-	useLatestDeletionAsMinRV := req.ResourceVersion == 0 && req.Source != resourcepb.ListRequest_TRASH && req.GetVersionMatchV2() != resourcepb.ResourceVersionMatchV2_Exact
-	if !useLatestDeletionAsMinRV {
-		return filteredKeys
-	}
-
-	latestDeleteRV := int64(0)
-	for _, key := range filteredKeys {
-		if key.Action == DataActionDeleted && key.ResourceVersion > latestDeleteRV {
-			latestDeleteRV = key.ResourceVersion
-		}
-	}
-	if latestDeleteRV > 0 {
-		liveKeys := make([]DataKey, 0, len(filteredKeys))
-		for _, key := range filteredKeys {
-			if key.ResourceVersion > latestDeleteRV {
-				liveKeys = append(liveKeys, key)
-			}
-		}
-		return liveKeys
-	}
-	return filteredKeys
-}
-
-// applyPagination filters keys based on pagination parameters
-func applyPagination(keys []DataKey, lastSeenRV int64, sortAscending bool) []DataKey {
-	if lastSeenRV == 0 {
-		return keys
-	}
-
-	pagedKeys := make([]DataKey, 0, len(keys))
-	for _, key := range keys {
-		if sortAscending {
-			if key.ResourceVersion > lastSeenRV {
-				pagedKeys = append(pagedKeys, key)
-			}
-		} else if key.ResourceVersion < lastSeenRV {
-			pagedKeys = append(pagedKeys, key)
-		}
-	}
-	return pagedKeys
-}
-
 // ListModifiedSince returns all resources that have changed since the given
 // resource version. If searchLookback is non-zero, a lookback window is applied
 // so that events committed concurrently with the previous call are not missed.
@@ -2070,41 +1991,19 @@ func (k *kvStorageBackend) ListHistory(ctx context.Context, req *resourcepb.List
 		return k.processTrashEntries(ctx, req, fn, listRV, lastSeenRV, sortAscending)
 	}
 
-	// Get all history entries by iterating through datastore keys
-	historyKeys := make([]DataKey, 0, min(defaultListBufferSize, req.Limit+1))
-
-	// Use datastore.Keys to get all data keys for this specific resource
-	for dataKey, err := range k.dataStore.Keys(ctx, ListRequestKey{
+	// Regular history is served descending. Keys are streamed and fetched in
+	// page-sized chunks so a list never holds the whole history set in memory,
+	// and stops reading keys as soon as the caller stops consuming the page.
+	historyKeys := k.dataStore.Keys(ctx, ListRequestKey{
 		Namespace: key.Namespace,
 		Group:     key.Group,
 		Resource:  key.Resource,
 		Name:      key.Name,
-	}, SortOrderDesc) {
-		if err != nil {
-			return 0, err
-		}
-		historyKeys = append(historyKeys, dataKey)
-	}
+	}, SortOrderDesc)
+	chunkSize := historyPageChunkSize(req.Limit)
+	pagedKeys := takeKeys(filterHistoryKeys(historyKeys, req, lastSeenRV), chunkSize)
 
-	// Check if context has been cancelled
-	if ctx.Err() != nil {
-		return 0, ctx.Err()
-	}
-
-	// Apply filtering based on version match
-	filteredKeys, filterErr := filterHistoryKeysByVersion(historyKeys, req)
-	if filterErr != nil {
-		return 0, filterErr
-	}
-
-	// Apply "live" history logic: ignore events before the last delete
-	filteredKeys = applyLiveHistoryFilter(filteredKeys, req)
-
-	// Pagination: filter out items up to and including lastSeenRV. Regular
-	// history is served descending (keys fetched SortOrderDesc above).
-	pagedKeys := applyPagination(filteredKeys, lastSeenRV, false)
-
-	iter := newKvHistoryIterator(ctx, k.dataStore, pagedKeys, listRV, false, false)
+	iter := newKvHistoryIterator(ctx, k.dataStore, pagedKeys, chunkSize, listRV, false, false)
 	defer iter.stop()
 
 	if err := fn(iter); err != nil {
@@ -2138,56 +2037,33 @@ func (k *kvStorageBackend) processTrashEntries(
 
 	listKey := ListRequestKey{Group: reqKey.Group, Resource: reqKey.Resource, Namespace: reqKey.Namespace, Name: reqKey.Name}
 
-	// Stream through keys, tracking name groups to find trash candidates
-	candidates := make([]DataKey, 0, min(defaultListBufferSize, req.Limit+1))
-	var currentName string
-	var latestKey *DataKey
-
-	processNameGroup := func() {
-		if latestKey == nil {
-			return
+	chunkSize := historyPageChunkSize(req.Limit)
+	// Trash is ordered by RV across all names, so each pass has to read every
+	// key for the resource. A pass keeps only a bounded window of the next
+	// candidates in RV order, and another pass runs only if the caller keeps
+	// consuming past that window.
+	window := max(chunkSize, defaultListBufferSize)
+	candidates := func(yield func(DataKey, error) bool) {
+		cursor := lastSeenRV
+		for {
+			batch, truncated, err := k.trashCandidates(ctx, req, listKey, cursor, sortAscending, window)
+			if err != nil {
+				yield(DataKey{}, err)
+				return
+			}
+			for _, dk := range batch {
+				if !yield(dk, nil) {
+					return
+				}
+			}
+			if !truncated || len(batch) == 0 {
+				return
+			}
+			cursor = batch[len(batch)-1].ResourceVersion
 		}
-		// Only include if the latest event for this name is a delete (i.e., resource is in trash)
-		if latestKey.Action != DataActionDeleted {
-			return
-		}
-		// Apply RV filtering
-		if !matchesTrashVersionFilter(req, *latestKey) {
-			return
-		}
-		candidates = append(candidates, *latestKey)
 	}
 
-	for dk, err := range k.dataStore.Keys(ctx, listKey, SortOrderAsc) {
-		if err != nil {
-			return 0, err
-		}
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-
-		if dk.Name != currentName {
-			// Name transitioned — process the previous group
-			processNameGroup()
-		}
-		// Track the latest key for the current name (keys are in ASC order, so last one wins)
-		currentName = dk.Name
-		latestKey = &dk
-	}
-	// Process the final name group
-	processNameGroup()
-
-	slices.SortFunc(candidates, func(a, b DataKey) int {
-		if sortAscending {
-			return cmp.Compare(a.ResourceVersion, b.ResourceVersion)
-		}
-		return cmp.Compare(b.ResourceVersion, a.ResourceVersion)
-	})
-
-	// Apply RV-based pagination: skip candidates already seen on previous pages.
-	candidates = applyPagination(candidates, lastSeenRV, sortAscending)
-
-	iter := newKvHistoryIterator(ctx, k.dataStore, candidates, listRV, true, sortAscending)
+	iter := newKvHistoryIterator(ctx, k.dataStore, candidates, chunkSize, listRV, true, sortAscending)
 	defer iter.stop()
 
 	if err := fn(iter); err != nil {
@@ -2210,9 +2086,192 @@ func matchesTrashVersionFilter(req *resourcepb.ListRequest, key DataKey) bool {
 	}
 }
 
-// newKvHistoryIterator builds a kvHistoryIterator over dataStore.BatchGet(keys).
-func newKvHistoryIterator(ctx context.Context, ds *dataStore, keys []DataKey, listRV int64, skipProvisioned bool, sortAscending bool) *kvHistoryIterator {
-	next, stopFn := iter.Pull2(ds.BatchGet(ctx, keys))
+// trashCandidates scans every key for the resource and returns, in the requested
+// RV order, at most limit trash entries that come after cursor. truncated reports
+// whether more entries were left out.
+func (k *kvStorageBackend) trashCandidates(
+	ctx context.Context,
+	req *resourcepb.ListRequest,
+	listKey ListRequestKey,
+	cursor int64,
+	sortAscending bool,
+	limit int,
+) (candidates []DataKey, truncated bool, err error) {
+	before := func(a, b DataKey) int {
+		if sortAscending {
+			return cmp.Compare(a.ResourceVersion, b.ResourceVersion)
+		}
+		return cmp.Compare(b.ResourceVersion, a.ResourceVersion)
+	}
+	afterCursor := func(dk DataKey) bool {
+		if cursor == 0 {
+			return true
+		}
+		if sortAscending {
+			return dk.ResourceVersion > cursor
+		}
+		return dk.ResourceVersion < cursor
+	}
+
+	// The buffer grows to twice the limit before it is sorted and trimmed, so
+	// memory stays proportional to the page, not to the number of names.
+	candidates = make([]DataKey, 0, 2*limit)
+	trim := func() {
+		if len(candidates) <= limit {
+			return
+		}
+		slices.SortFunc(candidates, before)
+		candidates = candidates[:limit]
+		truncated = true
+	}
+
+	var latestKey *DataKey
+	processNameGroup := func() {
+		if latestKey == nil {
+			return
+		}
+		// Only include if the latest event for this name is a delete (i.e., resource is in trash)
+		if latestKey.Action != DataActionDeleted {
+			return
+		}
+		if !matchesTrashVersionFilter(req, *latestKey) || !afterCursor(*latestKey) {
+			return
+		}
+		candidates = append(candidates, *latestKey)
+		if len(candidates) >= 2*limit {
+			trim()
+		}
+	}
+
+	for dk, err := range k.dataStore.Keys(ctx, listKey, SortOrderAsc) {
+		if err != nil {
+			return nil, false, err
+		}
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		if latestKey != nil && dk.Name != latestKey.Name {
+			processNameGroup()
+		}
+		// Keys are in ASC order, so the last key seen for a name is its latest event.
+		latestKey = &dk
+	}
+	processNameGroup()
+
+	trim()
+	slices.SortFunc(candidates, before)
+	return candidates, truncated, nil
+}
+
+// maxHistoryPageChunkSize bounds how many history keys are buffered and fetched
+// at once, whatever page size the caller asked for.
+const maxHistoryPageChunkSize = 1000
+
+// historyPageChunkSize returns how many keys to fetch at a time for a page of
+// limit items: the page plus one entry to detect a following page.
+func historyPageChunkSize(limit int64) int {
+	if limit < 1 || limit >= maxHistoryPageChunkSize {
+		return maxHistoryPageChunkSize
+	}
+	return int(limit) + 1
+}
+
+// filterHistoryKeys applies the version match, "live" history and pagination
+// rules to a stream of history keys for a single resource in descending RV order.
+func filterHistoryKeys(keys iter.Seq2[DataKey, error], req *resourcepb.ListRequest, lastSeenRV int64) iter.Seq2[DataKey, error] {
+	match := req.GetVersionMatchV2()
+	// "Live" history ignores events at or before the latest delete.
+	stopAtDelete := req.ResourceVersion == 0 && req.Source != resourcepb.ListRequest_TRASH && match != resourcepb.ResourceVersionMatchV2_Exact
+
+	return func(yield func(DataKey, error) bool) {
+		for key, err := range keys {
+			if err != nil {
+				yield(DataKey{}, err)
+				return
+			}
+			if stopAtDelete && key.Action == DataActionDeleted {
+				return
+			}
+
+			switch match {
+			case resourcepb.ResourceVersionMatchV2_Exact:
+				if key.ResourceVersion < req.ResourceVersion {
+					return
+				}
+				if key.ResourceVersion != req.ResourceVersion {
+					continue
+				}
+			case resourcepb.ResourceVersionMatchV2_NotOlderThan:
+				if req.ResourceVersion > 0 && key.ResourceVersion < req.ResourceVersion {
+					return
+				}
+			default:
+				if req.ResourceVersion > 0 && key.ResourceVersion > req.ResourceVersion {
+					continue
+				}
+			}
+
+			if lastSeenRV != 0 && key.ResourceVersion >= lastSeenRV {
+				continue
+			}
+			if !yield(key, nil) {
+				return
+			}
+		}
+	}
+}
+
+// takeKeys stops a key stream after n keys.
+func takeKeys(keys iter.Seq2[DataKey, error], n int) iter.Seq2[DataKey, error] {
+	return func(yield func(DataKey, error) bool) {
+		if n < 1 {
+			return
+		}
+		taken := 0
+		for key, err := range keys {
+			if !yield(key, err) || err != nil {
+				return
+			}
+			if taken++; taken >= n {
+				return
+			}
+		}
+	}
+}
+
+// batchGetChunks fetches the objects for a stream of keys, chunkSize keys at a
+// time, so only one chunk of keys is buffered at once.
+func batchGetChunks(ctx context.Context, ds *dataStore, keys iter.Seq2[DataKey, error], chunkSize int) iter.Seq2[DataObj, error] {
+	return func(yield func(DataObj, error) bool) {
+		chunk := make([]DataKey, 0, chunkSize)
+		flush := func() bool {
+			for obj, err := range ds.BatchGet(ctx, chunk) {
+				if !yield(obj, err) || err != nil {
+					return false
+				}
+			}
+			chunk = chunk[:0]
+			return true
+		}
+		for key, err := range keys {
+			if err != nil {
+				yield(DataObj{}, err)
+				return
+			}
+			chunk = append(chunk, key)
+			if len(chunk) >= chunkSize && !flush() {
+				return
+			}
+		}
+		if len(chunk) > 0 {
+			flush()
+		}
+	}
+}
+
+// newKvHistoryIterator builds a kvHistoryIterator that fetches keys in chunks of chunkSize.
+func newKvHistoryIterator(ctx context.Context, ds *dataStore, keys iter.Seq2[DataKey, error], chunkSize int, listRV int64, skipProvisioned bool, sortAscending bool) *kvHistoryIterator {
+	next, stopFn := iter.Pull2(batchGetChunks(ctx, ds, keys, chunkSize))
 	return &kvHistoryIterator{
 		listRV:          listRV,
 		skipProvisioned: skipProvisioned,
