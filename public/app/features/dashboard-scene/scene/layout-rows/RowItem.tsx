@@ -16,6 +16,7 @@ import {
 import { type RowsLayoutRowKind } from '@grafana/schema/apis/dashboard.grafana.app/v2';
 import { appEvents } from 'app/core/app_events';
 import { LS_ROW_COPY_KEY } from 'app/core/constants';
+import { getDashboardClipboardKey } from 'app/core/utils/dashboardClipboardKey';
 import { ShowConfirmModalEvent } from 'app/types/events';
 
 import { edit } from '../../actions/utils/edit';
@@ -228,7 +229,7 @@ export class RowItem
     const elements = getElements(this.getLayout(), getDashboardSceneFor(this));
 
     clearClipboard();
-    store.set(LS_ROW_COPY_KEY, JSON.stringify({ elements, row: this.serialize() }));
+    store.set(getDashboardClipboardKey(LS_ROW_COPY_KEY), JSON.stringify({ elements, row: this.serialize() }));
   }
 
   public setIsDropTarget(isDropTarget: boolean) {

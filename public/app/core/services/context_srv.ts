@@ -12,6 +12,7 @@ import {
 import { featureEnabled, getBackendSrv } from '@grafana/runtime';
 import { FlagKeys, getFeatureFlagClient } from '@grafana/runtime/internal';
 import { canRotateSessionToken, getSessionExpiry } from 'app/core/utils/auth';
+import { clearDashboardClipboard } from 'app/core/utils/dashboardClipboard';
 import { type UserPermission, AccessControlAction } from 'app/types/accessControl';
 import { type CurrentUserInternal } from 'app/types/config';
 
@@ -102,6 +103,7 @@ export class ContextSrv {
     this.hasEditPermissionInFolders = this.user.hasEditPermissionInFolders;
     this.minRefreshInterval = config.minRefreshInterval;
 
+    clearDashboardClipboard(this.user.isSignedIn ? this.user.id : undefined);
     this.scheduleTokenRotationJob();
   }
 
@@ -131,6 +133,7 @@ export class ContextSrv {
   setLoggedOut() {
     this.setRedirectToUrl();
     this.cancelTokenRotationJob();
+    clearDashboardClipboard();
     this.user.isSignedIn = false;
     this.isSignedIn = false;
     window.location.reload();

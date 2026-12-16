@@ -6,6 +6,7 @@ import { appEvents } from 'app/core/app_events';
 import { LS_PANEL_COPY_KEY } from 'app/core/constants';
 import { KeybindingSet } from 'app/core/services/KeybindingSet';
 import { contextSrv } from 'app/core/services/context_srv';
+import { getDashboardClipboardKey } from 'app/core/utils/dashboardClipboardKey';
 import { mockLocalStorage } from 'app/features/alerting/unified/mocks';
 
 import { buildShareUrl } from '../sharing/ShareButton/utils';
@@ -584,7 +585,7 @@ describe('setupKeyboardShortcuts', () => {
 
       it('pastes a panel while editing', () => {
         mockScene.setState({ isEditing: true });
-        localStorageMock.setItem(LS_PANEL_COPY_KEY, JSON.stringify({ panelId: 'panel-1' }));
+        localStorageMock.setItem(getDashboardClipboardKey(LS_PANEL_COPY_KEY), JSON.stringify({ panelId: 'panel-1' }));
         setupKeyboardShortcuts(mockScene);
 
         getBinding('p v')!.onTrigger();

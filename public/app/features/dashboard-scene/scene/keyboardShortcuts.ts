@@ -8,6 +8,7 @@ import { createSuccessNotification } from 'app/core/copy/appNotification';
 import { notifyApp } from 'app/core/reducers/appNotification';
 import { KeybindingSet } from 'app/core/services/KeybindingSet';
 import { contextSrv } from 'app/core/services/context_srv';
+import { getDashboardClipboardKey } from 'app/core/utils/dashboardClipboardKey';
 import { getLayoutType } from 'app/features/dashboard/utils/tracking';
 import { InspectTab } from 'app/features/inspector/types';
 import { dispatch } from 'app/store/store';
@@ -299,7 +300,7 @@ export function setupKeyboardShortcuts(scene: DashboardScene) {
     keybindings.addBinding({
       key: 'p v',
       onTrigger: () => {
-        if (scene.state.isEditing && store.exists(LS_PANEL_COPY_KEY)) {
+        if (scene.state.isEditing && store.exists(getDashboardClipboardKey(LS_PANEL_COPY_KEY))) {
           const sidebar = scene.state.sidebar;
           const selectedObj = sidebar.getSelectedObject();
           sidebar.pastePanel(selectedObj);

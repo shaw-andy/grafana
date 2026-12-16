@@ -271,6 +271,9 @@ export class TabsLayoutManager
   public pasteTab() {
     const scene = getDashboardSceneFor(this);
     const tab = getTabFromClipboard(scene);
+    if (!tab) {
+      return;
+    }
     this.addNewTab(tab);
   }
 

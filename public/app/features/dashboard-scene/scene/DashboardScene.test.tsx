@@ -31,6 +31,7 @@ import { type Spec as DashboardV2Spec, type VariableKind } from '@grafana/schema
 import { setTestFlags } from '@grafana/test-utils/unstable';
 import { appEvents } from 'app/core/app_events';
 import { LS_PANEL_COPY_KEY, LS_STYLES_COPY_KEY } from 'app/core/constants';
+import { getDashboardClipboardKey } from 'app/core/utils/dashboardClipboardKey';
 import { AnnoKeyManagerKind, AnnoKeyUseCrossDashboardVariables, ManagerKind } from 'app/features/apiserver/types';
 import { getDashboardSrv } from 'app/features/dashboard/services/DashboardSrv';
 import { type DecoratedRevisionModel } from 'app/features/dashboard/types/revisionModels';
@@ -102,6 +103,7 @@ jest.mock('@grafana/runtime/unstable', () => ({
 jest.mock('app/core/services/context_srv', () => ({
   contextSrv: {
     hasEditPermissionInFolders: true,
+    user: { id: 1 },
   },
 }));
 
@@ -785,7 +787,7 @@ describe('DashboardScene', () => {
 
         scene.copyPanel(vizPanel);
 
-        expect(store.exists(LS_PANEL_COPY_KEY)).toBe(false);
+        expect(store.exists(getDashboardClipboardKey(LS_PANEL_COPY_KEY))).toBe(false);
       });
 
       it('Should fail to copy a library panel if it does not have a grid item parent', () => {
@@ -798,14 +800,14 @@ describe('DashboardScene', () => {
 
         scene.copyPanel(libVizPanel);
 
-        expect(store.exists(LS_PANEL_COPY_KEY)).toBe(false);
+        expect(store.exists(getDashboardClipboardKey(LS_PANEL_COPY_KEY))).toBe(false);
       });
 
       it('Should copy a panel', () => {
         const vizPanel = findVizPanelByKey(scene, 'panel-1')!;
         scene.copyPanel(vizPanel as VizPanel);
 
-        expect(store.exists(LS_PANEL_COPY_KEY)).toBe(true);
+        expect(store.exists(getDashboardClipboardKey(LS_PANEL_COPY_KEY))).toBe(true);
       });
 
       it('Should copy a library viz panel', () => {
@@ -815,11 +817,11 @@ describe('DashboardScene', () => {
 
         scene.copyPanel(libVizPanel);
 
-        expect(store.exists(LS_PANEL_COPY_KEY)).toBe(true);
+        expect(store.exists(getDashboardClipboardKey(LS_PANEL_COPY_KEY))).toBe(true);
       });
 
       it('Should paste a panel', () => {
-        store.set(LS_PANEL_COPY_KEY, JSON.stringify({ key: 'panel-7' }));
+        store.set(getDashboardClipboardKey(LS_PANEL_COPY_KEY), JSON.stringify({ key: 'panel-7' }));
         jest.mocked(buildGridItemForPanel).mockReturnValue(
           new DashboardGridItem({
             key: 'griditem-9',
@@ -837,11 +839,11 @@ describe('DashboardScene', () => {
 
         const addedPanel = findVizPanelByKey(scene, 'panel-7')!;
         expect(addedPanel).toBeDefined();
-        expect(store.exists(LS_PANEL_COPY_KEY)).toBe(false);
+        expect(store.exists(getDashboardClipboardKey(LS_PANEL_COPY_KEY))).toBe(false);
       });
 
       it('Should paste a library viz panel', () => {
-        store.set(LS_PANEL_COPY_KEY, JSON.stringify({ key: 'panel-7' }));
+        store.set(getDashboardClipboardKey(LS_PANEL_COPY_KEY), JSON.stringify({ key: 'panel-7' }));
         jest.mocked(buildGridItemForPanel).mockReturnValue(
           new DashboardGridItem({
             body: new VizPanel({
@@ -860,11 +862,11 @@ describe('DashboardScene', () => {
         const addedPanel = findVizPanelByKey(scene, 'panel-7')!;
         expect(addedPanel).toBeDefined();
         expect(addedPanel.state.key).toBe('panel-7');
-        expect(store.exists(LS_PANEL_COPY_KEY)).toBe(false);
+        expect(store.exists(getDashboardClipboardKey(LS_PANEL_COPY_KEY))).toBe(false);
       });
 
       it('Should do nothing when pasting with an empty clipboard', () => {
-        store.delete(LS_PANEL_COPY_KEY);
+        store.delete(getDashboardClipboardKey(LS_PANEL_COPY_KEY));
 
         expect(() => scene.pastePanel()).not.toThrow();
         expect(buildGridItemForPanel).not.toHaveBeenCalled();
