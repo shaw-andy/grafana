@@ -3,6 +3,7 @@ import { css } from '@emotion/css';
 import { type GrafanaTheme2, type LinkModel, textUtil } from '@grafana/data';
 import { Trans } from '@grafana/i18n';
 import { ClipboardButton, useStyles2 } from '@grafana/ui';
+import { removeUrlToken } from 'app/core/utils/urlToken';
 
 type Props = {
   focusSpanLink: LinkModel;
@@ -21,7 +22,7 @@ function getStyles(theme: GrafanaTheme2) {
 }
 
 function getShareUrl(href: string | undefined): string {
-  const current = window.location.href;
+  const current = removeUrlToken(window.location.href);
   if (!href) {
     return current;
   }
@@ -30,7 +31,7 @@ function getShareUrl(href: string | undefined): string {
     if (!sanitized || sanitized === 'about:blank') {
       return current;
     }
-    return sanitized;
+    return removeUrlToken(sanitized);
   } catch {
     return current;
   }

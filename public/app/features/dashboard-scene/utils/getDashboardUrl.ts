@@ -62,6 +62,8 @@ export function getDashboardUrl(options: DashboardUrlOptions) {
   const params = options.currentQueryParams ? locationSearchToObject(options.currentQueryParams) : {};
 
   delete params['shareView'];
+  // The URL login token belongs to the current user and must not be carried into links built from this URL.
+  delete params['auth_token'];
 
   if (options.updateQuery) {
     for (const key in options.updateQuery) {
