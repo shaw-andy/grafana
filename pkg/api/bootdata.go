@@ -296,7 +296,13 @@ func (hs *HTTPServer) getFSDataSources(c *contextmodel.ReqContext, availablePlug
 
 		dsDTO.JSONData = ds.JsonDataMap()
 
-		if ds.Access == datasources.DS_ACCESS_DIRECT {
+		// Public dashboard viewers are anonymous and query through the public dashboard
+		// query API, so browser-access credentials must never be sent to them.
+		if ds.Access == datasources.DS_ACCESS_DIRECT && c.IsPublicDashboardView() {
+			if ds.Type == datasources.DS_INFLUXDB_08 {
+				dsDTO.URL = url + "/db/" + ds.Database
+			}
+		} else if ds.Access == datasources.DS_ACCESS_DIRECT {
 			if ds.BasicAuth {
 				password, err := hs.DataSourcesService.DecryptedBasicAuthPassword(c.Req.Context(), ds)
 				if err != nil {
