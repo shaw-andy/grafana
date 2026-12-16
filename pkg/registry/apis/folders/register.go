@@ -367,7 +367,14 @@ var defaultPermissions = []map[string]any{
 // buildDefaultFolderPermissions returns the default folder permissions with the creator granted
 // admin (in addition to the default basic-role permissions). Non-user/service-account identities
 // (anonymous, render service, etc.) get only the default permission set.
-func buildDefaultFolderPermissions(id authlib.AuthInfo) []map[string]any {
+// The reserved k6 folder never gets the basic-role permissions: k6 project folders live under it
+// and inherit its grants, so Viewer/Editor access there would expose every project to the org.
+func buildDefaultFolderPermissions(id authlib.AuthInfo, folderUID string) []map[string]any {
+	basicRolePermissions := defaultPermissions
+	if folderUID == accesscontrol.K6FolderUID {
+		basicRolePermissions = nil
+	}
+
 	var creatorKind string
 	switch id.GetIdentityType() {
 	case authlib.TypeUser:
@@ -379,17 +386,15 @@ func buildDefaultFolderPermissions(id authlib.AuthInfo) []map[string]any {
 		// default permission set; no creator admin grant.
 	}
 
-	if creatorKind == "" {
-		return defaultPermissions
+	permissions := make([]map[string]any, 0, len(basicRolePermissions)+1)
+	if creatorKind != "" {
+		permissions = append(permissions, map[string]any{
+			"kind": creatorKind,
+			"name": id.GetIdentifier(),
+			"verb": "admin",
+		})
 	}
-
-	permissions := make([]map[string]any, 0, len(defaultPermissions)+1)
-	permissions = append(permissions, map[string]any{
-		"kind": creatorKind,
-		"name": id.GetIdentifier(),
-		"verb": "admin",
-	})
-	return append(permissions, defaultPermissions...)
+	return append(permissions, basicRolePermissions...)
 }
 
 // resourcePermissionsClient returns the ResourcePermission dynamic client, building it lazily from
@@ -451,7 +456,7 @@ func (b *FolderAPIBuilder) setDefaultFolderPermissions(ctx context.Context, key 
 
 	// The creator gets admin on their folder, in addition to the default basic-role permissions.
 	// Anonymous and other non-user identities don't get an explicit grant.
-	permissions := buildDefaultFolderPermissions(id)
+	permissions := buildDefaultFolderPermissions(id, obj.GetName())
 
 	client := (*resourcePermissionsSvc).Namespace(obj.GetNamespace())
 	name := fmt.Sprintf("%s-%s-%s", foldersv1.FolderResourceInfo.GroupVersionResource().Group, foldersv1.FolderResourceInfo.GroupVersionResource().Resource, obj.GetName())

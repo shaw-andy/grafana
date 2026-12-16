@@ -1246,10 +1246,12 @@ func (dr *DashboardServiceImpl) SetDefaultPermissionsAfterCreate(ctx context.Con
 	}
 	// Root dashboards (we returned above for nested) get default editor/viewer
 	// roles in addition to any caller-specific permissions added above.
-	permissions = append(permissions, []accesscontrol.SetResourcePermissionCommand{
-		{BuiltinRole: string(org.RoleEditor), Permission: dashboardaccess.PERMISSION_EDIT.String()},
-		{BuiltinRole: string(org.RoleViewer), Permission: dashboardaccess.PERMISSION_VIEW.String()},
-	}...)
+	if !isK6Folder(key.Resource == "folders", obj.GetName()) {
+		permissions = append(permissions, []accesscontrol.SetResourcePermissionCommand{
+			{BuiltinRole: string(org.RoleEditor), Permission: dashboardaccess.PERMISSION_EDIT.String()},
+			{BuiltinRole: string(org.RoleViewer), Permission: dashboardaccess.PERMISSION_VIEW.String()},
+		}...)
+	}
 
 	svc := dr.getPermissionsService(key.Resource == "folders")
 	if _, err := svc.SetPermissions(ctx, ns.OrgID, obj.GetName(), permissions...); err != nil {
@@ -1264,6 +1266,12 @@ func (dr *DashboardServiceImpl) SetDefaultPermissionsAfterCreate(ctx context.Con
 	}
 
 	return nil
+}
+
+// isK6Folder reports whether the object is the reserved k6 root folder. k6 project folders inherit
+// its grants, so it must not receive the default org-wide Editor/Viewer permissions.
+func isK6Folder(isFolder bool, uid string) bool {
+	return isFolder && uid == accesscontrol.K6FolderUID
 }
 
 func (dr *DashboardServiceImpl) SetDefaultPermissions(ctx context.Context, dto *dashboards.SaveDashboardDTO, dash *dashboards.Dashboard, provisioned bool) {
@@ -1299,7 +1307,7 @@ func (dr *DashboardServiceImpl) SetDefaultPermissions(ctx context.Context, dto *
 		}
 	}
 
-	if dash.FolderUID == "" {
+	if dash.FolderUID == "" && !isK6Folder(dash.IsFolder, dash.UID) {
 		permissions = append(permissions, []accesscontrol.SetResourcePermissionCommand{
 			{BuiltinRole: string(org.RoleEditor), Permission: dashboardaccess.PERMISSION_EDIT.String()},
 			{BuiltinRole: string(org.RoleViewer), Permission: dashboardaccess.PERMISSION_VIEW.String()},

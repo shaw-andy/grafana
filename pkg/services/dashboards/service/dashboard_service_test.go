@@ -1994,6 +1994,7 @@ func TestSetDefaultPermissionsAfterCreate(t *testing.T) {
 		testCases := []struct {
 			name               string
 			rootFolder         bool
+			k6Folder           bool
 			User               *user.SignedInUser
 			expectedPermission []accesscontrol.SetResourcePermissionCommand
 		}{
@@ -2022,6 +2023,14 @@ func TestSetDefaultPermissionsAfterCreate(t *testing.T) {
 				name:               "in subfolder",
 				rootFolder:         false,
 				expectedPermission: nil,
+			},
+			{
+				name:       "reserved k6 root folder",
+				rootFolder: true,
+				k6Folder:   true,
+				expectedPermission: []accesscontrol.SetResourcePermissionCommand{
+					{UserID: 1, Permission: dashboardaccess.PERMISSION_ADMIN.String()},
+				},
 			},
 		}
 
@@ -2066,6 +2075,11 @@ func TestSetDefaultPermissionsAfterCreate(t *testing.T) {
 				require.NoError(t, err)
 				if !tc.rootFolder {
 					meta.SetFolder("subfolder")
+				}
+				if tc.k6Folder {
+					key.Resource = "folders"
+					key.Name = accesscontrol.K6FolderUID
+					obj.Name = accesscontrol.K6FolderUID
 				}
 				// Call the method
 				err = service.SetDefaultPermissionsAfterCreate(ctx, key, user, meta)

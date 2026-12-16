@@ -173,7 +173,8 @@ func (s *folderStorage) setDefaultFolderPermissions(ctx context.Context, orgID i
 		})
 	}
 
-	if !isNested {
+	// k6 project folders inherit grants from the reserved k6 root, so it must not get org-wide basic-role access.
+	if uid != accesscontrol.K6FolderUID {
 		permissions = append(permissions, []accesscontrol.SetResourcePermissionCommand{
 			{BuiltinRole: string(org.RoleEditor), Permission: dashboardaccess.PERMISSION_EDIT.String()},
 			{BuiltinRole: string(org.RoleViewer), Permission: dashboardaccess.PERMISSION_VIEW.String()},
