@@ -7,6 +7,7 @@ import { type Monaco } from '@grafana/ui';
 import { loadScriptIntoSandbox } from './codeLoader';
 import { forbiddenElements } from './constants';
 import { recursivePatchObjectAsLiveTarget } from './documentSandbox';
+import { getSandboxLodash } from './sandboxLodash';
 import { type SandboxEnvironment, type SandboxPluginMeta } from './types';
 import { logWarning, unboxRegexesFromMembraneProxy } from './utils';
 
@@ -539,4 +540,5 @@ function distortLodash(distortions: DistortionMap) {
     };
   }
   distortions.set(cloneDeep, cloneDeepDistortion);
+  distortions.set(getSandboxLodash().cloneDeep, cloneDeepDistortion);
 }

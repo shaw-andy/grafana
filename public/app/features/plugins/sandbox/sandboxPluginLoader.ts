@@ -17,6 +17,7 @@ import {
 } from './documentSandbox';
 import { sandboxPluginDependencies } from './pluginDependencies';
 import { sandboxPluginComponents } from './sandboxComponents';
+import { getSandboxLodash } from './sandboxLodash';
 import {
   type CompartmentDependencyModule,
   type PluginFactoryFunction,
@@ -225,7 +226,7 @@ async function doImportPluginModuleInSandbox(meta: SandboxPluginMeta): Promise<S
  * https://github.com/requirejs/requirejs/wiki/Differences-between-the-simplified-CommonJS-wrapper-and-standard-AMD-define#magic
  *
  */
-async function resolvePluginDependencies(deps: string[], pluginMeta: SandboxPluginMeta) {
+export async function resolvePluginDependencies(deps: string[], pluginMeta: SandboxPluginMeta) {
   const pluginExports = {};
   const pluginModuleDep: ModuleMeta = {
     id: pluginMeta.id,
@@ -243,6 +244,10 @@ async function resolvePluginDependencies(deps: string[], pluginMeta: SandboxPlug
     }
     if (resolvedDep?.__useDefault) {
       resolvedDep = resolvedDep.default;
+    }
+
+    if (dep === 'lodash' && resolvedDep) {
+      resolvedDep = getSandboxLodash();
     }
 
     if (dep === 'module') {
