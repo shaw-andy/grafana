@@ -2479,9 +2479,14 @@ func TestIntegrationFolderValidationReturns400(t *testing.T) {
 		{
 			name: "create inside k6 folder",
 			setup: func(t *testing.T) string {
-				out, err := client.Resource.Create(context.Background(),
+				saClient := helper.GetResourceClient(apis.ResourceClientArgs{
+					ServiceAccountToken: helper.Org1.AdminServiceAccountToken,
+					Namespace:           helper.Namespacer(helper.Org1.Admin.Identity.GetOrgID()),
+					GVR:                 gvr,
+				})
+				out, err := saClient.Resource.Create(context.Background(),
 					makeFolder(accesscontrol.K6FolderUID, "k6", ""), metav1.CreateOptions{})
-				require.NoError(t, err, "creating the k6 folder itself should succeed")
+				require.NoError(t, err, "creating the k6 folder itself as a service account should succeed")
 				return out.GetName()
 			},
 			folder: func(parentUID string) *unstructured.Unstructured {
