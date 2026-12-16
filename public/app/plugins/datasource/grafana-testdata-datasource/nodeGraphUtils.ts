@@ -13,7 +13,20 @@ import {
 import * as serviceMapResponseSmall from './testData/serviceMapResponse';
 import * as serviceMapResponsMedium from './testData/serviceMapResponseMedium';
 
-export function generateRandomNodes(count = 10, seed?: number) {
+const DEFAULT_RANDOM_NODES = 10;
+// The count comes from saved dashboard JSON and is generated in every viewer's browser.
+export const MAX_RANDOM_NODES = 500;
+
+function clampNodeCount(count: unknown): number {
+  const value = Math.floor(Number(count));
+  if (!Number.isFinite(value)) {
+    return DEFAULT_RANDOM_NODES;
+  }
+  return Math.min(Math.max(value, 0), MAX_RANDOM_NODES);
+}
+
+export function generateRandomNodes(requestedCount = DEFAULT_RANDOM_NODES, seed?: number) {
+  const count = clampNodeCount(requestedCount);
   const nodes = [];
   const edges: string[] = [];
   const rand = randomLcg(seed);
@@ -115,7 +128,7 @@ export function savedNodesResponse(size: 'small' | 'medium'): [DataFrame, DataFr
 }
 
 // Generates node graph data but only returns the edges
-export function generateRandomEdges(count = 10, seed = 1) {
+export function generateRandomEdges(count = DEFAULT_RANDOM_NODES, seed = 1) {
   return generateRandomNodes(count, seed)[1];
 }
 
