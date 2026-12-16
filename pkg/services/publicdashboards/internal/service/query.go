@@ -442,39 +442,100 @@ func sanitizeMetadataFromQueryData(res *backend.QueryDataResponse) {
 	}
 }
 
-// sanitizeData removes the query expressions from the dashboard data
-func sanitizeData(data *simplejson.Json) {
-	for _, panelObj := range data.Get("panels").MustArray() {
-		panel := simplejson.NewFromAny(panelObj)
+// Datasource queries store their text and resource identifiers under plugin-specific
+// keys (expr, sqlExpression, target, azureLogAnalytics, logGroups, ...), so the public
+// view keeps only the generic fields below instead of trying to enumerate every plugin.
+var publicQueryAllowedKeys = map[string]bool{
+	"refId":      true,
+	"datasource": true,
+	"hide":       true,
+	"format":     true,
+}
 
-		// if the panel is a row and it is collapsed, get the queries from the panels inside the row
-		if panel.Get("type").MustString() == "row" && panel.Get("collapsed").MustBool() {
-			// recursive call to get queries from panels inside a row
-			sanitizeData(panel)
-			continue
-		}
+var publicAnnotationAllowedKeys = map[string]bool{
+	"builtIn":    true,
+	"datasource": true,
+	"enable":     true,
+	"filter":     true,
+	"hide":       true,
+	"iconColor":  true,
+	"name":       true,
+	"type":       true,
+}
 
-		for _, targetObj := range panel.Get("targets").MustArray() {
-			target := simplejson.NewFromAny(targetObj)
-			target.Del("expr")
-			target.Del("query")
-			target.Del("rawSql")
+// Keys that hold the datasource query of a query variable.
+var publicVariableQueryKeys = []string{"query", "definition"}
+
+func keepOnlyAllowedKeys(obj *simplejson.Json, allowed map[string]bool) {
+	m, err := obj.Map()
+	if err != nil {
+		return
+	}
+	for k := range m {
+		if !allowed[k] {
+			delete(m, k)
 		}
 	}
 }
 
-// sanitizeDataV2 removes query expression fields from a v2 dashboard's elements.
-// V2 dashboards use the path: elements[key].spec.data.spec.queries[].spec.query.spec
+// sanitizeData removes datasource query details from a legacy (v0/v1) dashboard.
+func sanitizeData(data *simplejson.Json) {
+	sanitizePanels(data)
+
+	for _, annotationObj := range data.Get("annotations").Get("list").MustArray() {
+		keepOnlyAllowedKeys(simplejson.NewFromAny(annotationObj), publicAnnotationAllowedKeys)
+	}
+
+	for _, variableObj := range data.Get("templating").Get("list").MustArray() {
+		variable := simplejson.NewFromAny(variableObj)
+		if variable.Get("type").MustString() != "query" {
+			continue
+		}
+		for _, k := range publicVariableQueryKeys {
+			variable.Del(k)
+		}
+	}
+}
+
+func sanitizePanels(data *simplejson.Json) {
+	for _, panelObj := range data.Get("panels").MustArray() {
+		panel := simplejson.NewFromAny(panelObj)
+
+		// collapsed rows keep their panels nested inside the row
+		sanitizePanels(panel)
+
+		for _, targetObj := range panel.Get("targets").MustArray() {
+			keepOnlyAllowedKeys(simplejson.NewFromAny(targetObj), publicQueryAllowedKeys)
+		}
+	}
+}
+
+// sanitizeDataV2 removes datasource query details from a v2 dashboard.
+// Panel queries live at elements[key].spec.data.spec.queries[].spec.query.spec
 func sanitizeDataV2(data *simplejson.Json) {
 	for _, elemObj := range data.Get("elements").MustMap() {
 		elem := simplejson.NewFromAny(elemObj)
 		queries := elem.Get("spec").Get("data").Get("spec").Get("queries").MustArray()
 		for _, queryObj := range queries {
 			query := simplejson.NewFromAny(queryObj)
-			dataQuerySpec := query.Get("spec").Get("query").Get("spec")
-			dataQuerySpec.Del("expr")
-			dataQuerySpec.Del("query")
-			dataQuerySpec.Del("rawSql")
+			keepOnlyAllowedKeys(query.Get("spec").Get("query").Get("spec"), publicQueryAllowedKeys)
+		}
+	}
+
+	for _, annotationObj := range data.Get("annotations").MustArray() {
+		spec := simplejson.NewFromAny(annotationObj).Get("spec")
+		spec.Del("legacyOptions")
+		keepOnlyAllowedKeys(spec.Get("query").Get("spec"), publicQueryAllowedKeys)
+	}
+
+	for _, variableObj := range data.Get("variables").MustArray() {
+		variable := simplejson.NewFromAny(variableObj)
+		if variable.Get("kind").MustString() != "QueryVariable" {
+			continue
+		}
+		spec := variable.Get("spec")
+		for _, k := range publicVariableQueryKeys {
+			spec.Del(k)
 		}
 	}
 }
