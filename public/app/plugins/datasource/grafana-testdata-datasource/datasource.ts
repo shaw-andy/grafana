@@ -30,6 +30,7 @@ import {
 
 import { DATAPLANE_LABEL_TYPES_NAME } from './constants';
 import { type Scenario, type TestDataDataQuery, TestDataQueryType } from './dataquery';
+import { clampCount } from './limits';
 import { queryMetricTree } from './metricTree';
 import { generateRandomEdges, generateRandomNodes, generateShowcaseData, savedNodesResponse } from './nodeGraphUtils';
 import { runStream } from './runStreams';
@@ -131,7 +132,7 @@ export class TestDataDataSource
           streams.push(this.stepsQuery(target));
           break;
         case 'trace':
-          streams.push(this.trace(options));
+          streams.push(this.trace(target));
           break;
         case 'raw_frame':
           streams.push(this.rawFrameQuery(target, options));
@@ -213,7 +214,8 @@ export class TestDataDataSource
     return of({ key: target.refId, data: [dataFrame] }).pipe(delay(100));
   }
 
-  buildFakeAnnotationEvents(range: TimeRange, count: number): AnnotationEvent[] {
+  buildFakeAnnotationEvents(range: TimeRange, requestedCount: number): AnnotationEvent[] {
+    const count = clampCount(requestedCount, 10);
     let timeWalker = range.from.valueOf();
     const to = range.to.valueOf();
     const events = [];
@@ -300,7 +302,7 @@ export class TestDataDataSource
     return of({ data: [{ ...data, refId: target.refId }] }).pipe(delay(100));
   }
 
-  trace(options: DataQueryRequest<TestDataDataQuery>): Observable<DataQueryResponse> {
+  trace(target: TestDataDataQuery): Observable<DataQueryResponse> {
     const frame = new MutableDataFrame({
       meta: {
         preferredVisualisationType: 'trace',
@@ -323,7 +325,7 @@ export class TestDataDataSource
         { name: 'stackTraces' },
       ],
     });
-    const numberOfSpans = options.targets[0].spanCount || 10;
+    const numberOfSpans = clampCount(target.spanCount || 10, 10);
     const spanIdPrefix = '75c665dfb68';
     const start = Date.now() - 1000 * 60 * 30;
     const kinds = ['client', 'server', ''];
