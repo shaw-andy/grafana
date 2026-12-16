@@ -21,12 +21,15 @@ import (
 
 var (
 	// Target for user storage size < 3MB
-	userstorageSize = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	// The service is part of the caller-chosen object name, so it must not be
+	// used as a label: every distinct value would be retained for the life of
+	// the process.
+	userstorageSize = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Namespace: "userstorage",
 		Name:      "object_size_bytes",
-		Help:      "Histogram of user storage object sizes in bytes, broken down by service name",
+		Help:      "Histogram of user storage object sizes in bytes",
 		Buckets:   prometheus.ExponentialBucketsRange(1024, 8*1024*1024, 8), // From 1 KB to 8 MB
-	}, []string{"service"})
+	})
 )
 
 type genericStrategy interface {
@@ -75,8 +78,7 @@ func registerSize(obj runtime.Object) {
 		return
 	}
 
-	parsedName, err := parseName(meta.GetName())
-	if err != nil {
+	if _, err := parseName(meta.GetName()); err != nil {
 		return
 	}
 
@@ -84,7 +86,7 @@ func registerSize(obj runtime.Object) {
 	if err := json.NewEncoder(b).Encode(obj); err != nil {
 		return
 	}
-	userstorageSize.WithLabelValues(parsedName.Service).Observe(float64(b.Len()))
+	userstorageSize.Observe(float64(b.Len()))
 }
 
 // Validate ensures that when creating a userstorage object, the name matches the user id.
