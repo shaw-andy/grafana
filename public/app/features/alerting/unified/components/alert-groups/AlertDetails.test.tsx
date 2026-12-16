@@ -127,5 +127,60 @@ describe('AlertDetails', () => {
 
       expect(screen.getByRole('link', { name: /see source/i })).toBeInTheDocument();
     });
+
+    // A generator address supplied with an external alert must not be able to navigate
+    // the viewer to this Grafana server. Same-origin targets include the logout route,
+    // which ends the session, and any other path on this origin.
+    it.each([
+      ['relative logout path', '/logout'],
+      ['absolute logout URL on this origin', () => `${window.location.origin}/logout`],
+      ['protocol-relative logout URL on this host', () => `//${window.location.host}/logout`],
+      ['another same-origin path', '/profile/switch-org/2'],
+    ])('does not point See source at this Grafana server for %s', (_label, generatorURL) => {
+      const amSource = setupMimirAlertmanager();
+      grantUserPermissions([EXTERNAL_AM_VISIBILITY_PERMISSION]);
+      const address = typeof generatorURL === 'function' ? generatorURL() : generatorURL;
+      const alert = mockAlertmanagerAlert({
+        status: { state: AlertState.Active, silencedBy: [], inhibitedBy: [] },
+        generatorURL: address,
+      });
+
+      renderAlertDetails(alert, amSource);
+
+      const link = screen.queryByRole('link', { name: /see source/i });
+      expect(resolvesToThisGrafanaServer(link?.getAttribute('href') ?? null)).toBe(false);
+    });
+
+    it('keeps a different-host http(s) generator address off this Grafana server', () => {
+      const amSource = setupMimirAlertmanager();
+      grantUserPermissions([EXTERNAL_AM_VISIBILITY_PERMISSION]);
+      const alert = mockAlertmanagerAlert({
+        status: { state: AlertState.Active, silencedBy: [], inhibitedBy: [] },
+        generatorURL: 'https://alerts.example/graph?g0.expr=up',
+      });
+
+      renderAlertDetails(alert, amSource);
+
+      const link = screen.queryByRole('link', { name: /see source/i });
+      expect(resolvesToThisGrafanaServer(link?.getAttribute('href') ?? null)).toBe(false);
+      if (link) {
+        const target = new URL(link.getAttribute('href') ?? '', window.location.href);
+        expect(target.host).toBe('alerts.example');
+      }
+    });
   });
 });
+
+/** True when following href from this page would request this Grafana origin. */
+function resolvesToThisGrafanaServer(href: string | null): boolean {
+  if (!href) {
+    return false;
+  }
+  let target: URL;
+  try {
+    target = new URL(href, window.location.href);
+  } catch {
+    return false;
+  }
+  return target.origin === window.location.origin;
+}
