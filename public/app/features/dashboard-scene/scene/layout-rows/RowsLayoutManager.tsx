@@ -200,6 +200,9 @@ export class RowsLayoutManager
   public pasteRow() {
     const scene = getDashboardSceneFor(this);
     const row = getRowFromClipboard(scene);
+    if (!row) {
+      return;
+    }
     this.addNewRow(row);
   }
 

@@ -7,6 +7,7 @@ import {
   type TabsLayoutTabKind,
 } from '@grafana/schema/apis/dashboard.grafana.app/v2';
 import { LS_PANEL_COPY_KEY, LS_ROW_COPY_KEY, LS_STYLES_COPY_KEY, LS_TAB_COPY_KEY } from 'app/core/constants';
+import { getDashboardClipboardKey } from 'app/core/utils/dashboardClipboardKey';
 import { PanelModel } from 'app/features/dashboard/state/PanelModel';
 
 import { deserializeAutoGridItem } from '../../serialization/layoutSerializers/AutoGridLayoutSerializer';
@@ -23,9 +24,9 @@ import { type RowItem } from '../layout-rows/RowItem';
 import { type TabItem } from '../layout-tabs/TabItem';
 
 export function clearClipboard() {
-  store.delete(LS_PANEL_COPY_KEY);
-  store.delete(LS_ROW_COPY_KEY);
-  store.delete(LS_TAB_COPY_KEY);
+  store.delete(getDashboardClipboardKey(LS_PANEL_COPY_KEY));
+  store.delete(getDashboardClipboardKey(LS_ROW_COPY_KEY));
+  store.delete(getDashboardClipboardKey(LS_TAB_COPY_KEY));
   store.delete(LS_STYLES_COPY_KEY);
 }
 
@@ -61,8 +62,11 @@ function isV2DynamicDashboardsPanelClipboard(obj: unknown): obj is PanelStore {
   return kind === 'GridLayoutItem' || kind === 'AutoGridLayoutItem';
 }
 
-export function getRowFromClipboard(scene: DashboardScene): RowItem {
-  const jsonData = store.get(LS_ROW_COPY_KEY);
+export function getRowFromClipboard(scene: DashboardScene): RowItem | undefined {
+  const jsonData = store.get(getDashboardClipboardKey(LS_ROW_COPY_KEY));
+  if (!jsonData) {
+    return undefined;
+  }
 
   // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
   const jsonObj: RowStore = JSON.parse(jsonData) as RowStore;
@@ -79,8 +83,11 @@ export function getRowFromClipboard(scene: DashboardScene): RowItem {
   return row;
 }
 
-export function getTabFromClipboard(scene: DashboardScene): TabItem {
-  const jsonData = store.get(LS_TAB_COPY_KEY);
+export function getTabFromClipboard(scene: DashboardScene): TabItem | undefined {
+  const jsonData = store.get(getDashboardClipboardKey(LS_TAB_COPY_KEY));
+  if (!jsonData) {
+    return undefined;
+  }
 
   // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
   const jsonObj: TabStore = JSON.parse(jsonData) as TabStore;
@@ -97,7 +104,7 @@ export function getTabFromClipboard(scene: DashboardScene): TabItem {
 }
 
 function getGridItemFromClipboard(scene: DashboardScene) {
-  const jsonData = store.get(LS_PANEL_COPY_KEY);
+  const jsonData = store.get(getDashboardClipboardKey(LS_PANEL_COPY_KEY));
   const parsed: unknown = JSON.parse(jsonData);
 
   let deserializedGridItem;

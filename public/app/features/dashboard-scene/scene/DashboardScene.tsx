@@ -38,6 +38,7 @@ import { appEvents } from 'app/core/app_events';
 import { type ScrollRefElement } from 'app/core/components/NativeScrollbar';
 import { LS_PANEL_COPY_KEY, LS_STYLES_COPY_KEY } from 'app/core/constants';
 import { getNavModel } from 'app/core/selectors/navModel';
+import { getDashboardClipboardKey } from 'app/core/utils/dashboardClipboardKey';
 import { sortedDeepCloneWithoutNulls } from 'app/core/utils/object';
 import { dashboardAPIVersionResolver } from 'app/features/dashboard/api/DashboardAPIVersionResolver';
 import { getDashboardAPI } from 'app/features/dashboard/api/dashboard_api';
@@ -926,13 +927,13 @@ export class DashboardScene extends SceneObjectBase<DashboardSceneState> impleme
         const gridItemKind = serializeAutoGridItem(gridItem);
 
         clearClipboard();
-        store.set(LS_PANEL_COPY_KEY, JSON.stringify({ elements, gridItem: gridItemKind }));
+        store.set(getDashboardClipboardKey(LS_PANEL_COPY_KEY), JSON.stringify({ elements, gridItem: gridItemKind }));
       } else if (gridItem instanceof DashboardGridItem) {
         const elements = getElement(gridItem, this);
         const gridItemKind = gridItemToGridLayoutItemKind(gridItem);
 
         clearClipboard();
-        store.set(LS_PANEL_COPY_KEY, JSON.stringify({ elements, gridItem: gridItemKind }));
+        store.set(getDashboardClipboardKey(LS_PANEL_COPY_KEY), JSON.stringify({ elements, gridItem: gridItemKind }));
       } else {
         console.error('Trying to copy a panel that is not DashboardGridItem child');
         throw new Error('Trying to copy a panel that is not DashboardGridItem child');
@@ -954,11 +955,11 @@ export class DashboardScene extends SceneObjectBase<DashboardSceneState> impleme
     const jsonData = gridItemToPanel(gridItem);
 
     clearClipboard();
-    store.set(LS_PANEL_COPY_KEY, JSON.stringify(jsonData));
+    store.set(getDashboardClipboardKey(LS_PANEL_COPY_KEY), JSON.stringify(jsonData));
   }
 
   public pastePanel() {
-    if (!store.exists(LS_PANEL_COPY_KEY)) {
+    if (!store.exists(getDashboardClipboardKey(LS_PANEL_COPY_KEY))) {
       return;
     }
 
@@ -970,7 +971,7 @@ export class DashboardScene extends SceneObjectBase<DashboardSceneState> impleme
       }
     }
 
-    const jsonData = store.get(LS_PANEL_COPY_KEY);
+    const jsonData = store.get(getDashboardClipboardKey(LS_PANEL_COPY_KEY));
     const jsonObj = JSON.parse(jsonData);
     const panelModel = new PanelModel(jsonObj);
     const gridItem = buildGridItemForPanel(panelModel);
@@ -978,7 +979,7 @@ export class DashboardScene extends SceneObjectBase<DashboardSceneState> impleme
 
     this.addPanel(panel);
 
-    store.delete(LS_PANEL_COPY_KEY);
+    store.delete(getDashboardClipboardKey(LS_PANEL_COPY_KEY));
   }
 
   /** @internal */

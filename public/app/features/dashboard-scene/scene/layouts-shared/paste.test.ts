@@ -7,6 +7,7 @@ import {
   type GridLayoutItemKind,
 } from '@grafana/schema/dist/esm/schema/dashboard/v2beta1';
 import { LS_PANEL_COPY_KEY } from 'app/core/constants';
+import { getDashboardClipboardKey } from 'app/core/utils/dashboardClipboardKey';
 
 import { ConditionalRenderingVariable } from '../../conditional-rendering/conditions/ConditionalRenderingVariable';
 import { DashboardScene } from '../DashboardScene';
@@ -107,13 +108,13 @@ function buildCustomGridClipboard(): PanelStore & { gridItem: GridLayoutItemKind
 
 function setup(panelStore: PanelStore) {
   const dashboardScene = buildDashboardScene();
-  store.set(LS_PANEL_COPY_KEY, JSON.stringify(panelStore));
+  store.set(getDashboardClipboardKey(LS_PANEL_COPY_KEY), JSON.stringify(panelStore));
   return { dashboardScene };
 }
 
 describe('getAutoGridItemFromClipboard(dashboardScene)', () => {
   afterEach(() => {
-    store.delete(LS_PANEL_COPY_KEY);
+    store.delete(getDashboardClipboardKey(LS_PANEL_COPY_KEY));
   });
 
   it.each([
@@ -202,7 +203,7 @@ describe('getAutoGridItemFromClipboard(dashboardScene)', () => {
 
 describe('getDashboardGridItemFromClipboard(dashboardScene, gridCell)', () => {
   afterEach(() => {
-    store.delete(LS_PANEL_COPY_KEY);
+    store.delete(getDashboardClipboardKey(LS_PANEL_COPY_KEY));
   });
 
   it.each([
@@ -318,7 +319,7 @@ describe('getDashboardGridItemFromClipboard(dashboardScene, gridCell)', () => {
 
     test('getAutoGridItemFromClipboard wraps v1 panel in AutoGridItem', () => {
       const dashboardScene = buildDashboardScene();
-      store.set(LS_PANEL_COPY_KEY, JSON.stringify(v1PanelClipboard));
+      store.set(getDashboardClipboardKey(LS_PANEL_COPY_KEY), JSON.stringify(v1PanelClipboard));
 
       const result = getAutoGridItemFromClipboard(dashboardScene);
 
@@ -329,7 +330,7 @@ describe('getDashboardGridItemFromClipboard(dashboardScene, gridCell)', () => {
 
     test('getDashboardGridItemFromClipboard maps v1 panel to DashboardGridItem', () => {
       const dashboardScene = buildDashboardScene();
-      store.set(LS_PANEL_COPY_KEY, JSON.stringify(v1PanelClipboard));
+      store.set(getDashboardClipboardKey(LS_PANEL_COPY_KEY), JSON.stringify(v1PanelClipboard));
 
       const result = getDashboardGridItemFromClipboard(dashboardScene, { x: 3, y: 4, width: 0, height: 0 });
 

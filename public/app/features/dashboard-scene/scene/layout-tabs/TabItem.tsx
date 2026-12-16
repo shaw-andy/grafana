@@ -16,6 +16,7 @@ import {
 import { type TabsLayoutTabKind } from '@grafana/schema/apis/dashboard.grafana.app/v2';
 import { appEvents } from 'app/core/app_events';
 import { LS_TAB_COPY_KEY } from 'app/core/constants';
+import { getDashboardClipboardKey } from 'app/core/utils/dashboardClipboardKey';
 import { ShowConfirmModalEvent } from 'app/types/events';
 
 import { edit } from '../../actions/utils/edit';
@@ -198,7 +199,7 @@ export class TabItem
   public onCopy() {
     const elements = getElements(this.getLayout(), getDashboardSceneFor(this));
     clearClipboard();
-    store.set(LS_TAB_COPY_KEY, JSON.stringify({ elements, tab: this.serialize() }));
+    store.set(getDashboardClipboardKey(LS_TAB_COPY_KEY), JSON.stringify({ elements, tab: this.serialize() }));
   }
 
   public createMultiSelectedElement(items: SceneObject[]): TabItems {
