@@ -2,6 +2,7 @@ import { css } from '@emotion/css';
 
 import { type GrafanaTheme2 } from '@grafana/data';
 import { Trans, t } from '@grafana/i18n';
+import { config } from '@grafana/runtime';
 import { LinkButton, useStyles2 } from '@grafana/ui';
 import { AlertState, type AlertmanagerAlert } from 'app/plugins/datasource/alertmanager/types';
 
@@ -26,6 +27,7 @@ export const AlertDetails = ({ alert, alertManagerSourceName }: AmNotificationsA
   const isGrafanaSource = isGrafanaRulesSource(alertManagerSourceName);
   const viewRuleAbility = useGlobalRuleAbility(RuleAction.View);
   const isSeeSourceButtonEnabled = isGrafanaSource ? isGranted(viewRuleAbility) : true;
+  const sourceUrl = isGrafanaSource ? alert.generatorURL : getExternalGeneratorUrl(alert.generatorURL);
   const canCreateSilence = isGranted(useSilenceAbility({ action: SilenceAction.Create }));
   const canUpdateSilence = isGranted(useSilenceAbility({ action: SilenceAction.Update }));
 
@@ -55,8 +57,8 @@ export const AlertDetails = ({ alert, alertManagerSourceName }: AmNotificationsA
             <Trans i18nKey="alerting.alert-details.silence">Silence</Trans>
           </LinkButton>
         )}
-        {isSeeSourceButtonEnabled && alert.generatorURL && (
-          <LinkButton className={styles.button} href={alert.generatorURL} icon={'chart-line'} size={'sm'}>
+        {isSeeSourceButtonEnabled && sourceUrl && (
+          <LinkButton className={styles.button} href={sourceUrl} icon={'chart-line'} size={'sm'}>
             {isGrafanaSource
               ? t('alerting.alert-details.button-see-rule', 'See alert rule')
               : t('alerting.alert-details.button-see-source', 'See source')}
@@ -82,6 +84,43 @@ export const AlertDetails = ({ alert, alertManagerSourceName }: AmNotificationsA
     </>
   );
 };
+
+/**
+ * The generator URL of an alert in an external Alertmanager is set by whoever posted the alert,
+ * so it must never point back at this Grafana server (e.g. the logout route).
+ * Only absolute http(s) URLs on a different host are allowed.
+ */
+function getExternalGeneratorUrl(generatorURL?: string): string | undefined {
+  if (!generatorURL) {
+    return undefined;
+  }
+
+  const url = parseAbsoluteUrl(generatorURL);
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || !url.host) {
+    return undefined;
+  }
+
+  const appUrl = parseAbsoluteUrl(config.appUrl);
+  const grafanaHosts = [normalizeHost(window.location), appUrl && normalizeHost(appUrl)];
+  if (grafanaHosts.includes(normalizeHost(url))) {
+    return undefined;
+  }
+
+  return url.href;
+}
+
+// "grafana.example." resolves to the same server as "grafana.example"
+function normalizeHost({ hostname, port }: Pick<URL, 'hostname' | 'port'>): string {
+  return `${hostname.replace(/\.$/, '')}:${port}`;
+}
+
+function parseAbsoluteUrl(value: string): URL | undefined {
+  try {
+    return new URL(value);
+  } catch {
+    return undefined;
+  }
+}
 
 const getStyles = (theme: GrafanaTheme2) => ({
   button: css({
