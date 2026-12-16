@@ -29,6 +29,10 @@ func (s *Service) UpdateTempUserStatus(ctx context.Context, cmd *tempuser.Update
 	return nil
 }
 
+func (s *Service) ClaimSignUpCode(ctx context.Context, cmd *tempuser.ClaimSignUpCodeCommand) error {
+	return s.store.ClaimSignUpCode(ctx, cmd)
+}
+
 func (s *Service) CreateTempUser(ctx context.Context, cmd *tempuser.CreateTempUserCommand) (*tempuser.TempUser, error) {
 	res, err := s.store.CreateTempUser(ctx, cmd)
 	if err != nil {
