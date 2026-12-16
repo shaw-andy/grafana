@@ -74,6 +74,46 @@ function convertGlobToRegEx(text: string): string {
   }
 }
 
+/**
+ * Replaces series references such as #B with the referenced query's original target.
+ * A reference back to the query being expanded resolves to `rootValue`. Any other reference
+ * that is already being expanded is a cycle and throws, because it can never terminate.
+ */
+export function expandSeriesReferences(
+  value: string,
+  rootRefId: string,
+  rootValue: string | undefined,
+  originalTargetMap: { [key: string]: string }
+): string {
+  const seriesReferenceRegex = /\#([A-Z])/g;
+  const expanded = new Map<string, string>();
+  const inProgress = new Set<string>();
+
+  function replacer(match: string, refId: string): string {
+    if (refId === rootRefId) {
+      return rootValue || match;
+    }
+
+    const cached = expanded.get(refId);
+    if (cached !== undefined) {
+      return cached || match;
+    }
+
+    if (inProgress.has(refId)) {
+      throw new Error(`Circular series reference detected: #${refId} references itself through other queries`);
+    }
+
+    inProgress.add(refId);
+    const result = originalTargetMap[refId].replace(seriesReferenceRegex, replacer);
+    inProgress.delete(refId);
+    expanded.set(refId, result);
+
+    return result || match;
+  }
+
+  return value.replace(seriesReferenceRegex, replacer);
+}
+
 export class GraphiteDatasource
   extends DataSourceWithBackend<GraphiteQuery, GraphiteOptions>
   implements DataSourceWithQueryExportSupport<GraphiteQuery>
@@ -284,18 +324,6 @@ export class GraphiteDatasource
       referenceTargets[target.refId] = target.target;
     }
 
-    const seriesReferenceRegex = /\#([A-Z])/g;
-
-    function nestedSeriesRegexReplacer(match: string, g1: string) {
-      // Handle the case where a query references itself to prevent infinite recursion
-      if (target.refId === g1) {
-        return referenceTargets[g1] || match;
-      }
-
-      // Recursively replace all nested series references
-      return originalTargetMap[g1].replace(seriesReferenceRegex, nestedSeriesRegexReplacer) || match;
-    }
-
     for (i = 0; i < options.targets.length; i++) {
       const targetClone = { ...options.targets[i] };
       target = options.targets[i];
@@ -303,14 +331,14 @@ export class GraphiteDatasource
         continue;
       }
 
-      targetValue = this.templateSrv.replace(
-        referenceTargets[target.refId].replace(seriesReferenceRegex, nestedSeriesRegexReplacer),
-        options.scopedVars
+      const expandedTarget = expandSeriesReferences(
+        referenceTargets[target.refId],
+        target.refId,
+        referenceTargets[target.refId],
+        originalTargetMap
       );
-      targetFullValue = this.templateSrv.replace(
-        referenceTargets[target.refId].replace(seriesReferenceRegex, nestedSeriesRegexReplacer),
-        options.scopedVars
-      );
+      targetValue = this.templateSrv.replace(expandedTarget, options.scopedVars);
+      targetFullValue = this.templateSrv.replace(expandedTarget, options.scopedVars);
 
       targetClone.target = targetValue;
       targetClone.targetFull = targetFullValue;
@@ -1186,18 +1214,6 @@ export class GraphiteDatasource
       targets[target.refId] = targetValue;
     }
 
-    const regex = /\#([A-Z])/g;
-
-    function nestedSeriesRegexReplacer(match: string, g1: string) {
-      // Handle the case where a query references itself to prevent infinite recursion
-      if (target.refId === g1) {
-        return targets[g1] || match;
-      }
-
-      // Recursively replace all nested series references
-      return originalTargetMap[g1].replace(regex, nestedSeriesRegexReplacer) || match;
-    }
-
     for (i = 0; i < options.targets.length; i++) {
       target = options.targets[i];
       if (!target.target) {
@@ -1205,7 +1221,10 @@ export class GraphiteDatasource
       }
 
       targetValue = targets[target.refId];
-      targetValue = this.templateSrv.replace(targetValue.replace(regex, nestedSeriesRegexReplacer), scopedVars);
+      targetValue = this.templateSrv.replace(
+        expandSeriesReferences(targetValue, target.refId, targetValue, originalTargetMap),
+        scopedVars
+      );
       targets[target.refId] = targetValue;
 
       if (!target.hide) {
