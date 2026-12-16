@@ -6,7 +6,7 @@ import { config } from '@grafana/runtime';
 import { defaultTrustedTypesPolicy } from 'app/core/trustedTypePolicies';
 
 import { getPluginCode, getPluginLoadData, patchSandboxEnvironmentPrototype } from './codeLoader';
-import { getGeneralSandboxDistortionMap, distortLiveApis } from './distortions';
+import { getGeneralSandboxDistortionMap, distortLiveApis, distortForeignMonacoObject } from './distortions';
 import {
   getSafeSandboxDomElement,
   isDomElement,
@@ -68,9 +68,13 @@ async function doImportPluginModuleInSandbox(meta: SandboxPluginMeta): Promise<S
         // the element.style attribute should be a live target to work in chrome
         markDomElementStyleAsALiveTarget(element);
         return element;
-      } else {
-        patchObjectAsLiveTarget(originalValue);
       }
+
+      const blockedMonacoObject = distortForeignMonacoObject(originalValue, meta.id);
+      if (blockedMonacoObject) {
+        return blockedMonacoObject as ProxyTarget;
+      }
+      patchObjectAsLiveTarget(originalValue);
 
       // static distortions are faster distortions with direct object descriptors checks
       const staticDistortion = generalDistortionMap.get(originalValue);
