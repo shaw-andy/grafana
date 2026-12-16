@@ -18,6 +18,7 @@ import { advancedElementItems, canvasElementRegistry, defaultElementItems } from
 import { ElementState } from 'app/features/canvas/runtime/element';
 import { FrameState } from 'app/features/canvas/runtime/frame';
 import { type Scene, type SelectionParams } from 'app/features/canvas/runtime/scene';
+import { isSafeColor } from 'app/features/dimensions/color';
 
 import {
   type AnchorPoint,
@@ -353,7 +354,8 @@ export const getConnectionStyles = (
 ) => {
   const defaultArrowColor = config.theme2.colors.text.primary;
   const lastRowIndex = getRowIndex(info.size?.field, scene);
-  const strokeColor = info.color ? scene.context.getColor(info.color).value() : defaultArrowColor;
+  const color = info.color ? scene.context.getColor(info.color).value() : undefined;
+  const strokeColor = isSafeColor(color) ? color : defaultArrowColor;
   const strokeWidth = info.size ? scene.context.getScale(info.size).get(lastRowIndex) : defaultArrowSize;
   const strokeRadius = info.radius ? scene.context.getScale(info.radius).get(lastRowIndex) : 0;
   const arrowDirection = info.direction
