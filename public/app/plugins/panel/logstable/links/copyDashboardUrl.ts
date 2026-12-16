@@ -1,5 +1,6 @@
 import { type AbsoluteTimeRange, type TimeRange, toUtc } from '@grafana/data';
 import { createAndCopyShortLink } from 'app/core/utils/shortLinks';
+import { removeUrlLoginParam } from 'app/core/utils/urlToken';
 
 export function copyLogsTableDashboardUrl(logId: string, timeRange: TimeRange): string | null {
   // this is an extra check, to be sure that we are not
@@ -16,7 +17,7 @@ export function copyLogsTableDashboardUrl(logId: string, timeRange: TimeRange): 
   };
 
   // Grab the current dashboard URL
-  const currentURL = new URL(window.location.href);
+  const currentURL = new URL(removeUrlLoginParam(window.location.href));
 
   // Add panel state containing the rowId, and absolute time range from the current query, but leave everything else the same, if the user is in edit mode when grabbing the link, that's what will be linked to, etc.
   currentURL.searchParams.set('panelState', JSON.stringify(panelState));

@@ -42,6 +42,7 @@ import { combineResponses } from 'app/features/loki-helpers/mergeResponses';
 import { PanelDataErrorView } from 'app/features/panel/components/PanelDataErrorView';
 
 import { createAndCopyShortLink, getLogsPermalinkRange } from '../../../core/utils/shortLinks';
+import { removeUrlLoginParam } from '../../../core/utils/urlToken';
 import { dataFrameToLogsModel, dedupLogRows } from '../../../features/logs/logsModel';
 
 import type { Options } from './panelcfg.gen';
@@ -578,7 +579,7 @@ async function copyDashboardUrl(row: LogRowModel, rows: LogRowModel[], timeRange
     logs: { id: row.uid },
   };
 
-  const currentURL = new URL(window.location.href);
+  const currentURL = new URL(removeUrlLoginParam(window.location.href));
 
   currentURL.searchParams.set('panelState', JSON.stringify(panelState));
   const range = getLogsPermalinkRange(row, rows, {
