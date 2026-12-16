@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -11,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 
@@ -92,8 +94,8 @@ func (b *WatchRunner) OnSubscribe(_ context.Context, u identity.Requester, e mod
 	}
 
 	// add user to both requester and authInfo context keys, older implementations are still using requester
-	ctx := identity.WithRequester(types.WithAuthInfo(context.Background(), u), u)
-	uclient, err := dynamic.NewForConfig(cfg)
+	ctx := withSubscriber(context.Background(), u)
+	uclient, err := dynamic.NewForConfig(subscriberRestConfig(cfg, u))
 	if err != nil {
 		return model.SubscribeReply{}, backend.SubscribeStreamStatusNotFound, err
 	}
@@ -134,6 +136,49 @@ func (b *WatchRunner) OnSubscribe(_ context.Context, u identity.Requester, e mod
 		Presence:  false,
 		Recover:   false,
 	}, backend.SubscribeStreamStatusOK, nil
+}
+
+func withSubscriber(ctx context.Context, u identity.Requester) context.Context {
+	return identity.WithRequester(types.WithAuthInfo(ctx, u), u)
+}
+
+// subscriberRestConfig derives a client config that is authorized as the subscriber.
+// The loopback config authenticates as a privileged identity that bypasses API
+// authorization, so every credential is dropped and the subscriber is attached to
+// each request; the API server then authenticates that requester from the context.
+func subscriberRestConfig(cfg *rest.Config, u identity.Requester) *rest.Config {
+	c := rest.CopyConfig(cfg)
+	c.BearerToken = ""
+	c.BearerTokenFile = ""
+	c.Username = ""
+	c.Password = ""
+	c.Impersonate = rest.ImpersonationConfig{}
+	c.AuthProvider = nil
+	c.AuthConfigPersister = nil
+	c.ExecProvider = nil
+	c.TLSClientConfig.CertFile = ""
+	c.TLSClientConfig.KeyFile = ""
+	c.TLSClientConfig.CertData = nil
+	c.TLSClientConfig.KeyData = nil
+	c.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			req = req.Clone(withSubscriber(req.Context(), u))
+			req.Header.Del("Authorization")
+			for k := range req.Header {
+				if strings.HasPrefix(http.CanonicalHeaderKey(k), "Impersonate-") {
+					req.Header.Del(k)
+				}
+			}
+			return rt.RoundTrip(req)
+		})
+	}
+	return c
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func parseWatchRequest(channel string, user string) (gvr schema.GroupVersionResource, name string, err error) {
