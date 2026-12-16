@@ -106,6 +106,12 @@ func validateOnCreate(ctx context.Context, f *folders.Folder, getter parentsGett
 		return folder.ErrAPIInvalidUID
 	}
 
+	// the k6 root is reserved for the k6 app: whoever creates it gets admin on it,
+	// and that grant is inherited by every k6 project folder created beneath it
+	if strings.EqualFold(id, accesscontrol.K6FolderUID) && !isServiceAccount(ctx) {
+		return folder.ErrFolderCannotBeCreatedInK6.Errorf("the k6 project folder may only be created by the k6 app")
+	}
+
 	meta, err := utils.MetaAccessor(f)
 	if err != nil {
 		return fmt.Errorf("unable to read metadata from object: %w", err)

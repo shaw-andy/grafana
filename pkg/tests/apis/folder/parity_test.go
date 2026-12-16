@@ -178,7 +178,17 @@ func newParityFixture(t *testing.T) *parityFixture {
 	for i := 1; i <= 5; i++ {
 		create(fmt.Sprintf("parityB%d", i), "parityB")
 	}
-	create(accesscontrol.K6FolderUID, "")
+	// only a service account (the k6 app) may create the k6 root
+	k6Body, err := json.Marshal(map[string]string{"uid": accesscontrol.K6FolderUID, "title": accesscontrol.K6FolderUID})
+	require.NoError(t, err)
+	k6Res := apis.DoRequest(helper, apis.RequestParams{
+		Method:  http.MethodPost,
+		Path:    "/api/folders",
+		Body:    k6Body,
+		Headers: map[string]string{"Authorization": "Bearer " + helper.Org1.AdminServiceAccountToken},
+	}, &dtos.Folder{})
+	require.Equal(t, http.StatusOK, k6Res.Response.StatusCode,
+		"create %s: %s", accesscontrol.K6FolderUID, string(k6Res.Body))
 
 	rbacEditorOnA := helper.CreateUser(
 		"parity-elevated-A", apis.Org1,

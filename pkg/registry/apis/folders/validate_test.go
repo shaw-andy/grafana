@@ -263,7 +263,7 @@ func TestValidateCreate(t *testing.T) {
 			serviceAccount: true,
 		},
 		{
-			name: "the k6 folder itself can be created at root",
+			name: "the k6 folder itself can be created at root by a service account",
 			folder: &folders.Folder{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: accesscontrol.K6FolderUID,
@@ -272,6 +272,44 @@ func TestValidateCreate(t *testing.T) {
 					Title: "k6",
 				},
 			},
+			serviceAccount: true,
+		},
+		{
+			name: "error to create the k6 folder itself without a service account",
+			folder: &folders.Folder{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: accesscontrol.K6FolderUID,
+				},
+				Spec: folders.FolderSpec{
+					Title: "k6",
+				},
+			},
+			expectedErr: folder.ErrFolderCannotBeCreatedInK6,
+		},
+		{
+			name: "error to create the k6 folder with different casing without a service account",
+			folder: &folders.Folder{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "K6-App",
+				},
+				Spec: folders.FolderSpec{
+					Title: "k6",
+				},
+			},
+			expectedErr: folder.ErrFolderCannotBeCreatedInK6,
+		},
+		{
+			name: "error to create the k6 folder under another parent without a service account",
+			folder: &folders.Folder{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        accesscontrol.K6FolderUID,
+					Annotations: map[string]string{utils.AnnoKeyFolder: "some-parent"},
+				},
+				Spec: folders.FolderSpec{
+					Title: "k6",
+				},
+			},
+			expectedErr: folder.ErrFolderCannotBeCreatedInK6,
 		},
 		{
 			name: "can not create a tree that is too deep",
