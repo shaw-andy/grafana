@@ -11,6 +11,7 @@ import (
 
 type store interface {
 	UpdateTempUserStatus(ctx context.Context, cmd *tempuser.UpdateTempUserStatusCommand) error
+	ClaimSignUpCode(ctx context.Context, cmd *tempuser.ClaimSignUpCodeCommand) error
 	CreateTempUser(ctx context.Context, cmd *tempuser.CreateTempUserCommand) (*tempuser.TempUser, error)
 	UpdateTempUserWithEmailSent(ctx context.Context, cmd *tempuser.UpdateTempUserWithEmailSentCommand) error
 	GetTempUsersQuery(ctx context.Context, query *tempuser.GetTempUsersQuery) ([]*tempuser.TempUserDTO, error)
@@ -30,6 +31,26 @@ func (ss *xormStore) UpdateTempUserStatus(ctx context.Context, cmd *tempuser.Upd
 		var rawSQL = "UPDATE temp_user SET status=? WHERE code=?"
 		_, err := sess.Exec(rawSQL, string(cmd.Status), cmd.Code)
 		return err
+	})
+}
+
+// ClaimSignUpCode is a single conditional update so that concurrent requests with the
+// same code cannot both succeed.
+func (ss *xormStore) ClaimSignUpCode(ctx context.Context, cmd *tempuser.ClaimSignUpCodeCommand) error {
+	return ss.db.WithDbSession(ctx, func(sess *db.Session) error {
+		var rawSQL = "UPDATE temp_user SET status = ?, updated = ? WHERE id = ? AND status = ? AND created > ?"
+		result, err := sess.Exec(rawSQL, string(tempuser.TmpUserCompleted), time.Now().Unix(), cmd.ID, string(tempuser.TmpUserSignUpStarted), cmd.CreatedAfter.Unix())
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != 1 {
+			return tempuser.ErrSignUpCodeNotUsable
+		}
+		return nil
 	})
 }
 

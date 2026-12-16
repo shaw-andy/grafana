@@ -13,6 +13,7 @@ type FakeTempUserService struct {
 	GetTempUserByCodeFN           func(ctx context.Context, query *tempuser.GetTempUserByCodeQuery) (*tempuser.TempUserDTO, error)
 	GetTempUsersQueryFN           func(ctx context.Context, query *tempuser.GetTempUsersQuery) ([]*tempuser.TempUserDTO, error)
 	UpdateTempUserStatusFN        func(ctx context.Context, cmd *tempuser.UpdateTempUserStatusCommand) error
+	ClaimSignUpCodeFN             func(ctx context.Context, cmd *tempuser.ClaimSignUpCodeCommand) error
 	CreateTempUserFN              func(ctx context.Context, cmd *tempuser.CreateTempUserCommand) (*tempuser.TempUser, error)
 	ExpirePreviousVerificationsFN func(ctx context.Context, cmd *tempuser.ExpirePreviousVerificationsCommand) error
 	UpdateTempUserWithEmailSentFN func(ctx context.Context, cmd *tempuser.UpdateTempUserWithEmailSentCommand) error
@@ -35,6 +36,13 @@ func (f *FakeTempUserService) GetTempUsersQuery(ctx context.Context, query *temp
 func (f *FakeTempUserService) UpdateTempUserStatus(ctx context.Context, cmd *tempuser.UpdateTempUserStatusCommand) error {
 	if f.UpdateTempUserStatusFN != nil {
 		return f.UpdateTempUserStatusFN(ctx, cmd)
+	}
+	return nil
+}
+
+func (f *FakeTempUserService) ClaimSignUpCode(ctx context.Context, cmd *tempuser.ClaimSignUpCodeCommand) error {
+	if f.ClaimSignUpCodeFN != nil {
+		return f.ClaimSignUpCodeFN(ctx, cmd)
 	}
 	return nil
 }

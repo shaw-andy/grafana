@@ -6,6 +6,7 @@ import (
 
 type Service interface {
 	UpdateTempUserStatus(ctx context.Context, cmd *UpdateTempUserStatusCommand) error
+	ClaimSignUpCode(ctx context.Context, cmd *ClaimSignUpCodeCommand) error
 	CreateTempUser(ctx context.Context, cmd *CreateTempUserCommand) (*TempUser, error)
 	UpdateTempUserWithEmailSent(ctx context.Context, cmd *UpdateTempUserWithEmailSentCommand) error
 	GetTempUsersQuery(ctx context.Context, query *GetTempUsersQuery) ([]*TempUserDTO, error)

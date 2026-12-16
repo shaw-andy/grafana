@@ -9,7 +9,8 @@ import (
 
 // Typed errors
 var (
-	ErrTempUserNotFound = errors.New("user not found")
+	ErrTempUserNotFound    = errors.New("user not found")
+	ErrSignUpCodeNotUsable = errors.New("sign up code is expired or already used")
 )
 
 type TempUserStatus string
@@ -62,6 +63,13 @@ type CreateTempUserCommand struct {
 type UpdateTempUserStatusCommand struct {
 	Code   string
 	Status TempUserStatus
+}
+
+// ClaimSignUpCodeCommand marks the temp user with ID as completed, but only while it
+// is still an unused sign up created after CreatedAfter.
+type ClaimSignUpCodeCommand struct {
+	ID           int64
+	CreatedAfter time.Time
 }
 
 type ExpireTempUsersCommand struct {

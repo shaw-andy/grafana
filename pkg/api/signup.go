@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/grafana/grafana/pkg/api/dtos"
 	"github.com/grafana/grafana/pkg/api/response"
@@ -104,15 +105,22 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 	}
 
 	// verify email
+	var claimedSignUp *tempuser.TempUserDTO
 	if hs.Cfg.VerifyEmailEnabled {
-		if ok, rsp := hs.verifyUserSignUpEmail(c.Req.Context(), form.Email, form.Code); !ok {
+		tempUser, rsp := hs.claimUserSignUpEmail(c.Req.Context(), form.Email, form.Code)
+		if rsp != nil {
 			return rsp
 		}
+		claimedSignUp = tempUser
 		createUserCmd.EmailVerified = true
 	}
 
 	usr, err := hs.userService.Create(c.Req.Context(), &createUserCmd)
 	if err != nil {
+		if claimedSignUp != nil {
+			hs.releaseUserSignUpCode(c.Req.Context(), claimedSignUp)
+		}
+
 		if errors.Is(err, user.ErrUserAlreadyExists) {
 			return response.Error(http.StatusUnauthorized, "User with same email address already exists", nil)
 		}
@@ -128,9 +136,11 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 		return response.Error(http.StatusInternalServerError, "Failed to publish event", err)
 	}
 
-	// mark temp user as completed
-	if ok, rsp := hs.updateTempUserStatus(c.Req.Context(), form.Code, tempuser.TmpUserCompleted); !ok {
-		return rsp
+	// mark temp user as completed; a verified sign up was already marked when its code was claimed
+	if claimedSignUp == nil {
+		if ok, rsp := hs.updateTempUserStatus(c.Req.Context(), form.Code, tempuser.TmpUserCompleted); !ok {
+			return rsp
+		}
 	}
 
 	// check for pending invites
@@ -158,21 +168,44 @@ func (hs *HTTPServer) SignUpStep2(c *contextmodel.ReqContext) response.Response 
 	return response.JSON(http.StatusOK, apiResponse)
 }
 
-func (hs *HTTPServer) verifyUserSignUpEmail(ctx context.Context, email string, code string) (bool, response.Response) {
+// claimUserSignUpEmail accepts the code only if it belongs to email, is still an unused
+// sign up and is within the invite lifetime, and marks it completed so it cannot be reused.
+func (hs *HTTPServer) claimUserSignUpEmail(ctx context.Context, email string, code string) (*tempuser.TempUserDTO, response.Response) {
 	query := tempuser.GetTempUserByCodeQuery{Code: code}
 
 	queryResult, err := hs.tempUserService.GetTempUserByCode(ctx, &query)
 	if err != nil {
 		if errors.Is(err, tempuser.ErrTempUserNotFound) {
-			return false, response.Error(http.StatusNotFound, "Invalid email verification code", nil)
+			return nil, response.Error(http.StatusNotFound, "Invalid email verification code", nil)
 		}
-		return false, response.Error(http.StatusInternalServerError, "Failed to read temp user", err)
+		return nil, response.Error(http.StatusInternalServerError, "Failed to read temp user", err)
 	}
 
 	tempUser := queryResult
 	if tempUser.Email != email {
-		return false, response.Error(http.StatusNotFound, "Email verification code does not match email", nil)
+		return nil, response.Error(http.StatusNotFound, "Email verification code does not match email", nil)
 	}
 
-	return true, nil
+	err = hs.tempUserService.ClaimSignUpCode(ctx, &tempuser.ClaimSignUpCodeCommand{
+		ID:           tempUser.ID,
+		CreatedAfter: time.Now().Add(-hs.Cfg.UserInviteMaxLifetime),
+	})
+	if err != nil {
+		if errors.Is(err, tempuser.ErrSignUpCodeNotUsable) {
+			return nil, response.Error(http.StatusNotFound, "Email verification code is expired or already used", nil)
+		}
+		return nil, response.Error(http.StatusInternalServerError, "Failed to verify email verification code", err)
+	}
+
+	return tempUser, nil
+}
+
+// releaseUserSignUpCode lets the person retry with the same link when account creation fails.
+func (hs *HTTPServer) releaseUserSignUpCode(ctx context.Context, tempUser *tempuser.TempUserDTO) {
+	if err := hs.tempUserService.UpdateTempUserStatus(ctx, &tempuser.UpdateTempUserStatusCommand{
+		Code:   tempUser.Code,
+		Status: tempuser.TmpUserSignUpStarted,
+	}); err != nil {
+		hs.log.Error("Failed to release sign up code after user creation failed", "error", err)
+	}
 }
