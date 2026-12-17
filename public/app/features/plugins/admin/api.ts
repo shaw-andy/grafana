@@ -5,7 +5,12 @@ import { accessControlQueryParam } from 'app/core/utils/accessControl';
 import { isVersionGtOrEq } from 'app/core/utils/version';
 
 import { API_ROOT, GCOM_API_ROOT, INSTANCE_API_ROOT } from './constants';
-import { isLocalPluginVisibleByConfig, isRemotePluginVisibleByConfig } from './helpers';
+import {
+  getSafeExternalPluginLinks,
+  getSafeExternalPluginUrl,
+  isLocalPluginVisibleByConfig,
+  isRemotePluginVisibleByConfig,
+} from './helpers';
 import {
   type LocalPlugin,
   type RemotePlugin,
@@ -47,17 +52,17 @@ export async function getPluginDetails(id: string): Promise<CatalogPluginDetails
   return {
     grafanaDependency: dependencies?.grafanaDependency ?? dependencies?.grafanaVersion ?? '',
     pluginDependencies: dependencies?.plugins || [],
-    links: local?.info.links || remote?.json?.info.links || [],
+    links: getSafeExternalPluginLinks(local?.info.links || remote?.json?.info.links),
     readme: localReadme || remote?.readme,
     versions,
     statusContext: remote?.statusContext ?? '',
     iam: remote?.json?.iam,
     changelog: remote?.changelog || localChangelog,
-    licenseUrl: remote?.licenseUrl,
-    documentationUrl: remote?.documentationUrl,
-    sponsorshipUrl: remote?.sponsorshipUrl,
-    repositoryUrl: remote?.repositoryUrl,
-    raiseAnIssueUrl: remote?.raiseAnIssueUrl,
+    licenseUrl: getSafeExternalPluginUrl(remote?.licenseUrl),
+    documentationUrl: getSafeExternalPluginUrl(remote?.documentationUrl),
+    sponsorshipUrl: getSafeExternalPluginUrl(remote?.sponsorshipUrl),
+    repositoryUrl: getSafeExternalPluginUrl(remote?.repositoryUrl),
+    raiseAnIssueUrl: getSafeExternalPluginUrl(remote?.raiseAnIssueUrl),
     signatureType: local?.signatureType || (remote?.signatureType !== '' ? remote?.signatureType : undefined),
     signature: local?.signature,
     screenshots: remote?.json?.info.screenshots || local?.info.screenshots,
