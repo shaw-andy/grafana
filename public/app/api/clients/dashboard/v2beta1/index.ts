@@ -6,8 +6,34 @@ import { notifyApp } from 'app/core/reducers/appNotification';
 
 const variableListTag = { type: 'Variable' as const, id: 'LIST' };
 
+// Notebook names come from the page url. Encoding stops a name from adding path segments, but a bare
+// dot segment survives it (browsers resolve `%2E` too), so refuse those names and any path that still
+// decodes to a parent-directory segment: a name can never move the request off the notebook resource.
+const withValidatedPath = <Arg extends { name: string }, Options extends object>(
+  query: ((arg: Arg) => Options) | undefined
+) =>
+  query &&
+  ((arg: Arg) => {
+    if (arg.name === '.' || arg.name === '..') {
+      throw new Error(`Invalid notebook name: ${arg.name}`);
+    }
+    return { ...query(arg), validatePath: true };
+  });
+
 export const dashboardAPIv2beta1 = generatedAPI.enhanceEndpoints({
   endpoints: {
+    getNotebook: (endpointDefinition) => {
+      endpointDefinition.query = withValidatedPath(endpointDefinition.query);
+    },
+    replaceNotebook: (endpointDefinition) => {
+      endpointDefinition.query = withValidatedPath(endpointDefinition.query);
+    },
+    deleteNotebook: (endpointDefinition) => {
+      endpointDefinition.query = withValidatedPath(endpointDefinition.query);
+    },
+    updateNotebook: (endpointDefinition) => {
+      endpointDefinition.query = withValidatedPath(endpointDefinition.query);
+    },
     getVariable: {
       providesTags: (result, error, arg) => (result ? [{ type: 'Variable', id: arg.name }] : []),
     },

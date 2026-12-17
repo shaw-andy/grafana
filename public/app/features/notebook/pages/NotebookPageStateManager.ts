@@ -89,6 +89,16 @@ export class NotebookPageStateManager extends StateManagerBase<NotebookPageState
       return;
     }
 
+    // The uid comes from the url, already decoded, so it is attacker-chosen text. No notebook name can
+    // hold these, so treat it as not found rather than building a request path from it.
+    if (!isNotebookName(uid)) {
+      this.setState({
+        isLoading: false,
+        loadError: { status: 404, message: t('notebook.errors.not-found-title', 'Not found') },
+      });
+      return;
+    }
+
     this.setState({ isLoading: true, loadError: undefined });
 
     try {
@@ -253,6 +263,10 @@ function isAtLeastAsNew(cached: number | undefined, fetched: number | undefined)
   }
 
   return cached >= fetched;
+}
+
+function isNotebookName(uid: string): boolean {
+  return uid.length > 0 && uid !== '.' && !uid.includes('..') && !/[\/\\]/.test(uid);
 }
 
 let notebookPageStateManager: NotebookPageStateManager | undefined;
