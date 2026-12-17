@@ -749,6 +749,10 @@ func (ss *sqlStore) UpdateOrgUser(ctx context.Context, cmd *org.UpdateOrgUserCom
 	}
 
 	return dbHelper.DB.WithTransactionalDbSession(ctx, func(sess *db.Session) error {
+		if _, err := lockOrgAdmins(dbHelper, cmd.OrgID, sess); err != nil {
+			return err
+		}
+
 		var orgUser org.OrgUser
 		exists, err := sess.Table(dbHelper.Table("org_user")).Where("org_id=? AND user_id=?", cmd.OrgID, cmd.UserID).Get(&orgUser)
 		if err != nil {
@@ -779,8 +783,12 @@ type validateOrgAdminQuery struct {
 
 func (q validateOrgAdminQuery) Validate() error { return nil }
 
-// validate that there is an org admin user left
-func validateOneAdminLeftInOrg(dbHelper *legacysql.LegacyDatabaseHelper, orgID int64, sess *db.Session) error {
+// lockOrgAdmins row-locks the org's Admin memberships and returns them. Membership
+// changes must call it before any other read in their transaction so that
+// concurrent changes to the same org's admins are serialized; otherwise each
+// transaction's last-admin check can still see an admin that another
+// transaction is about to demote or remove.
+func lockOrgAdmins(dbHelper *legacysql.LegacyDatabaseHelper, orgID int64, sess *db.Session) ([]map[string][]byte, error) {
 	query := validateOrgAdminQuery{
 		SQLTemplate:  sqltemplate.New(dbHelper.DialectForDriver()),
 		OrgUserTable: dbHelper.Table("org_user"),
@@ -789,9 +797,14 @@ func validateOneAdminLeftInOrg(dbHelper *legacysql.LegacyDatabaseHelper, orgID i
 	}
 	querySQL, err := sqltemplate.Execute(validateOrgAdminTemplate, query)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	res, err := sess.Query(append([]any{querySQL}, query.GetArgs()...)...)
+	return sess.Query(append([]any{querySQL}, query.GetArgs()...)...)
+}
+
+// validate that there is an org admin user left
+func validateOneAdminLeftInOrg(dbHelper *legacysql.LegacyDatabaseHelper, orgID int64, sess *db.Session) error {
+	res, err := lockOrgAdmins(dbHelper, orgID, sess)
 	if err != nil {
 		return err
 	}
@@ -800,7 +813,7 @@ func validateOneAdminLeftInOrg(dbHelper *legacysql.LegacyDatabaseHelper, orgID i
 		return org.ErrLastOrgAdmin
 	}
 
-	return err
+	return nil
 }
 
 func (ss *sqlStore) GetByID(ctx context.Context, query *org.GetOrgByIDQuery) (*org.Org, error) {
@@ -1073,6 +1086,10 @@ func (ss *sqlStore) RemoveOrgUser(ctx context.Context, cmd *org.RemoveOrgUserCom
 	}
 
 	return dbHelper.DB.WithTransactionalDbSession(ctx, func(sess *db.Session) error {
+		if _, err := lockOrgAdmins(dbHelper, cmd.OrgID, sess); err != nil {
+			return err
+		}
+
 		// check if user exists
 		usr, exists, err := getUserByID(dbHelper, sess, cmd.UserID, true)
 		if err != nil {
