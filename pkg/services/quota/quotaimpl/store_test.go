@@ -75,6 +75,27 @@ func TestIntegrationQuotaDataAccess(t *testing.T) {
 	})
 }
 
+func TestSQLStoreUpdateRequiresExactlyOneScopeID(t *testing.T) {
+	provider := func(context.Context) (*legacysql.LegacyDatabaseHelper, error) {
+		t.Fatal("database must not be reached for an invalid quota scope")
+		return nil, nil
+	}
+	quotaStore := sqlStore{sql: provider, logger: log.New("quota_test")}
+	quotaCtx := quota.FromContext(context.Background(), quota.NewTargetToSrv())
+
+	for name, cmd := range map[string]quota.UpdateQuotaCmd{
+		"no user or org id":    {Target: "test", Limit: 0},
+		"both user and org id": {Target: "test", Limit: 0, UserID: 42, OrgID: 8},
+		"negative user id":     {Target: "test", Limit: 0, UserID: -1},
+		"negative org id":      {Target: "test", Limit: 0, OrgID: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := quotaStore.Update(quotaCtx, &cmd)
+			require.ErrorIs(t, err, quota.ErrBadRequest)
+		})
+	}
+}
+
 func TestSQLStoreUsesProviderTable(t *testing.T) {
 	registerQuotaSQLMockXormDriverOnce.Do(func() {
 		if core.QueryDriver("sqlmock") == nil {
@@ -114,9 +135,10 @@ func TestSQLStoreUsesProviderTable(t *testing.T) {
 	findQuotaSQL := regexp.QuoteMeta(`SELECT id
 FROM "test_schema"."quota"
 WHERE target = ?
-  AND user_id = ?`)
+  AND user_id = ?
+  AND org_id = ?`)
 	mock.ExpectQuery(findQuotaSQL).
-		WithArgs("test", int64(42)).
+		WithArgs("test", int64(42), int64(0)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO "test_schema"."quota" (
   org_id,
@@ -143,7 +165,7 @@ VALUES (
 	}))
 
 	mock.ExpectQuery(findQuotaSQL).
-		WithArgs("test", int64(42)).
+		WithArgs("test", int64(42), int64(0)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "test_schema"."quota"
 SET "limit" = ?,

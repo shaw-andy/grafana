@@ -119,6 +119,12 @@ type updateQuotaQuery struct {
 func (q updateQuotaQuery) Validate() error { return nil }
 
 func (ss *sqlStore) Update(ctx quota.Context, cmd *quota.UpdateQuotaCmd) error {
+	// Org quota rows are stored with user_id 0 and user quota rows with org_id 0,
+	// so exactly one of the two ids must identify the row being changed.
+	if cmd.UserID < 0 || cmd.OrgID < 0 || (cmd.UserID > 0) == (cmd.OrgID > 0) {
+		return quota.ErrBadRequest.Errorf("quota update requires exactly one positive user or org id")
+	}
+
 	dbHelper, err := ss.sql(ctx)
 	if err != nil {
 		return fmt.Errorf("get legacy DB: %w", err)
