@@ -162,6 +162,7 @@ export class ScopedResourceClient<T = object, S = object, K = string> implements
   public async delete(name: string, showSuccessAlert: boolean): Promise<MetaStatus> {
     return getBackendSrv().delete<MetaStatus>(`${this.url}/${name}`, undefined, {
       showSuccessAlert,
+      validatePath: true,
     });
   }
 

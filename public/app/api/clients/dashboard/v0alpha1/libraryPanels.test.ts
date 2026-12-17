@@ -224,6 +224,45 @@ describe('libraryPanelsK8sClient request options', () => {
     );
   });
 
+  it('requests a library panel uid as a single validated path segment', async () => {
+    fetch.mockReturnValue(of({ data: makeResource() }));
+    get.mockResolvedValue({ result: [] });
+
+    await libraryPanelsK8sClient.get('panel-uid');
+
+    expect(fetch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: '/apis/dashboard.grafana.app/v0alpha1/namespaces/default/librarypanels/panel-uid',
+        validatePath: true,
+      })
+    );
+  });
+
+  it.each([
+    '../../../../logout',
+    '../../profile/switch-org/1',
+    '%2e%2e/%2e%2e/logout',
+    '%2e%2e',
+    '..',
+    '.',
+    '..\\logout',
+    'panel?x=1',
+    'panel#frag',
+    '',
+  ])('refuses to send get, update or delete for uid %p', async (uid) => {
+    const del = jest.fn();
+    setBackendSrv({ fetch, get, post, put, delete: del } as unknown as BackendSrv);
+
+    await expect(libraryPanelsK8sClient.get(uid)).rejects.toThrow('Invalid library panel uid');
+    await expect(libraryPanelsK8sClient.update(uid, 'name', {}, 1)).rejects.toThrow('Invalid library panel uid');
+    await expect(libraryPanelsK8sClient.remove(uid)).rejects.toThrow('Invalid library panel uid');
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect(del).not.toHaveBeenCalled();
+  });
+
   it('suppresses get alerts when the caller handles errors', async () => {
     const resource = makeResource();
     resource.metadata.annotations!['grafana.app/createdBy'] = 'user:abc';

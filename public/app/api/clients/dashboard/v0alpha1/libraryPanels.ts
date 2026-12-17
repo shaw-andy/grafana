@@ -1,6 +1,7 @@
 import { lastValueFrom } from 'rxjs';
 
 import { type LibraryPanelSpec, type LibraryPanelStatus } from '@grafana/api-clients/rtkq/dashboard/v0alpha1';
+import { PathValidationError } from '@grafana/data';
 import { type FetchError, getBackendSrv } from '@grafana/runtime';
 import { FlagKeys, getFeatureFlagClient } from '@grafana/runtime/internal';
 import { type LibraryElementDTOMetaUser, type LibraryPanel } from '@grafana/schema';
@@ -39,6 +40,18 @@ function resourceClient(): ScopedResourceClient<LibraryPanelSpec, LibraryPanelSt
     version: DASHBOARD_API_VERSION,
     resource: LIBRARY_PANELS_RESOURCE,
   });
+}
+
+/**
+ * Library panel uids come from saved dashboard JSON, so they must be confined to a
+ * single path segment under the librarypanels collection. Otherwise the browser
+ * resolves dot segments and the viewer's session is sent to unrelated endpoints.
+ */
+export function libraryPanelNameSegment(uid: string): string {
+  if (!uid || uid === '.' || uid === '..' || /[\/\\?#%]/.test(uid)) {
+    throw new PathValidationError('Invalid library panel uid');
+  }
+  return encodeURIComponent(uid);
 }
 
 function folderClient(): ScopedResourceClient<{ title: string }> {
@@ -496,13 +509,15 @@ export const libraryPanelsK8sClient = {
 
   async get(uid: string, isHandled = false): Promise<LibraryPanel> {
     const client = resourceClient();
+    const name = libraryPanelNameSegment(uid);
     const item = (
       await lastValueFrom(
         getBackendSrv().fetch<LibraryPanelResource>({
           method: 'GET',
-          url: `${client.url}/${uid}`,
+          url: `${client.url}/${name}`,
           showSuccessAlert: !isHandled,
           showErrorAlert: !isHandled,
+          validatePath: true,
         })
       )
     ).data;
@@ -529,7 +544,7 @@ export const libraryPanelsK8sClient = {
 
   async update(uid: string, name: string, model: object, version: number, folderUid?: string): Promise<LibraryPanel> {
     const client = resourceClient();
-    const existing = await client.get(uid);
+    const existing = await client.get(libraryPanelNameSegment(uid));
     const currentVersion = existing.metadata.generation ?? 1;
     if (currentVersion !== version) {
       const message = 'the library element has been changed by someone else';
@@ -569,7 +584,7 @@ export const libraryPanelsK8sClient = {
   },
 
   async remove(uid: string): Promise<{ message: string }> {
-    await resourceClient().delete(uid, false);
+    await resourceClient().delete(libraryPanelNameSegment(uid), false);
     return { message: 'Library element deleted' };
   },
 };

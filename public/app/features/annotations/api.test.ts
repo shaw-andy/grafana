@@ -160,7 +160,7 @@ describe('annotationServer with FE flag ON and API group available', () => {
 
     const [url, , opts] = deleteFn.mock.calls[0];
     expect(url).toBe(`${baseURL}/annotations/a-1`);
-    expect(opts).toEqual({ showSuccessAlert: false });
+    expect(opts).toEqual({ showSuccessAlert: false, validatePath: true });
   });
 
   it('tags hits the custom k8s /tags route and maps to {term,count}', async () => {
