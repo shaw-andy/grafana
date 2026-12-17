@@ -6,7 +6,7 @@ import { useIntersection } from 'react-use';
 
 import { type GrafanaTheme2, locationUtil, renderMarkdown, textUtil } from '@grafana/data';
 import { Trans, t } from '@grafana/i18n';
-import { locationService } from '@grafana/runtime';
+import { config, locationService } from '@grafana/runtime';
 import { Alert, Button, LinkButton, Spinner, Stack, Tab, TabsBar, Text, useStyles2 } from '@grafana/ui';
 import {
   type RepositoryView,
@@ -20,13 +20,25 @@ import { useFolderDocs } from '../../hooks/useFolderDocs';
 import { type FolderReadmeStatus, useFolderReadme } from '../../hooks/useFolderReadme';
 import { type FolderDoc, FOLDER_DOC_TAB_PARAM, getDocTabLabel } from '../../utils/folderDocConventions';
 import { getRepoEditFileUrl, getRepoNewFileUrl } from '../../utils/git';
-import { RESOURCE_PATH_ATTR, rewriteRelativeMarkdownLinks } from '../../utils/markdownLinks';
+import {
+  RESOURCE_PATH_ATTR,
+  rewriteRelativeMarkdownLinks,
+  stripSameServerResourceUrls,
+} from '../../utils/markdownLinks';
 import { createGrafanaLinkResolver } from '../../utils/markdownResourceLinks';
 import { splitPath } from '../utils/path';
 
 import { FolderReadmeEvents } from './analytics/main';
 
 export const FOLDER_README_ANCHOR_ID = 'folder-readme';
+
+function getGrafanaHostnames(): string[] {
+  try {
+    return config.appUrl ? [new URL(config.appUrl).hostname] : [];
+  } catch {
+    return [];
+  }
+}
 
 interface Props {
   folderUID: string;
@@ -244,7 +256,7 @@ function RenderedMarkdown({
   // which preserves relative links.
   const html = renderMarkdown(markdown, { noSanitize: true });
   const rewritten = rewriteRelativeMarkdownLinks(html, { repository, baseDirInRepo });
-  const safe = textUtil.sanitize(rewritten);
+  const safe = stripSameServerResourceUrls(textUtil.sanitize(rewritten), getGrafanaHostnames());
   const containerRef = useRef<HTMLDivElement>(null);
   // Only the latest async (first-click) resolution navigates, so overlapping
   // clicks can't race and push an earlier link's destination after a later one.

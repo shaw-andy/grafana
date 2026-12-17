@@ -106,6 +106,73 @@ export function rewriteRelativeMarkdownLinks(html: string, options: RewriteOptio
   return doc.body.innerHTML;
 }
 
+// Attributes the browser fetches on its own as soon as the HTML is inserted.
+const AUTO_FETCH_URL_ATTRS = ['src', 'srcset', 'poster', 'background', 'data', 'lowsrc', 'dynsrc'];
+const CSS_FETCH_RE = /url\s*\(|image(-set)?\s*\(|@import|\\/i;
+const EXTERNAL_HTTP_URL_RE = /^https?:\/\//i;
+
+/**
+ * Remove every address in repository-supplied HTML that the browser would request
+ * without a click, unless it is an http(s) URL on a different host than Grafana.
+ * Those requests carry the viewer's session cookie, so a same-server path (e.g.
+ * `/logout`) in a `<video src>`, `<img srcset>`, `poster`, or CSS `url()` would
+ * act as the viewer. Cookies are scoped by hostname, not scheme or port, so the
+ * comparison is by hostname. Run this on the sanitized HTML right before insertion.
+ */
+export function stripSameServerResourceUrls(html: string, grafanaHostnames: string[] = []): string {
+  if (typeof DOMParser === 'undefined') {
+    return '';
+  }
+
+  const blockedHosts = new Set(
+    [window.location.hostname, ...grafanaHostnames].filter(Boolean).map((h) => h.toLowerCase())
+  );
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+
+  doc.querySelectorAll('style').forEach((el) => el.remove());
+
+  doc.body.querySelectorAll('*').forEach((el) => {
+    for (const attr of AUTO_FETCH_URL_ATTRS) {
+      const value = el.getAttribute(attr);
+      if (value === null) {
+        continue;
+      }
+      const urls = attr === 'srcset' ? parseSrcsetUrls(value) : [value];
+      if (urls.length === 0 || !urls.every((url) => isExternalHttpUrl(url, blockedHosts))) {
+        el.removeAttribute(attr);
+      }
+    }
+
+    const style = el.getAttribute('style');
+    if (style !== null && CSS_FETCH_RE.test(style)) {
+      el.removeAttribute('style');
+    }
+  });
+
+  return doc.body.innerHTML;
+}
+
+function parseSrcsetUrls(srcset: string): string[] {
+  return srcset
+    .split(',')
+    .map((candidate) => candidate.trim().split(/\s+/)[0])
+    .filter(Boolean);
+}
+
+function isExternalHttpUrl(raw: string, blockedHosts: Set<string>): boolean {
+  const value = raw.trim();
+  if (!EXTERNAL_HTTP_URL_RE.test(value)) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !blockedHosts.has(parsed.hostname);
+}
+
 function isAbsoluteUrl(url: string): boolean {
   return SCHEME_RE.test(url) || url.startsWith('//');
 }
