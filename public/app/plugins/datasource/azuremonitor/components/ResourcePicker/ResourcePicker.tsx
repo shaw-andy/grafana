@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import * as React from 'react';
 import { useEffectOnce } from 'react-use';
 
-import { LocalStorageValueProvider } from '@grafana/data';
+import { LocalStorageValueProvider, store } from '@grafana/data';
 import { Trans, t } from '@grafana/i18n';
 import { config, reportInteraction } from '@grafana/runtime';
 import {
@@ -55,8 +55,17 @@ interface ResourcePickerProps<T> {
   selectionNotice?: (selectedRows: ResourceRowGroup) => string;
 }
 
-export const RECENT_RESOURCES_KEY = (queryType: ResourcePickerQueryType) =>
-  `grafana.datasources.azuremonitor.recent-resources.${queryType}`;
+const RECENT_RESOURCES_KEY_PREFIX = 'grafana.datasources.azuremonitor.recent-resources';
+
+// Recent resources reveal Azure resource names and subscription ids, so they must never be readable by another
+// user or org signed in on the same browser.
+export const RECENT_RESOURCES_KEY = (
+  queryType: ResourcePickerQueryType,
+  user: { id: number; orgId: number } = config.bootData.user
+) => `${RECENT_RESOURCES_KEY_PREFIX}.org-${user.orgId}.user-${user.id}.${queryType}`;
+
+const LEGACY_RECENT_RESOURCES_KEY = (queryType: ResourcePickerQueryType) =>
+  `${RECENT_RESOURCES_KEY_PREFIX}.${queryType}`;
 
 const ResourcePicker = ({
   resourcePickerData,
@@ -147,6 +156,8 @@ const ResourcePicker = ({
   }, [internalSelected, isLoading, resourcePickerData, queryType]);
 
   useEffectOnce(() => {
+    // Entries under the legacy key are not tied to any account, so they cannot be shown safely.
+    store.delete(LEGACY_RECENT_RESOURCES_KEY(queryType));
     loadInitialData();
     if (config.featureToggles.azureResourcePickerUpdates) {
       loadFilterOptions();
