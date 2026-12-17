@@ -125,7 +125,7 @@ func (r *subResourceREST) Connect(ctx context.Context, name string, opts runtime
 			Method:        req.Method,
 			URL:           clonedReq.URL.String(),
 			Body:          body,
-			Headers:       req.Header,
+			Headers:       resourceRequestHeaders(req.Header),
 		}, httpresponsesender.New(w))
 		resourceSpan.End()
 
@@ -137,6 +137,35 @@ func (r *subResourceREST) Connect(ctx context.Context, name string, opts runtime
 			return
 		}
 	}), nil
+}
+
+// strippedResourceHeaders are browser and proxy headers that must not reach the
+// plugin. Referer carries the full page address, which can include a URL-login
+// token, and plugins may forward request headers to the datasource's own host.
+// X-Grafana-Referer is dropped rather than derived from Referer for the same reason.
+var strippedResourceHeaders = []string{
+	"Origin",
+	"Referer",
+	"X-Grafana-Referer",
+	"X-Forwarded-Host",
+	"X-Forwarded-Port",
+	"X-Forwarded-Proto",
+}
+
+func resourceRequestHeaders(in http.Header) http.Header {
+	out := in.Clone()
+	if out == nil {
+		out = http.Header{}
+	}
+	for key := range out {
+		for _, name := range strippedResourceHeaders {
+			if strings.EqualFold(key, name) {
+				delete(out, key)
+				break
+			}
+		}
+	}
+	return out
 }
 
 func resourceRequest(req *http.Request, name string) (*http.Request, error) {
