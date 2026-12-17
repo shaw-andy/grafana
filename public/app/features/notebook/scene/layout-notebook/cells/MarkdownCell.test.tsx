@@ -67,6 +67,24 @@ describe('MarkdownCell', () => {
     expect(screen.queryByLabelText('Markdown')).not.toBeInTheDocument();
   });
 
+  it('does not insert media or frames that would make the reader request a URL', async () => {
+    const text = [
+      'A note.',
+      '![x](/logout)',
+      '<audio src="/logout"></audio>',
+      '<video poster="/profile/switch-org/2"></video>',
+      '<iframe src="/logout"></iframe>',
+      '<span style="background-image: url(/logout)">styled</span>',
+    ].join('\n\n');
+    const { container } = render(
+      <MarkdownCell content={{ kind: 'Markdown', spec: { text } }} isEditing={false} onChange={jest.fn()} />
+    );
+
+    expect(await screen.findByText('A note.')).toBeInTheDocument();
+    expect(screen.getByText('styled')).toBeInTheDocument();
+    expect(container.querySelectorAll('img, audio, video, iframe, [src], [poster], [style]')).toHaveLength(0);
+  });
+
   it('offers an editor once the notebook is being edited, instead of the static render', async () => {
     render(<MarkdownCell content={content} isEditing={true} onChange={jest.fn()} />);
 

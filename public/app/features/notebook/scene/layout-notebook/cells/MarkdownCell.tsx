@@ -2,13 +2,14 @@ import { css, cx } from '@emotion/css';
 import DangerouslySetHtmlContent from 'dangerously-set-html-content';
 import { lazy, Suspense } from 'react';
 
-import { type GrafanaTheme2, renderTextPanelMarkdown } from '@grafana/data';
+import { type GrafanaTheme2 } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { LoadingPlaceholder, useStyles2 } from '@grafana/ui';
 import { type CellContentKind } from 'app/features/notebook/types';
 
 import { useFocusExtension } from './focusExtension';
 import { headingStyles } from './markdownHeadingStyles';
+import { renderNotebookMarkdown } from './notebookMarkdown';
 
 const MarkdownCellEditor = lazy(() =>
   import(/* webpackChunkName: "notebook-markdown-editor" */ './MarkdownCellEditor').then((m) => ({
@@ -57,7 +58,7 @@ export function MarkdownCell({
   }
 
   if (!isEditing) {
-    const html = renderTextPanelMarkdown(content.spec.text);
+    const html = renderNotebookMarkdown(content.spec.text);
     if (!html) {
       return null;
     }
