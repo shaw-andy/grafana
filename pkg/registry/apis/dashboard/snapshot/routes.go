@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -40,6 +41,26 @@ import (
 )
 
 var externalHTTPClient = &http.Client{Timeout: 5 * time.Second}
+
+// maxExternalSnapshotResponseBytes caps how much of an external snapshot server
+// reply is read into memory. Create and delete replies are a few short strings.
+const maxExternalSnapshotResponseBytes = 1 << 20
+
+// decodeExternalSnapshotResponse decodes a JSON reply from the external snapshot
+// server, rejecting bodies larger than maxExternalSnapshotResponseBytes.
+func decodeExternalSnapshotResponse(body io.Reader, v any) error {
+	data, err := io.ReadAll(io.LimitReader(body, maxExternalSnapshotResponseBytes+1))
+	if err != nil {
+		return dashboardsnapshots.ErrExternalSnapshotFailed.Errorf("failed to read external snapshot response: %w", err)
+	}
+	if len(data) > maxExternalSnapshotResponseBytes {
+		return dashboardsnapshots.ErrExternalSnapshotFailed.Errorf("external snapshot response exceeds %d bytes", maxExternalSnapshotResponseBytes)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("failed to decode external snapshot response: %w", err)
+	}
+	return nil
+}
 
 // createExternalSnapshot sends a snapshot creation request to the external snapshot server's K8s API.
 func createExternalSnapshot(cmd *dashboardsnapshots.CreateDashboardSnapshotCommand, options dashv0.SnapshotSharingOptions) (*dashv0.DashboardCreateResponse, error) {
@@ -83,8 +104,8 @@ func createExternalSnapshot(cmd *dashboardsnapshots.CreateDashboardSnapshotComma
 	}
 
 	var result dashv0.DashboardCreateResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("failed to decode external snapshot response: %w", err)
+	if err := decodeExternalSnapshotResponse(resp.Body, &result); err != nil {
+		return nil, err
 	}
 
 	return &result, nil
@@ -137,8 +158,8 @@ func createExternalSnapshotLegacy(cmd *dashboardsnapshots.CreateDashboardSnapsho
 		URL       string `json:"url"`
 		DeleteURL string `json:"deleteUrl"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&legacy); err != nil {
-		return nil, fmt.Errorf("failed to decode external snapshot response: %w", err)
+	if err := decodeExternalSnapshotResponse(resp.Body, &legacy); err != nil {
+		return nil, err
 	}
 
 	return &dashv0.DashboardCreateResponse{
