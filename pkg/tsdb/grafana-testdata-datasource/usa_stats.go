@@ -67,17 +67,23 @@ func (s *Service) handleUSAScenario(ctx context.Context, req *backend.QueryDataR
 			usa.States = allStateCodes
 		}
 
+		// Every mode builds at least one frame or field per state and field name,
+		// so the series count must be bounded independently of maxDataPoints.
+		totalFactor := int64(len(usa.States)) * int64(len(usa.Fields))
+		if totalFactor > maxUSAResults {
+			resp.Responses[q.RefID] = backend.ErrDataResponseWithSource(backend.StatusBadRequest, backend.ErrorSourceDownstream,
+				fmt.Sprintf("too many series requested: states (%d) × fields (%d) exceeds the limit of %d", len(usa.States), len(usa.Fields), maxUSAResults))
+			continue
+		}
+
 		usa.period = period
 		usa.maxDataPoints = q.MaxDataPoints * 2
 		usa.timeRange = q.TimeRange
 		usa.interval = q.Interval
 
-		totalFactor := int64(len(usa.States)) * int64(len(usa.Fields))
-		if totalFactor > 0 {
-			maxAllowed := max(maxUSAResults/totalFactor, 1)
-			if usa.maxDataPoints > maxAllowed {
-				usa.maxDataPoints = maxAllowed
-			}
+		maxAllowed := max(maxUSAResults/totalFactor, 1)
+		if usa.maxDataPoints > maxAllowed {
+			usa.maxDataPoints = maxAllowed
 		}
 
 		resp.Responses[q.RefID] = doStateQuery(usa)
