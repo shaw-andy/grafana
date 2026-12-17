@@ -34,39 +34,87 @@ function buildMetricTree(parent: string, depth: number): TreeNode[] {
   return children;
 }
 
-function queryTree(children: TreeNode[], query: string[], queryIndex: number): TreeNode[] {
-  if (queryIndex >= query.length) {
-    return children;
-  }
+export const MAX_QUERY_SEGMENTS = 12;
+export const MAX_GLOB_ALTERNATIVES = 32;
 
-  if (query[queryIndex] === '*') {
-    return children;
-  }
+// Case-insensitive glob match where `*` matches any run of characters. Everything else is literal.
+function globMatch(pattern: string, name: string): boolean {
+  const p = pattern.toLowerCase();
+  const n = name.toLowerCase();
+  let pi = 0;
+  let ni = 0;
+  let starPi = -1;
+  let starNi = 0;
 
-  const nodeQuery = query[queryIndex];
-  let result: TreeNode[] = [];
-  let namesToMatch = [nodeQuery];
-
-  // handle glob queries
-  if (nodeQuery.startsWith('{')) {
-    namesToMatch = nodeQuery.replace(/\{|\}/g, '').split(',');
-  }
-
-  for (const node of children) {
-    for (const nameToMatch of namesToMatch) {
-      if (nameToMatch.indexOf('*') !== -1) {
-        const pattern = nameToMatch.replace('*', '');
-        const regex = new RegExp(`^${pattern}.*`, 'gi');
-        if (regex.test(node.name)) {
-          result = result.concat(queryTree([node], query, queryIndex + 1));
-        }
-      } else if (node.name === nameToMatch) {
-        result = result.concat(queryTree(node.children, query, queryIndex + 1));
-      }
+  while (ni < n.length) {
+    if (pi < p.length && p[pi] === '*') {
+      starPi = pi++;
+      starNi = ni;
+    } else if (pi < p.length && p[pi] === n[ni]) {
+      pi++;
+      ni++;
+    } else if (starPi !== -1) {
+      pi = starPi + 1;
+      ni = ++starNi;
+    } else {
+      return false;
     }
   }
 
-  return result;
+  while (pi < p.length && p[pi] === '*') {
+    pi++;
+  }
+  return pi === p.length;
+}
+
+function parseSegment(segment: string): { wildcards: string[]; literals: Set<string> } {
+  const alternatives = segment.startsWith('{') ? segment.replace(/\{|\}/g, '').split(',') : [segment];
+  if (alternatives.length > MAX_GLOB_ALTERNATIVES) {
+    throw new Error(`Metric query segments can have at most ${MAX_GLOB_ALTERNATIVES} alternatives`);
+  }
+
+  const unique = new Set(alternatives);
+  const wildcards: string[] = [];
+  const literals = new Set<string>();
+  for (const alternative of unique) {
+    if (alternative.includes('*')) {
+      wildcards.push(alternative);
+    } else {
+      literals.add(alternative);
+    }
+  }
+  return { wildcards, literals };
+}
+
+// Walks the query one segment at a time over a deduplicated set of nodes, so matching several
+// alternatives on the same node never multiplies the work done for later segments.
+// A wildcard match keeps the node for the next segment; a literal match moves on to its children.
+function queryTree(children: TreeNode[], query: string[]): TreeNode[] {
+  let current = children;
+
+  for (const segment of query) {
+    if (segment === '*') {
+      return current;
+    }
+
+    const { wildcards, literals } = parseSegment(segment);
+    const next = new Set<TreeNode>();
+
+    for (const node of current) {
+      if (wildcards.some((pattern) => globMatch(pattern, node.name))) {
+        next.add(node);
+      }
+      if (literals.has(node.name)) {
+        for (const child of node.children) {
+          next.add(child);
+        }
+      }
+    }
+
+    current = Array.from(next);
+  }
+
+  return current;
 }
 
 export function queryMetricTree(query: string): TreeNode[] {
@@ -74,6 +122,11 @@ export function queryMetricTree(query: string): TreeNode[] {
     return [{ name: query, children: [] }];
   }
 
+  const segments = query.split('.');
+  if (segments.length > MAX_QUERY_SEGMENTS) {
+    throw new Error(`Metric queries can have at most ${MAX_QUERY_SEGMENTS} segments`);
+  }
+
   const children = buildMetricTree('', 0);
-  return queryTree(children, query.split('.'), 0);
+  return queryTree(children, segments);
 }

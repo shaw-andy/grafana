@@ -262,7 +262,12 @@ export class TestDataDataSource
   ): Observable<DataQueryResponse> {
     const query = target.stringInput ?? '';
     const interpolatedQuery = this.templateSrv.replace(query, getSearchFilterScopedVar({ query, wildcardChar: '*' }));
-    const children = queryMetricTree(interpolatedQuery);
+    let children;
+    try {
+      children = queryMetricTree(interpolatedQuery);
+    } catch (err) {
+      return throwError(() => err);
+    }
     const items = children.map((item) => ({ value: item.name, text: item.name }));
     const dataFrame = new ArrayDataFrame(items);
 
