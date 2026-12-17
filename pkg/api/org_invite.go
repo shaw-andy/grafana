@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/mail"
 	"strconv"
 	"strings"
 
@@ -283,16 +284,37 @@ func (hs *HTTPServer) CompleteInvite(c *contextmodel.ReqContext) response.Respon
 		return response.Error(http.StatusPreconditionFailed, fmt.Sprintf("Invite cannot be used in status %s", invite.Status), nil)
 	}
 
-	// In case the user is invited by email address
-	if inviteMail, err := ValidateAndNormalizeEmail(invite.Email); err == nil {
+	// Only an invite issued to an email address carries an address that was trusted by the inviter.
+	// For invites issued to a username, the submitted address is unverified and must not be stored
+	// on the account: external login providers look users up by email and would otherwise sign the
+	// owner of that address into this account.
+	trustedEmail := ""
+	if inviteMail, err := ValidateAndNormalizeEmail(invite.Email); err == nil && inviteMail != "" {
 		// Make sure that the email address is not amended
 		if completeInvite.Email != inviteMail {
 			return response.Error(http.StatusBadRequest, "The provided email is different from the address that is found in the invite", nil)
 		}
+		trustedEmail = inviteMail
+	}
+
+	if completeInvite.Username == "" && trustedEmail == "" {
+		completeInvite.Username = strings.TrimSpace(invite.Email)
+	}
+
+	// A username that is an email address is also matched as one on login, so it must be the trusted address.
+	if loginMail, err := mail.ParseAddress(completeInvite.Username); err == nil {
+		if trustedEmail == "" || !strings.EqualFold(loginMail.Address, trustedEmail) {
+			return response.Error(http.StatusBadRequest, "The provided username cannot be an email address other than the one in the invite", nil)
+		}
+	}
+
+	unverifiedEmail := ""
+	if trustedEmail == "" {
+		unverifiedEmail = completeInvite.Email
 	}
 
 	cmd := user.CreateUserCommand{
-		Email:        completeInvite.Email,
+		Email:        trustedEmail,
 		Name:         completeInvite.Name,
 		Login:        completeInvite.Username,
 		Password:     completeInvite.Password,
@@ -322,6 +344,17 @@ func (hs *HTTPServer) CompleteInvite(c *contextmodel.ReqContext) response.Respon
 	err = hs.loginUserWithUser(usr, c)
 	if err != nil {
 		return response.Error(http.StatusInternalServerError, "failed to accept invite", err)
+	}
+
+	// The address is only attached to the account once its owner confirms the verification email.
+	if unverifiedEmail != "" && hs.Cfg.Smtp.Enabled && hs.Cfg.VerifyEmailEnabled {
+		if err := hs.userVerifier.Start(c.Req.Context(), user.StartVerifyEmailCommand{
+			User:   *usr,
+			Email:  unverifiedEmail,
+			Action: user.EmailUpdateAction,
+		}); err != nil {
+			hs.log.FromContext(c.Req.Context()).Warn("Failed to start email verification for invited user", "userID", usr.ID, "error", err)
+		}
 	}
 
 	metrics.MApiUserSignUpCompleted.Inc()
