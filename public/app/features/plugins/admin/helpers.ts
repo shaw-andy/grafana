@@ -557,3 +557,51 @@ export function mergeCloudState(
     isProvisioned: isProvisioned,
   };
 }
+
+function normalizeHostname(hostname: string): string {
+  return hostname.toLowerCase().replace(/\.+$/, '');
+}
+
+function getGrafanaHostnames(): string[] {
+  const hostnames: Array<string | undefined> = [window.location.hostname];
+  try {
+    if (config.appUrl) {
+      hostnames.push(new URL(config.appUrl).hostname);
+    }
+  } catch {
+    // A malformed appUrl leaves only the current location to compare against.
+  }
+  return hostnames.filter((hostname): hostname is string => Boolean(hostname)).map(normalizeHostname);
+}
+
+// Plugin metadata links come from plugin authors, so they must point off this Grafana server: a same-host
+// link (relative, protocol-relative or absolute) can hit session-changing routes such as /logout.
+export function getSafeExternalPluginUrl(url: string | undefined): string | undefined {
+  const trimmed = url?.trim();
+  if (!trimmed || !/^https?:\/\/[^/\\]/i.test(trimmed)) {
+    return undefined;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return undefined;
+  }
+  if (getGrafanaHostnames().includes(normalizeHostname(parsed.hostname))) {
+    return undefined;
+  }
+
+  return trimmed;
+}
+
+export function getSafeExternalPluginLinks<T extends { url: string }>(links: T[] | undefined): T[] {
+  return (links ?? []).flatMap((link) => {
+    const url = getSafeExternalPluginUrl(link.url);
+    return url ? [{ ...link, url }] : [];
+  });
+}
