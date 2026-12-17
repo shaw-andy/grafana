@@ -1152,6 +1152,36 @@ describe('transformSceneToSaveModel', () => {
         const result = trimDashboardForSnapshot('Snap title', getTimeRange({ from: 'now-6h', to: 'now' }), snapshot);
         expect(result.links?.length).toBe(0);
       });
+
+      it('should remove data links from field config, including panels in collapsed rows', () => {
+        const fieldConfig = {
+          defaults: { links: [{ title: 'Details', url: '/logout' }] },
+          overrides: [
+            {
+              matcher: { id: 'byName', options: 'Value' },
+              properties: [
+                { id: 'unit', value: 'bytes' },
+                { id: 'links', value: [{ title: 'Org', url: '/profile/switch-org/2' }] },
+              ],
+            },
+          ],
+        };
+        const dashboard = {
+          panels: [
+            { id: 1, type: 'stat', fieldConfig },
+            { id: 2, type: 'row', collapsed: true, panels: [{ id: 3, type: 'stat', fieldConfig }] },
+          ],
+        } as unknown as Dashboard;
+
+        const result = trimDashboardForSnapshot('Snap title', getTimeRange({ from: 'now-6h', to: 'now' }), dashboard);
+
+        const serialized = JSON.stringify(result.panels);
+        expect(serialized).not.toContain('/logout');
+        expect(serialized).not.toContain('/profile/switch-org/');
+        expect(serialized).toContain('"unit","value":"bytes"');
+        expect(fieldConfig.defaults.links).toHaveLength(1);
+        expect(fieldConfig.overrides[0].properties[1].value).toHaveLength(1);
+      });
     });
   });
 

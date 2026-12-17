@@ -11,6 +11,7 @@ import (
 	snapshot "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v0alpha1"
 	"github.com/grafana/grafana/pkg/api/dtos"
 	"github.com/grafana/grafana/pkg/api/response"
+	"github.com/grafana/grafana/pkg/components/simplejson"
 	"github.com/grafana/grafana/pkg/infra/metrics"
 	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
@@ -152,8 +153,15 @@ func (hs *HTTPServer) GetDashboardSnapshot(c *contextmodel.ReqContext) response.
 		return response.Error(http.StatusNotFound, "Dashboard snapshot not found", err)
 	}
 
+	dashboard := snapshot.Dashboard
+	if dashboard != nil {
+		if data, ok := dashboard.Interface().(map[string]any); ok {
+			dashboard = simplejson.NewFromAny(dashboardsnapshots.RemoveDashboardLinks(data))
+		}
+	}
+
 	dto := dtos.DashboardFullWithMeta{
-		Dashboard: snapshot.Dashboard,
+		Dashboard: dashboard,
 		Meta: dtos.DashboardMeta{
 			Type:       dashboards.DashTypeSnapshot,
 			IsSnapshot: true,

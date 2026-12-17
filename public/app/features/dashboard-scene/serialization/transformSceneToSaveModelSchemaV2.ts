@@ -69,6 +69,7 @@ import { getPanelIdForVizPanel } from '../utils/utils-panels';
 
 import { type DSReferencesMapping } from './DashboardSceneSerializer';
 import { transformV1ToV2AnnotationQuery } from './annotations';
+import { removeLinksForSnapshot } from './removeLinksForSnapshot';
 import { sceneVariablesSetToSchemaV2Variables } from './sceneVariablesSetToVariables';
 import { buildTimeSettingsSpec } from './shared/timeSettings';
 import { colorIdEnumToColorIdV2, transformCursorSynctoEnum } from './transformToV2TypesUtils';
@@ -813,13 +814,14 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
     }
   }
 
-  // Remove links from all panels
+  // Remove links from all panels, including data links in the visualization field config
   spec.elements = Object.fromEntries(
     Object.entries(spec.elements).map(([key, element]) => {
-      if ('links' in element) {
-        element.links = [];
+      const trimmed = removeLinksForSnapshot(element);
+      if (trimmed.kind === 'Panel') {
+        trimmed.spec.links = [];
       }
-      return [key, element];
+      return [key, trimmed];
     })
   );
 

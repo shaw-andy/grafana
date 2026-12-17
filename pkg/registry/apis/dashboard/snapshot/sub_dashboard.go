@@ -12,6 +12,7 @@ import (
 	dashv0 "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v0alpha1"
 	"github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
+	"github.com/grafana/grafana/pkg/services/dashboardsnapshots"
 )
 
 // Currently only works with v0alpha1
@@ -79,7 +80,7 @@ func (r *dashboardREST) Connect(ctx context.Context, name string, opts runtime.O
 				Namespace: ns.Value,
 			},
 			Spec: v0alpha1.Unstructured{
-				Object: snap.Spec.Dashboard,
+				Object: dashboardsnapshots.RemoveDashboardLinks(snap.Spec.Dashboard),
 			},
 		}
 		responder.Object(200, dash)
