@@ -531,7 +531,16 @@ func (b *APIBuilder) authorizeResource(ctx context.Context, a authorizer.Attribu
 			Namespace: a.GetNamespace(),
 		}, ""))
 	case provisioning.HistoricJobResourceInfo.GetName():
-		// Historic jobs are read-only and admin-only (not editor)
+		// Historic jobs are read-only and admin-only (not editor). Only the provisioning
+		// service writes them; the admin role fallback must never apply to writes.
+		switch a.GetVerb() {
+		case apiutils.VerbGet, apiutils.VerbList, apiutils.VerbWatch:
+		default:
+			if info, ok := authlib.AuthInfoFrom(ctx); ok && identity.IsProvisioningServiceIdentity(info) {
+				return authorizer.DecisionAllow, "", nil
+			}
+			return authorizer.DecisionDeny, "historic jobs are read-only", nil
+		}
 		return toAuthorizerDecision(b.accessWithAdmin.Check(ctx, authlib.CheckRequest{
 			Verb:      a.GetVerb(),
 			Group:     provisioning.GROUP,
