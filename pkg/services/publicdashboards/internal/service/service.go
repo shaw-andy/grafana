@@ -505,8 +505,15 @@ func (pd *PublicDashboardServiceImpl) getSafeIntervalAndMaxDataPoints(reqDTO mod
 	}
 	safeInterval := pd.intervalCalculator.CalculateSafeInterval(tr, safeResolution)
 
+	// Some data sources (e.g. Graphite) ignore the interval and only use maxDataPoints to consolidate,
+	// so a coarse interval must never let the caller's maxDataPoints be unset or exceed the safe resolution.
+	maxDataPoints := reqDTO.MaxDataPoints
+	if maxDataPoints <= 0 || maxDataPoints > safeResolution {
+		maxDataPoints = safeResolution
+	}
+
 	if interval > safeInterval.Value {
-		return reqDTO.IntervalMs, reqDTO.MaxDataPoints
+		return reqDTO.IntervalMs, maxDataPoints
 	}
 
 	return safeInterval.Value.Milliseconds(), safeResolution

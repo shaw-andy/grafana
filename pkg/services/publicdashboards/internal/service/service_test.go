@@ -1428,6 +1428,36 @@ func TestPublicDashboardServiceImpl_getSafeIntervalAndMaxDataPoints(t *testing.T
 			wantSafeMaxDataPoints: 300,
 		},
 		{
+			name: "cap maxDataPoints even when the interval is coarser than the safe interval",
+			args: args{
+				reqDTO: models.PublicDashboardQueryDTO{
+					IntervalMs:    24 * 60 * 60 * 1000,
+					MaxDataPoints: 50_000_000,
+				},
+				ts: models.TimeSettings{
+					From: "now-12h",
+					To:   "now",
+				},
+			},
+			wantSafeInterval:      24 * 60 * 60 * 1000,
+			wantSafeMaxDataPoints: 11000,
+		},
+		{
+			name: "use safe maxDataPoints when it is zero and the interval is coarser than the safe interval",
+			args: args{
+				reqDTO: models.PublicDashboardQueryDTO{
+					IntervalMs:    24 * 60 * 60 * 1000,
+					MaxDataPoints: 0,
+				},
+				ts: models.TimeSettings{
+					From: "now-12h",
+					To:   "now",
+				},
+			},
+			wantSafeInterval:      24 * 60 * 60 * 1000,
+			wantSafeMaxDataPoints: 11000,
+		},
+		{
 			name: "return safe interval because of a small interval",
 			args: args{
 				reqDTO: models.PublicDashboardQueryDTO{
