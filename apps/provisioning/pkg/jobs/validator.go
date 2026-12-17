@@ -480,6 +480,17 @@ func NewHistoricJobAdmissionValidator() *HistoricJobAdmissionValidator {
 // Since HistoricJobs are system-created records of completed jobs,
 // we only perform basic structural validation.
 func (v *HistoricJobAdmissionValidator) Validate(ctx context.Context, a admission.Attributes, o admission.ObjectInterfaces) error {
+	gr := provisioning.HistoricJobResourceInfo.GroupResource()
+	switch a.GetOperation() {
+	case admission.Update:
+		return apierrors.NewForbidden(gr, a.GetName(), fmt.Errorf("historic jobs are immutable"))
+	case admission.Create, admission.Delete:
+		// Only the provisioning service records finished jobs and expires them.
+		if info, ok := types.AuthInfoFrom(ctx); !ok || !identity.IsProvisioningServiceIdentity(info) {
+			return apierrors.NewForbidden(gr, a.GetName(), fmt.Errorf("historic jobs can only be written by the provisioning service"))
+		}
+	}
+
 	obj := a.GetObject()
 	if obj == nil {
 		return nil

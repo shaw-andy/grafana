@@ -1280,6 +1280,7 @@ func TestHistoricJobAdmissionValidator_Validate(t *testing.T) {
 		name            string
 		obj             interface{}
 		operation       admission.Operation
+		asOrgAdmin      bool
 		wantErr         bool
 		wantErrContains string
 	}{
@@ -1344,8 +1345,61 @@ func TestHistoricJobAdmissionValidator_Validate(t *testing.T) {
 					// Invalid - missing action and repository
 				},
 			},
-			operation: admission.Update,
+			operation: admission.Delete,
 			wantErr:   false,
+		},
+		{
+			name: "rejects update even from the provisioning service",
+			obj: &provisioning.HistoricJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-historic-job"},
+				Spec: provisioning.JobSpec{
+					Action:     provisioning.JobActionPull,
+					Repository: "test-repo",
+				},
+			},
+			operation:       admission.Update,
+			wantErr:         true,
+			wantErrContains: "historic jobs are immutable",
+		},
+		{
+			name: "rejects update of an object being deleted",
+			obj: &provisioning.HistoricJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test-historic-job",
+					DeletionTimestamp: &metav1.Time{Time: time.Now()},
+				},
+			},
+			operation:       admission.Update,
+			wantErr:         true,
+			wantErrContains: "historic jobs are immutable",
+		},
+		{
+			name: "rejects create from an org admin",
+			obj: &provisioning.HistoricJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-historic-job"},
+				Spec: provisioning.JobSpec{
+					Action:     provisioning.JobActionPull,
+					Repository: "test-repo",
+				},
+			},
+			operation:       admission.Create,
+			asOrgAdmin:      true,
+			wantErr:         true,
+			wantErrContains: "only be written by the provisioning service",
+		},
+		{
+			name: "rejects delete from an org admin",
+			obj: &provisioning.HistoricJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-historic-job"},
+				Spec: provisioning.JobSpec{
+					Action:     provisioning.JobActionPull,
+					Repository: "test-repo",
+				},
+			},
+			operation:       admission.Delete,
+			asOrgAdmin:      true,
+			wantErr:         true,
+			wantErrContains: "only be written by the provisioning service",
 		},
 	}
 
@@ -1360,7 +1414,19 @@ func TestHistoricJobAdmissionValidator_Validate(t *testing.T) {
 
 			attr := newHistoricJobAdmissionTestAttributes(obj, tt.operation)
 
-			err := v.Validate(context.Background(), attr, nil)
+			ctx, _, err := identity.WithProvisioningIdentity(context.Background(), "default")
+			require.NoError(t, err)
+			if tt.asOrgAdmin {
+				ctx = identity.WithRequester(context.Background(), &identity.StaticRequester{
+					Type:      authlib.TypeUser,
+					UserUID:   "admin-uid",
+					OrgID:     1,
+					OrgRole:   identity.RoleAdmin,
+					Namespace: "default",
+				})
+			}
+
+			err = v.Validate(ctx, attr, nil)
 
 			if tt.wantErr {
 				require.Error(t, err)
