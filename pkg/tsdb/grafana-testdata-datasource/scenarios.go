@@ -284,19 +284,27 @@ func GetJSONModel(j json.RawMessage) (kinds.TestDataQuery, error) {
 	return model, nil
 }
 
+// getScenarioID decodes only the scenarioId so routing does not copy large
+// caller-supplied payloads that the scenario handler would reject anyway.
+func getScenarioID(j json.RawMessage) kinds.TestDataQueryType {
+	model := struct {
+		ScenarioId kinds.TestDataQueryType `json:"scenarioId"`
+	}{
+		ScenarioId: kinds.TestDataQueryTypeRandomWalk,
+	}
+	if len(j) > 0 {
+		_ = json.Unmarshal(j, &model)
+	}
+	return model.ScenarioId
+}
+
 // handleFallbackScenario handles the scenario where queryType is not set and fallbacks to scenarioId.
 func (s *Service) handleFallbackScenario(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	ctxLogger := s.logger.FromContext(ctx)
 	scenarioQueries := map[kinds.TestDataQueryType][]backend.DataQuery{}
 
 	for _, q := range req.Queries {
-		model, err := GetJSONModel(q.JSON)
-		if err != nil {
-			ctxLogger.Error("Failed to unmarshal query model to JSON", "error", err)
-			continue
-		}
-
-		scenarioID := model.ScenarioId
+		scenarioID := getScenarioID(q.JSON)
 		if _, exist := s.scenarios[scenarioID]; exist {
 			if _, ok := scenarioQueries[scenarioID]; !ok {
 				scenarioQueries[scenarioID] = []backend.DataQuery{}
