@@ -633,6 +633,65 @@ func TestService_GetByID_SelfReadElevatesToServiceIdentity(t *testing.T) {
 	})
 }
 
+func TestService_Update_PasswordAlwaysUsesLegacy(t *testing.T) {
+	caller := &identity.StaticRequester{Type: claims.TypeUser, UserUID: "u-self", UserID: 5, OrgID: 2}
+	placeholder := user.Password("placeholder")
+
+	cases := map[string]*user.UpdateUserCommand{
+		"new password":          {UserID: 5, Password: &placeholder},
+		"old and new passwords": {UserID: 5, Password: &placeholder, OldPassword: &placeholder},
+		"old password only":     {UserID: 5, OldPassword: &placeholder},
+	}
+
+	for _, flags := range []struct {
+		name   string
+		enable func(*testing.T)
+	}{
+		{"redirect", enableK8sUsersRedirect},
+		{"redirect without fallback", enableK8sUsersRedirectNoFallback},
+	} {
+		for name, cmd := range cases {
+			t.Run(flags.name+"/"+name, func(t *testing.T) {
+				flags.enable(t)
+				var legacyCalls, k8sCalls int
+				legacy := &usertest.FakeUserService{UpdateFn: func(context.Context, *user.UpdateUserCommand) error {
+					legacyCalls++
+					return nil
+				}}
+				k8s := &usertest.FakeUserService{UpdateFn: func(context.Context, *user.UpdateUserCommand) error {
+					k8sCalls++
+					return nil
+				}}
+				s := newWrapperServiceForTest(k8s, legacy)
+
+				ctx := identity.WithRequester(context.Background(), caller)
+				require.NoError(t, s.Update(ctx, cmd))
+				require.Equal(t, 1, legacyCalls)
+				require.Zero(t, k8sCalls)
+			})
+		}
+	}
+
+	t.Run("non-password update still goes to k8s", func(t *testing.T) {
+		enableK8sUsersRedirect(t)
+		var legacyCalls, k8sCalls int
+		legacy := &usertest.FakeUserService{UpdateFn: func(context.Context, *user.UpdateUserCommand) error {
+			legacyCalls++
+			return nil
+		}}
+		k8s := &usertest.FakeUserService{UpdateFn: func(context.Context, *user.UpdateUserCommand) error {
+			k8sCalls++
+			return nil
+		}}
+		s := newWrapperServiceForTest(k8s, legacy)
+
+		ctx := identity.WithRequester(context.Background(), caller)
+		require.NoError(t, s.Update(ctx, &user.UpdateUserCommand{UserID: 5, Name: "Renamed"}))
+		require.Zero(t, legacyCalls)
+		require.Equal(t, 1, k8sCalls)
+	})
+}
+
 func newWrapperServiceForTest(k8sService, legacyService user.Service) *Service {
 	return &Service{
 		legacyService:     legacyService,

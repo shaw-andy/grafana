@@ -1259,6 +1259,32 @@ func TestUserK8sService_Update(t *testing.T) {
 		expectErr      bool
 	}{
 		{
+			name:           "refuses a password change instead of dropping it",
+			requesterOrgID: 1,
+			cmd: &user.UpdateUserCommand{
+				UserID:   42,
+				Password: func() *user.Password { p := user.Password("placeholder"); return &p }(),
+			},
+			serverResponse: func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected k8s request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+			expectErr: true,
+		},
+		{
+			name:           "refuses an old password check instead of dropping it",
+			requesterOrgID: 1,
+			cmd: &user.UpdateUserCommand{
+				UserID:      42,
+				OldPassword: func() *user.Password { p := user.Password("placeholder"); return &p }(),
+			},
+			serverResponse: func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected k8s request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+			expectErr: true,
+		},
+		{
 			name:           "successfully updates a user",
 			requesterOrgID: 1,
 			cmd: &user.UpdateUserCommand{
