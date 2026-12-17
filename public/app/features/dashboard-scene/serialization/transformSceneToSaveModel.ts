@@ -52,6 +52,7 @@ import { getPanelIdForVizPanel } from '../utils/utils-panels';
 
 import { GRAFANA_DATASOURCE_REF } from './const';
 import { dataLayersToAnnotations } from './dataLayersToAnnotations';
+import { removeLinksForSnapshot } from './removeLinksForSnapshot';
 import { sceneVariablesSetToVariables } from './sceneVariablesSetToVariables';
 
 export function transformSceneToSaveModel(scene: DashboardScene, isSnapshot = false): Dashboard {
@@ -1019,11 +1020,13 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
     }
   }
 
-  // Remove links from all panels
-  result.panels?.forEach((panel) => {
-    if ('links' in panel) {
-      panel.links = [];
+  // Remove links from all panels, including panels nested in collapsed rows
+  result.panels = result.panels?.map((panel) => {
+    const trimmed = removeLinksForSnapshot(panel);
+    if ('links' in trimmed) {
+      trimmed.links = [];
     }
+    return trimmed;
   });
 
   // Remove annotation queries, attach snapshotData: [] for backwards compatibility
