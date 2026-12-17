@@ -10,7 +10,10 @@ export interface RequestOptions extends BackendSrvRequest {
   body?: BackendSrvRequest['data'];
 }
 
-export type CreateBaseQueryOptions = { baseURL: string } | { getBaseURL: () => Promise<string> };
+export type CreateBaseQueryOptions = ({ baseURL: string } | { getBaseURL: () => Promise<string> }) & {
+  /** Reject request URLs containing parent-directory segments, so path parameters cannot escape the API base URL */
+  validatePath?: boolean;
+};
 
 export function createBaseQuery(options: CreateBaseQueryOptions): BaseQueryFn<RequestOptions> {
   // Get the correct resolver once for all API calls
@@ -39,6 +42,7 @@ export function createBaseQuery(options: CreateBaseQueryOptions): BaseQueryFn<Re
         getBackendSrv().fetch({
           ...requestOptions,
           url: baseURL + requestOptions.url,
+          validatePath: options.validatePath || requestOptions.validatePath,
           // Default to GET so backend_srv correctly skips success alerts for queries
           method: requestOptions.method ?? 'GET',
           showErrorAlert: requestOptions.showErrorAlert ?? false,
