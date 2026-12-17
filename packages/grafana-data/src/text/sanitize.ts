@@ -79,6 +79,71 @@ export function sanitize(unsanitizedString: string): string {
   }
 }
 
+// Text formatting and links only: none of these elements fetch a URL on render, and with
+// `style` excluded neither can CSS `url()`. Anything else would let stored markup make the
+// viewer's browser send credentialed requests as soon as it is displayed.
+const NO_SUBRESOURCE_TAGS = [
+  'a',
+  'abbr',
+  'b',
+  'blockquote',
+  'br',
+  'code',
+  'del',
+  'div',
+  'em',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'hr',
+  'i',
+  'ins',
+  'kbd',
+  'li',
+  'mark',
+  'ol',
+  'p',
+  'pre',
+  's',
+  'small',
+  'span',
+  'strong',
+  'sub',
+  'sup',
+  'u',
+  'ul',
+];
+const NO_SUBRESOURCE_ATTRS = ['href', 'target', 'rel', 'title', 'class'];
+
+/**
+ * Return a sanitized string for user content that is rendered automatically to other users,
+ * such as annotation text. Unlike `sanitize`, it removes every element and attribute that can
+ * make the browser load a resource (images, audio, video, frames, inline styles), keeping
+ * only text formatting and links.
+ */
+export function sanitizeWithoutSubresources(unsanitizedString: string): string {
+  try {
+    DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+      if (node.tagName === 'A' && node.getAttribute('target') === '_blank') {
+        node.setAttribute('rel', 'noopener noreferrer');
+      }
+    });
+
+    return DOMPurify.sanitize(unsanitizedString, {
+      ALLOWED_TAGS: NO_SUBRESOURCE_TAGS,
+      ALLOWED_ATTR: NO_SUBRESOURCE_ATTRS,
+    });
+  } catch (error) {
+    console.error('String could not be sanitized', unsanitizedString);
+    return escapeHtml(unsanitizedString);
+  } finally {
+    DOMPurify.removeHook('afterSanitizeAttributes');
+  }
+}
+
 function sanitizeTrustedTypesRSS(unsanitizedString: string): TrustedHTML {
   return DOMPurify.sanitize(unsanitizedString, {
     RETURN_TRUSTED_TYPE: true,
@@ -186,6 +251,7 @@ export const textUtil = {
   sanitizeTextPanelContent,
   sanitizeUrl,
   sanitizeSVGContent,
+  sanitizeWithoutSubresources,
   sanitizeTrustedTypes,
   sanitizeTrustedTypesRSS,
 };

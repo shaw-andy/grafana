@@ -491,6 +491,13 @@ export function getAppRoutes(): RouteDescriptor[] {
       chromeless: true,
     },
     {
+      path: '/signout',
+      component: SafeDynamicImport(
+        () => import(/* webpackChunkName: "LogoutPage" */ 'app/core/components/Logout/LogoutPage')
+      ),
+      chromeless: true,
+    },
+    {
       path: '/invite/:code',
       allowAnonymous: true,
       component: SafeDynamicImport(
