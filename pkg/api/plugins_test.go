@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1047,4 +1048,79 @@ func Test_UpdatePluginSetting(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, res.StatusCode)
 		require.NoError(t, res.Body.Close())
 	})
+}
+
+const pluginSettingsSecretPlaceholder = "placeholder-plugin-settings-secret"
+
+// pluginSettingsWithDecryptedValues returns the decrypted secure settings the
+// real plugin settings service would return after envelope decryption.
+type pluginSettingsWithDecryptedValues struct {
+	pluginsettings.FakePluginSettings
+	decrypted map[string]string
+}
+
+func (p *pluginSettingsWithDecryptedValues) DecryptedValues(*pluginsettings.DTO) map[string]string {
+	return p.decrypted
+}
+
+// TestGetPluginSettingByIDOmitsSecureValues checks the plugin settings endpoint
+// returns only the names of stored secret keys, not the values.
+func TestGetPluginSettingByIDOmitsSecureValues(t *testing.T) {
+	pID := "test-datasource"
+	plugin := createPlugin(plugins.JSONData{
+		ID: pID, Type: "datasource", Name: pID,
+		Info: plugins.Info{Version: "1.0.0"},
+	}, plugins.ClassExternal, plugins.NewFakeFS())
+	pluginRegistry := &pluginfakes.FakePluginRegistry{Store: map[string]*plugins.Plugin{plugin.ID: plugin}}
+
+	settings := &pluginSettingsWithDecryptedValues{
+		FakePluginSettings: pluginsettings.FakePluginSettings{Plugins: map[string]*pluginsettings.DTO{
+			pID: {
+				ID: 1, OrgID: 1, PluginID: pID, PluginVersion: "1.0.0", Enabled: true,
+				SecureJSONData: map[string][]byte{"token": []byte("ciphertext")},
+			},
+		}},
+		decrypted: map[string]string{"token": pluginSettingsSecretPlaceholder},
+	}
+
+	server := SetupAPITestServer(t, func(hs *HTTPServer) {
+		store, err := pluginstore.NewPluginStoreForTest(pluginRegistry, &pluginfakes.FakeLoader{}, &pluginfakes.FakeSourceRegistry{})
+		require.NoError(t, err)
+
+		hs.Cfg = setting.NewCfg()
+		hs.PluginSettings = settings
+		hs.pluginStore = store
+		hs.pluginFileStore = filestore.ProvideService(pluginRegistry)
+		errTracker := pluginerrs.ProvideErrorTracker()
+		pCfg := &config.PluginManagementCfg{}
+		pluginCDN := pluginscdn.ProvideService(pCfg)
+		sig := signature.ProvideService(pCfg, statickey.New())
+		calc := modulehash.NewCalculator(pCfg, registry.NewInMemory(), pluginCDN, sig)
+		hs.pluginAssets = pluginassets.ProvideService(calc)
+		hs.pluginErrorResolver = pluginerrs.ProvideStore(errTracker)
+		hs.managedPluginsService = managedplugins.NewNoop()
+		hs.pluginsUpdateChecker, err = updatemanager.ProvidePluginsService(
+			hs.Cfg,
+			hs.pluginStore,
+			&pluginfakes.FakePluginInstaller{},
+			tracing.InitializeTracerForTest(),
+			kvstore.NewFakeFeatureToggles(t, true),
+			pluginchecker.ProvideService(hs.managedPluginsService, provisionedplugins.NewNoop(), &pluginchecker.FakePluginPreinstall{}),
+		)
+		require.NoError(t, err)
+	})
+
+	caller := userWithPermissions(1, []ac.Permission{{Action: pluginaccesscontrol.ActionWrite, Scope: "plugins:id:" + pID}})
+	caller.OrgRole = org.RoleAdmin
+	res, err := server.Send(webtest.RequestWithSignedInUser(server.NewGetRequest("/api/plugins/"+pID+"/settings"), caller))
+	require.NoError(t, err)
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	require.Equal(t, http.StatusOK, res.StatusCode)
+
+	require.NotContains(t, string(body), pluginSettingsSecretPlaceholder)
+	var result dtos.PluginSetting
+	require.NoError(t, json.Unmarshal(body, &result))
+	require.True(t, result.SecureJsonFields["token"])
 }
