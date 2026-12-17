@@ -2,7 +2,6 @@ import { useEffect, useEffectEvent, useMemo, useState, type FocusEvent, type For
 
 import {
   type DataFrame,
-  type KeyValue,
   type TransformerUIProps,
   getFieldDisplayName,
   stringToJsRegex,
@@ -23,18 +22,20 @@ interface FieldNameInfo {
 /** Every distinct field display name across the input frames, with how many frames it appears in. */
 function getFieldNameInfos(input: DataFrame[]): FieldNameInfo[] {
   const allNames: FieldNameInfo[] = [];
-  const byName: KeyValue<FieldNameInfo> = {};
+  // A Map, because display names come from dashboards and queries and can be '__proto__' or 'constructor'.
+  const byName = new Map<string, FieldNameInfo>();
 
   for (const frame of input) {
     for (const field of frame.fields) {
       const displayName = getFieldDisplayName(field, frame, input);
-      let v = byName[displayName];
+      let v = byName.get(displayName);
 
       if (!v) {
-        v = byName[displayName] = {
+        v = {
           name: displayName,
           count: 0,
         };
+        byName.set(displayName, v);
         allNames.push(v);
       }
 
