@@ -94,6 +94,46 @@ function setup(folderUID = 'test-folder') {
   return render(<FolderReadmePanel folderUID={folderUID} />);
 }
 
+const FETCHED_URL_ATTRIBUTES = ['src', 'srcset', 'poster'] as const;
+
+/** URLs a browser requests from media elements without a click. */
+function fetchedResourceUrls(root: Element): string[] {
+  const urls: string[] = [];
+  root.querySelectorAll('video, audio, source, track, img').forEach((element) => {
+    for (const attribute of FETCHED_URL_ATTRIBUTES) {
+      const value = element.getAttribute(attribute);
+      if (!value) {
+        continue;
+      }
+      if (attribute === 'srcset') {
+        for (const candidate of value.split(',')) {
+          const url = candidate.trim().split(/\s+/)[0];
+          if (url) {
+            urls.push(url);
+          }
+        }
+        continue;
+      }
+      urls.push(value);
+    }
+  });
+  return urls;
+}
+
+/** Same-origin path that logs the viewer out or switches their active organization. */
+function targetsSessionRoute(url: string): boolean {
+  let resolved: URL;
+  try {
+    resolved = new URL(url, window.location.href);
+  } catch {
+    return false;
+  }
+  if (resolved.origin !== window.location.origin) {
+    return false;
+  }
+  return resolved.pathname === '/logout' || resolved.pathname.startsWith('/profile/switch-org/');
+}
+
 describe('FolderReadmePanel', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -558,6 +598,38 @@ describe('FolderReadmePanel', () => {
     expect(screen.getByRole('link', { name: /Edit document/i })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Add README/i })).not.toBeInTheDocument();
   });
+
+  // Session routes are state-changing GETs. A folder document must not leave them
+  // on an attribute the browser fetches while the page is open (src, srcset, poster).
+  it.each([
+    ['github repository', mockRepository],
+    ['local repository', { ...mockRepository, type: 'local' as const, url: '/data/repo' }],
+  ])(
+    'does not expose session routes on media the browser fetches from a folder document (%s)',
+    (_label, repository) => {
+      const { origin, host } = window.location;
+      setDocs({ repository });
+      setReadmeResult({
+        markdownContent: [
+          '<video src="/logout" poster="/profile/switch-org/2"></video>',
+          '<audio src="/logout"></audio>',
+          '<video><source src="/profile/switch-org/2"></source></video>',
+          '<video><track kind="captions" src="/logout"></track></video>',
+          '<img alt="" src="https://example.com/diagram.png" srcset="/logout 1x, /profile/switch-org/3 2x">',
+          `<img alt="" src="${origin}/logout">`,
+          `<video poster="//${host}/profile/switch-org/4" src="https://example.com/clip.mp4"></video>`,
+          '<picture><source srcset="/logout"></source><img alt="" src="https://example.com/diagram.png"></picture>',
+        ].join('\n\n'),
+      });
+
+      const { container } = setup();
+      const markdownDiv = container.querySelector('.markdown-html');
+      expect(markdownDiv).not.toBeNull();
+
+      const sessionRoutes = fetchedResourceUrls(markdownDiv!).filter(targetsSessionRoute);
+      expect(sessionRoutes).toEqual([]);
+    }
+  );
 
   it('strips script and event-handler payloads even though markdown is rendered without its own sanitizer', () => {
     // renderMarkdown runs with noSanitize:true; textUtil.sanitize is the XSS
