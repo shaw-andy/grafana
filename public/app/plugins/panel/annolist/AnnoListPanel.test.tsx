@@ -22,7 +22,7 @@ import { getGrafanaSearcher } from '../../../features/search/service/searcher';
 import { type QueryResponse } from '../../../features/search/service/types';
 
 import { AnnoListPanel, type Props } from './AnnoListPanel';
-import { type Options } from './panelcfg.gen';
+import { defaultOptions as panelDefaultOptions, type Options } from './panelcfg.gen';
 
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
@@ -81,6 +81,20 @@ const defaultOptions: Options = {
   showTime: true,
   showUser: true,
   tags: ['tag A', 'tag B'],
+};
+
+const viewerOptions: Options = {
+  ...panelDefaultOptions,
+  limit: panelDefaultOptions.limit ?? 10,
+  navigateAfter: panelDefaultOptions.navigateAfter ?? '10m',
+  navigateBefore: panelDefaultOptions.navigateBefore ?? '10m',
+  navigateToPanel: panelDefaultOptions.navigateToPanel ?? true,
+  onlyFromThisDashboard: false,
+  onlyInTimeRange: panelDefaultOptions.onlyInTimeRange ?? false,
+  showTags: false,
+  showTime: false,
+  showUser: false,
+  tags: panelDefaultOptions.tags ?? [],
 };
 
 const defaultResult = {
@@ -428,7 +442,11 @@ describe('AnnoListPanel', () => {
       internalId: 1,
     };
 
-    const setupK8sContext = async (options: Options = defaultOptions, scopeNames?: string[]) => {
+    const setupK8sContext = async (
+      options: Options = defaultOptions,
+      scopeNames?: string[],
+      annotation: typeof k8sAnnotation = k8sAnnotation
+    ) => {
       jest.clearAllMocks();
       stubFFEnabled(true);
       config.namespace = 'stack-1';
@@ -437,7 +455,7 @@ describe('AnnoListPanel', () => {
       const getMock = jest.spyOn(backendSrv, 'get');
       getMock.mockImplementation(async (url) => {
         if (typeof url === 'string' && url.includes('/search')) {
-          return { items: [k8sAnnotation] };
+          return { items: [annotation] };
         }
         if (typeof url === 'string' && url.includes('/display')) {
           return { display: [display] };
@@ -554,6 +572,26 @@ describe('AnnoListPanel', () => {
         );
       });
     });
+
+    it('does not keep a same-origin subresource URL when the kubernetes annotation client returns the text', async () => {
+      const annotation = {
+        ...k8sAnnotation,
+        spec: {
+          ...k8sAnnotation.spec,
+          text: sessionChangingAnnotationText(),
+        },
+      };
+
+      const { getMock } = await setupK8sContext(viewerOptions, undefined, annotation);
+
+      expect(getMock).toHaveBeenCalledWith(
+        SEARCH_URL,
+        expect.not.objectContaining({ dashboardUID: 'srx16xR4z' }),
+        expect.any(String)
+      );
+      expect(await screen.findByText('deployed')).toBeInTheDocument();
+      expect(sameOriginSubresourceUrls(annotationRow('deployed'))).toEqual([]);
+    });
   });
 
   describe('when the k8s client gate is not fully open it falls back to legacy /api/annotations', () => {
@@ -571,4 +609,109 @@ describe('AnnoListPanel', () => {
       expect(mockIsAnnotationApiAvailable).not.toHaveBeenCalled();
     });
   });
+
+  describe('stored annotation HTML', () => {
+    it('does not keep a same-origin subresource URL when the list loads an annotation from every dashboard', async () => {
+      const { getMock } = await setupTestContext({
+        options: viewerOptions,
+        results: [{ ...defaultResult, login: undefined, text: sessionChangingAnnotationText() }],
+      });
+
+      const query = getMock.mock.calls[0]?.[1] as { type?: string; dashboardUID?: string };
+      expect(query.type).toBe('annotation');
+      expect(query.dashboardUID).toBeUndefined();
+      expect(await screen.findByText('deployed')).toBeInTheDocument();
+      expect(sameOriginSubresourceUrls(annotationRow('deployed'))).toEqual([]);
+    });
+  });
 });
+
+// Markup an editor can store in annotation text. The list must not turn any of it
+// into a subresource request to this Grafana origin, because that request carries
+// the viewer's session. Links are not subresources. An external image is.
+function sessionChangingAnnotationText(): string {
+  const logoutOnThisOrigin = new URL('/logout', window.location.origin).href;
+  return [
+    'deployed',
+    '<img src="/logout" alt="">',
+    `<img src="${logoutOnThisOrigin}" alt="">`,
+    '<img srcset="/logout 1x, https://cdn.example/note.png 2x" alt="">',
+    '<video src="/logout" poster="/profile/switch-org/2"></video>',
+    '<audio src="/profile/switch-org/2"></audio>',
+    '<video><source src="/logout"></video>',
+    '<audio><source src="/profile/switch-org/2"></audio>',
+    '<video><track src="/logout" kind="subtitles"></video>',
+    '<img src="https://cdn.example/note.png" alt="">',
+    '<a href="/logout">sign out</a>',
+    '<div style="background-image: url(/logout)"></div>',
+  ].join('');
+}
+
+const SUBRESOURCE_ATTRIBUTES: Record<string, readonly string[]> = {
+  IMG: ['src', 'srcset'],
+  VIDEO: ['src', 'poster'],
+  AUDIO: ['src'],
+  SOURCE: ['src', 'srcset'],
+  TRACK: ['src'],
+  IFRAME: ['src'],
+  EMBED: ['src'],
+  OBJECT: ['data'],
+  SCRIPT: ['src'],
+  LINK: ['href'],
+  IMAGE: ['href', 'xlink:href'],
+  USE: ['href', 'xlink:href'],
+};
+
+function annotationRow(marker: string): HTMLElement {
+  const row = screen.getByText(marker).closest('[role="button"]');
+  if (!(row instanceof HTMLElement)) {
+    throw new Error('annotation row was not rendered');
+  }
+  return row;
+}
+
+function sameOriginSubresourceUrls(root: HTMLElement): string[] {
+  const urls: string[] = [];
+  root.querySelectorAll('*').forEach((element) => {
+    const names = SUBRESOURCE_ATTRIBUTES[element.tagName] ?? [];
+    for (const name of names) {
+      const value = element.getAttribute(name);
+      if (!value) {
+        continue;
+      }
+      if (name === 'srcset') {
+        for (const candidate of value.split(',')) {
+          const url = candidate.trim().split(/\s+/)[0];
+          if (url && resolvesToThisOrigin(url)) {
+            urls.push(url);
+          }
+        }
+        continue;
+      }
+      if (resolvesToThisOrigin(value)) {
+        urls.push(value);
+      }
+    }
+
+    const style = element.getAttribute('style');
+    if (!style) {
+      return;
+    }
+    const cssUrls = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
+    for (const match of style.matchAll(cssUrls)) {
+      const url = match[2];
+      if (url && resolvesToThisOrigin(url)) {
+        urls.push(url);
+      }
+    }
+  });
+  return urls;
+}
+
+function resolvesToThisOrigin(raw: string): boolean {
+  try {
+    return new URL(raw, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
