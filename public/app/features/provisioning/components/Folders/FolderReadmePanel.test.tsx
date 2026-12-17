@@ -575,6 +575,101 @@ describe('FolderReadmePanel', () => {
     expect(markdownDiv!.innerHTML).not.toContain('javascript:');
   });
 
+  // The browser fetches these attributes on its own when the document view is inserted.
+  // Asserting on the parsed attribute (not the markdown source) keeps a check that
+  // only inspects the raw string from missing a URL the parser still requests.
+  describe('session-changing subresource requests', () => {
+    const visibleNote = 'Visible note.';
+
+    function urlsABrowserWillFetch(root: Element): string[] {
+      const urls: string[] = [];
+      root.querySelectorAll('*').forEach((el) => {
+        for (const attr of ['src', 'poster']) {
+          const value = el.getAttribute(attr);
+          if (value) {
+            urls.push(value);
+          }
+        }
+        const srcset = el.getAttribute('srcset');
+        if (!srcset) {
+          return;
+        }
+        for (const candidate of srcset.split(',')) {
+          const url = candidate.trim().split(/\s+/)[0];
+          if (url) {
+            urls.push(url);
+          }
+        }
+      });
+      return urls;
+    }
+
+    function isSameServerSessionRoute(rawUrl: string): boolean {
+      let resolved: URL;
+      try {
+        resolved = new URL(rawUrl, window.location.href);
+      } catch {
+        return false;
+      }
+      if (resolved.origin !== window.location.origin) {
+        return false;
+      }
+      let path = resolved.pathname;
+      try {
+        path = decodeURIComponent(resolved.pathname);
+      } catch {
+        path = resolved.pathname;
+      }
+      path = path.replace(/\/+$/, '') || '/';
+      return path === '/logout' || /^\/profile\/switch-org\/\d+$/.test(path);
+    }
+
+    function sessionRoutes(container: HTMLElement): string[] {
+      const markdownDiv = container.querySelector('.markdown-html');
+      if (!markdownDiv) {
+        return [];
+      }
+      return urlsABrowserWillFetch(markdownDiv).filter(isSameServerSessionRoute);
+    }
+
+    function renderDoc(markdown: string) {
+      setReadmeResult({ markdownContent: `${visibleNote}\n\n${markdown}` });
+      return setup();
+    }
+
+    it.each([
+      ['video src', '<video src="/logout"></video>'],
+      ['audio src', '<audio src="/logout"></audio>'],
+      ['nested source src', '<video><source src="/logout" type="video/mp4"></video>'],
+      ['track src', '<video><track src="/logout" kind="subtitles"></video>'],
+      ['image srcset', '<img alt="diagram" srcset="/logout 1x">'],
+      ['source srcset', '<video><source srcset="/logout 1x" type="video/mp4"></video>'],
+      ['video poster', '<video poster="/profile/switch-org/2" src="https://cdn.example.com/clip.mp4"></video>'],
+      ['audio source org switch', '<audio><source src="/profile/switch-org/2"></audio>'],
+      ['logout query', '<video src="/logout?continue=/"></video>'],
+      ['encoded logout path', '<video src="&#47;logout"></video>'],
+      ['encoded org switch path', '<img alt="diagram" srcset="&#47;profile&#47;switch-org&#47;2 1x">'],
+    ])('does not request logout or an organization switch from %s', (_label, markdown) => {
+      const { container } = renderDoc(markdown);
+      expect(screen.getByText(visibleNote)).toBeInTheDocument();
+      expect(sessionRoutes(container)).toEqual([]);
+    });
+
+    it('does not request logout or an organization switch from a same-server absolute or protocol-relative address', () => {
+      const { origin, host } = window.location;
+      const { container } = renderDoc(
+        [
+          `<video src="${origin}/logout"></video>`,
+          `<audio src="//${host}/profile/switch-org/2"></audio>`,
+          `<img alt="diagram" srcset="//${host}/logout 1x">`,
+          `<video poster="//${host}/profile/switch-org/3"></video>`,
+        ].join('\n')
+      );
+      expect(screen.getByText(visibleNote)).toBeInTheDocument();
+      expect(sessionRoutes(container)).toEqual([]);
+    });
+  });
+
   it('sanitizes mXSS payloads in README markdown', () => {
     setReadmeResult({
       markdownContent: '<div><svg><style><img src=x onerror=alert(1)></style></svg></div>',
