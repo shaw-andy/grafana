@@ -2,7 +2,7 @@ import { css } from '@emotion/css';
 import { cloneDeep } from 'lodash';
 import { useToggle } from 'react-use';
 
-import { type GrafanaTheme2, type NavModelItem, PluginExtensionPoints } from '@grafana/data';
+import { type GrafanaTheme2, type NavModelItem, PluginExtensionPoints, store } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { config, renderLimitedComponents } from '@grafana/runtime';
 import { Dropdown, Menu, MenuItem, ToolbarButton, useStyles2 } from '@grafana/ui';
@@ -15,6 +15,24 @@ import { enrichWithInteractionTracking } from '../MegaMenu/utils';
 import { NewsContainer } from '../News/NewsDrawer';
 
 import { TopNavBarMenu } from './TopNavBarMenu';
+
+// Browser storage that holds data scoped to the signed-in account and must not outlive the session.
+const ACCOUNT_SCOPED_STORAGE_PREFIXES = ['grafana.datasources.azuremonitor.recent-resources'];
+
+function clearAccountScopedStorage() {
+  try {
+    // store has no way to enumerate keys, and entries for every account on this browser must go.
+    // eslint-disable-next-line @grafana/no-direct-local-storage-access
+    const keys = Object.keys(window.localStorage);
+    for (const key of keys) {
+      if (ACCOUNT_SCOPED_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+        store.delete(key);
+      }
+    }
+  } catch {
+    // Storage can be unavailable (e.g. disabled by the browser); sign-out must still proceed.
+  }
+}
 
 export interface Props {
   profileNode: NavModelItem;
@@ -64,6 +82,7 @@ export function ProfileButton({ profileNode, onToggleKioskMode }: Props) {
               label={t('nav.sign-out.title', 'Sign out')}
               icon="arrow-from-right"
               target={'_self'}
+              onClick={clearAccountScopedStorage}
             />
           </>
         )}

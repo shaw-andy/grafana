@@ -32,6 +32,9 @@ jest.mock('@grafana/runtime', () => ({
     featureToggles: {
       azureResourcePickerUpdates: true,
     },
+    bootData: {
+      user: { id: 1, orgId: 1 },
+    },
   },
 }));
 
@@ -557,7 +560,59 @@ describe('AzureMonitor ResourcePicker', () => {
     beforeEach(() => {
       config.featureToggles.azureResourcePickerUpdates = true;
       window.localStorage.clear();
+      config.bootData.user.id = 1;
+      config.bootData.user.orgId = 1;
     });
+
+    describe('isolation between accounts', () => {
+      const storedResource = {
+        id: 'web-server',
+        name: 'web-server',
+        type: 'Resource',
+        uri: '/subscriptions/def-456/resourceGroups/dev-3/providers/Microsoft.Compute/virtualMachines/web-server',
+        typeLabel: 'Virtual machines',
+        location: 'northeurope',
+      };
+
+      const expectRecentTabEmpty = async () => {
+        render(<ResourcePicker {...defaultProps} />);
+        await userEvent.click(await screen.findByTestId(e2eSelectors.components.Tab.title('Recent')));
+        expect(await screen.findByText('No recent resources found')).toBeInTheDocument();
+        expect(screen.queryByText(storedResource.name)).not.toBeInTheDocument();
+        expect(document.body.innerHTML).not.toContain(storedResource.uri);
+      };
+
+      it.each([
+        ['another user in the same org', { id: 2, orgId: 1 }],
+        ['the same user in another org', { id: 1, orgId: 2 }],
+      ])('does not show resources saved by %s', async (_, owner) => {
+        window.localStorage.setItem(
+          RECENT_RESOURCES_KEY(defaultProps.queryType, owner),
+          JSON.stringify([storedResource])
+        );
+
+        await expectRecentTabEmpty();
+      });
+
+      it('does not show or keep resources saved under the legacy unscoped key', async () => {
+        const legacyKey = `grafana.datasources.azuremonitor.recent-resources.${defaultProps.queryType}`;
+        window.localStorage.setItem(legacyKey, JSON.stringify([storedResource]));
+
+        await expectRecentTabEmpty();
+        expect(window.localStorage.getItem(legacyKey)).toBeNull();
+      });
+
+      it('saves applied resources under a key scoped to the signed-in user and org', () => {
+        expect(RECENT_RESOURCES_KEY('metrics', { id: 5, orgId: 3 })).not.toBe(
+          RECENT_RESOURCES_KEY('metrics', { id: 5, orgId: 4 })
+        );
+        expect(RECENT_RESOURCES_KEY('metrics', { id: 5, orgId: 3 })).not.toBe(
+          RECENT_RESOURCES_KEY('metrics', { id: 6, orgId: 3 })
+        );
+        expect(RECENT_RESOURCES_KEY('metrics')).toBe(RECENT_RESOURCES_KEY('metrics', { id: 1, orgId: 1 }));
+      });
+    });
+
     it('should not render tabbed view if feature toggle disabled', async () => {
       config.featureToggles.azureResourcePickerUpdates = false;
       render(<ResourcePicker {...defaultProps} />);

@@ -121,4 +121,21 @@ describe('ProfileButton', () => {
     await user.click(screen.getByRole('button', { name: /profile/i }));
     expect(screen.queryByText('other-profile-menu-extension')).not.toBeInTheDocument();
   });
+
+  it('should clear account-scoped browser storage when signing out', async () => {
+    const recentResourcesKey = 'grafana.datasources.azuremonitor.recent-resources.org-1.user-1.metrics';
+    window.localStorage.setItem(recentResourcesKey, '[]');
+    window.localStorage.setItem('unrelated-key', 'kept');
+
+    render(<ProfileButton {...defaultProps} />);
+
+    await user.click(screen.getByRole('button', { name: /profile/i }));
+    const signOut = await screen.findByRole('menuitem', { name: /sign out/i });
+    signOut.addEventListener('click', (event) => event.preventDefault(), { capture: true });
+    await user.click(signOut);
+
+    expect(window.localStorage.getItem(recentResourcesKey)).toBeNull();
+    expect(window.localStorage.getItem('unrelated-key')).toBe('kept');
+    window.localStorage.removeItem('unrelated-key');
+  });
 });
