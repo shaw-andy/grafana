@@ -517,14 +517,11 @@ func (s *Service) getPlugins(ctx context.Context, signedInUser *user.SignedInUse
 		if err != nil && !errors.Is(err, pluginsettings.ErrPluginSettingNotFound) {
 			return nil, fmt.Errorf("failed to get plugin settings: %w", err)
 		} else if ps != nil {
+			// Secure settings are never exported: plugins write does not grant reading
+			// secrets, and the plugin settings API only reveals which secure keys are set.
 			pluginSettingCmd.Enabled = ps.Enabled
 			pluginSettingCmd.Pinned = ps.Pinned
 			pluginSettingCmd.JsonData = ps.JSONData
-			decryptedData, err := s.secretsService.DecryptJsonData(ctx, ps.SecureJSONData)
-			if err != nil {
-				return nil, fmt.Errorf("failed to decrypt secure json data: %w", err)
-			}
-			pluginSettingCmd.SecureJsonData = decryptedData
 		}
 
 		results = append(results, PluginCmd{
