@@ -1,6 +1,11 @@
 import { type RepositoryView } from 'app/api/clients/provisioning/v0alpha1';
 
-import { isResourceLinkCandidate, RESOURCE_PATH_ATTR, rewriteRelativeMarkdownLinks } from './markdownLinks';
+import {
+  isResourceLinkCandidate,
+  RESOURCE_PATH_ATTR,
+  rewriteRelativeMarkdownLinks,
+  stripSameServerResourceUrls,
+} from './markdownLinks';
 
 const githubRepo: RepositoryView = {
   name: 'manifests',
@@ -303,5 +308,79 @@ describe('rewriteRelativeMarkdownLinks', () => {
         'src="https://github.com/grafana/grafana-manifests/raw/main/ops/resources/RnD/diagram.png?v=2"'
       );
     });
+  });
+});
+
+describe('stripSameServerResourceUrls', () => {
+  const { host, hostname } = window.location;
+
+  function parse(html: string, grafanaHostnames?: string[]) {
+    const div = document.createElement('div');
+    div.innerHTML = stripSameServerResourceUrls(html, grafanaHostnames);
+    return div;
+  }
+
+  it.each([
+    ['relative video src', '<video src="/logout"></video>', 'video', 'src'],
+    ['path-relative audio src', '<audio src="logout"></audio>', 'audio', 'src'],
+    ['protocol-relative source src', `<video><source src="//${host}/logout"></video>`, 'source', 'src'],
+    [
+      'same host on another scheme',
+      `<video src="${window.location.protocol === 'https:' ? 'http' : 'https'}://${hostname}/logout"></video>`,
+      'video',
+      'src',
+    ],
+    ['same host on another port', `<img alt="x" src="http://${hostname}:1/logout">`, 'img', 'src'],
+    [
+      'srcset with one same-server candidate',
+      '<img alt="x" srcset="https://cdn.example.com/a.png 1x, /logout 2x">',
+      'img',
+      'srcset',
+    ],
+    ['poster', '<video poster="/profile/switch-org/2"></video>', 'video', 'poster'],
+    ['track src', '<video><track src="/logout"></video>', 'track', 'src'],
+    ['table background', '<table background="/logout"><tr><td>x</td></tr></table>', 'table', 'background'],
+    ['backslash host', `<video src="https:\\\\${host}\\logout"></video>`, 'video', 'src'],
+    ['single-slash scheme', '<video src="https:/logout"></video>', 'video', 'src'],
+    ['tab inside scheme', `<video src="ht&#9;tps://${host}/logout"></video>`, 'video', 'src'],
+    ['data URI', '<img alt="x" src="data:image/png;base64,AAAA">', 'img', 'src'],
+  ])('removes the address from %s', (_label, html, selector, attr) => {
+    const el = parse(html).querySelector(selector);
+    expect(el).not.toBeNull();
+    expect(el!.hasAttribute(attr)).toBe(false);
+  });
+
+  it('removes addresses on the configured Grafana host', () => {
+    const el = parse('<video src="https://grafana.example.com/logout"></video>', ['grafana.example.com']).querySelector(
+      'video'
+    );
+    expect(el!.hasAttribute('src')).toBe(false);
+  });
+
+  it('removes inline styles and style elements that can load a URL', () => {
+    const div = parse(
+      '<style>p { background: url(/logout) }</style>' +
+        '<p style="background-image: url(/logout)">a</p>' +
+        '<p style="background: \\75 rl(/logout)">b</p>' +
+        '<p style="color: red">c</p>'
+    );
+    const paragraphs = div.querySelectorAll('p');
+    expect(div.querySelector('style')).toBeNull();
+    expect(paragraphs[0].hasAttribute('style')).toBe(false);
+    expect(paragraphs[1].hasAttribute('style')).toBe(false);
+    expect(paragraphs[2].getAttribute('style')).toBe('color: red');
+  });
+
+  it('keeps http(s) addresses on external hosts', () => {
+    const div = parse(
+      '<img alt="x" src="https://raw.githubusercontent.com/o/r/main/a.png" srcset="https://cdn.example.com/a.png 1x, https://cdn.example.com/b.png 2x">' +
+        '<video poster="https://cdn.example.com/p.png" src="http://cdn.example.com/c.mp4"></video>'
+    );
+    expect(div.querySelector('img')!.getAttribute('src')).toBe('https://raw.githubusercontent.com/o/r/main/a.png');
+    expect(div.querySelector('img')!.getAttribute('srcset')).toBe(
+      'https://cdn.example.com/a.png 1x, https://cdn.example.com/b.png 2x'
+    );
+    expect(div.querySelector('video')!.getAttribute('poster')).toBe('https://cdn.example.com/p.png');
+    expect(div.querySelector('video')!.getAttribute('src')).toBe('http://cdn.example.com/c.mp4');
   });
 });
