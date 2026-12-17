@@ -3,6 +3,7 @@ import { css } from '@emotion/css';
 import { TextLink, Tooltip } from '@grafana/ui';
 
 import { type Annotation, annotationLabels } from '../utils/constants';
+import { isSessionChangingUrl } from '../utils/url';
 
 import { DetailsField } from './DetailsField';
 import { Tokenize } from './Tokenize';
@@ -35,11 +36,11 @@ export const AnnotationDetailsField = ({ annotationKey, value, valueLink }: Prop
 
 const AnnotationValue = ({ annotationKey, value, valueLink }: Props) => {
   const needsWell = wellableAnnotationKeys.includes(annotationKey);
-  const needsExternalLink = value && value.startsWith('http');
+  const needsExternalLink = value && value.startsWith('http') && !isSessionChangingUrl(value);
 
   const tokenizeValue = <Tokenize input={value} delimiter={['{{', '}}']} />;
 
-  if (valueLink) {
+  if (valueLink && !isSessionChangingUrl(valueLink)) {
     return (
       <TextLink href={valueLink} external>
         {value}
