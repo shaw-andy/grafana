@@ -160,6 +160,10 @@ func (hs *HTTPServer) UpdateUserQuota(c *contextmodel.ReqContext) response.Respo
 	if err != nil {
 		return response.Err(quota.ErrBadRequest.Errorf("id is invalid: %w", err))
 	}
+	if cmd.UserID < 1 {
+		return response.Err(quota.ErrBadRequest.Errorf("id is invalid: must be a positive user id"))
+	}
+	cmd.OrgID = 0
 	cmd.Target = web.Params(c.Req)[":target"]
 
 	if err := hs.QuotaService.Update(ctx, &cmd); err != nil {
