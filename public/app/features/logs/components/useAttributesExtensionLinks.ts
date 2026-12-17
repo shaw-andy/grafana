@@ -33,7 +33,9 @@ export const useAttributesExtensionLinks = (row: LogRowModel, timeRange: TimeRan
   });
 
   return useMemo(() => {
-    return links.reduce<Record<string, LinkModelWithIcon[]>>((acc, link) => {
+    // Keys are label names from log data, so the map must not inherit properties such as `constructor` or `__proto__`.
+    const linksByCategory: Record<string, LinkModelWithIcon[]> = Object.create(null);
+    for (const link of links) {
       if (link.category) {
         const linkModel: LinkModelWithIcon = {
           href: link.path ?? '',
@@ -44,13 +46,25 @@ export const useAttributesExtensionLinks = (row: LogRowModel, timeRange: TimeRan
           icon: link.icon,
         };
 
-        if (acc[link.category]) {
-          acc[link.category].push(linkModel);
+        const existing = getAttributeExtensionLinks(linksByCategory, link.category);
+        if (existing) {
+          existing.push(linkModel);
         } else {
-          acc[link.category] = [linkModel];
+          linksByCategory[link.category] = [linkModel];
         }
       }
-      return acc;
-    }, {});
+    }
+    return linksByCategory;
   }, [links]);
+};
+
+export const getAttributeExtensionLinks = (
+  linksByCategory: Record<string, LinkModelWithIcon[]> | undefined,
+  label: string
+): LinkModelWithIcon[] | undefined => {
+  if (!linksByCategory || !Object.prototype.hasOwnProperty.call(linksByCategory, label)) {
+    return undefined;
+  }
+  const links = linksByCategory[label];
+  return Array.isArray(links) ? links : undefined;
 };

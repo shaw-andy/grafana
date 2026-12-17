@@ -18,7 +18,7 @@ import { Box, ControlledCollapse, InlineField, InlineSwitch, Stack, useStyles2 }
 
 import { getLabelTypeFromRow } from '../../utils';
 import { createLogLineLinks } from '../logParser';
-import { useAttributesExtensionLinks } from '../useAttributesExtensionLinks';
+import { getAttributeExtensionLinks, useAttributesExtensionLinks } from '../useAttributesExtensionLinks';
 
 import { LogLineDetailsDisplayedFields } from './LogLineDetailsDisplayedFields';
 import { type LabelWithLinks, LogLineDetailsFields, LogLineDetailsLabelFields } from './LogLineDetailsFields';
@@ -98,7 +98,7 @@ export const LogLineDetailsComponent = memo(
           .map((label) => ({
             key: label,
             value: log.labels[label],
-            links: extensionLinks?.[label],
+            links: getAttributeExtensionLinks(extensionLinks, label),
           })),
       [extensionLinks, log.labels]
     );
