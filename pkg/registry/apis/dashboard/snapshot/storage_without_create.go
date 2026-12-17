@@ -2,9 +2,7 @@ package snapshot
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -169,9 +167,7 @@ func deleteExternalSnapshot(externalDeleteURL string, token string) error {
 		return nil
 	}
 
-	// Log the response body for debugging
-	body, _ := io.ReadAll(resp.Body)
-	klog.Errorf("deleteExternalSnapshot failed: status=%d url=%s body=%s", resp.StatusCode, externalDeleteURL, string(body))
+	klog.Errorf("deleteExternalSnapshot failed: status=%d url=%s", resp.StatusCode, externalDeleteURL)
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return dashboardsnapshots.ErrExternalSnapshotAuthFailed.Errorf("external snapshot server returned %d on delete", resp.StatusCode)
@@ -219,7 +215,7 @@ func deleteExternalSnapshotLegacy(externalURL string) error {
 	// already gone. Treat it as success too so repeat deletes stay idempotent.
 	if resp.StatusCode == http.StatusInternalServerError {
 		var respJSON map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&respJSON); err != nil {
+		if err := decodeExternalSnapshotResponse(resp.Body, &respJSON); err != nil {
 			return err
 		}
 		if respJSON["message"] == "Failed to get dashboard snapshot" {
