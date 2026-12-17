@@ -1,3 +1,4 @@
+import { NOTEBOOK_PAGE, NOTEBOOK_SUBPATH_PAGE, sessionStateChangingMedia } from 'test/notebookSessionMedia';
 import { render, screen, waitFor } from 'test/test-utils';
 
 import { type CellContentKind } from 'app/features/notebook/types';
@@ -72,6 +73,43 @@ describe('MarkdownCell', () => {
 
     expect(await screen.findByLabelText('Markdown')).toBeInTheDocument();
     expect(screen.queryByText('bold')).not.toBeInTheDocument();
+  });
+
+  it('does not request logout or organization switching while the notebook is read', async () => {
+    const payloads: Array<[string, string, string]> = [
+      ['markdown logout', 'A note.\n\n![x](/logout)', NOTEBOOK_PAGE],
+      ['markdown organization switch', 'A note.\n\n![x](/profile/switch-org/2)', NOTEBOOK_PAGE],
+      ['image logout', 'A note.\n\n<img alt="x" src="/logout">', NOTEBOOK_PAGE],
+      ['audio logout', 'A note.\n\n<audio src="/logout"></audio>', NOTEBOOK_PAGE],
+      ['video organization switch', 'A note.\n\n<video src="/profile/switch-org/2"></video>', NOTEBOOK_PAGE],
+      ['video poster logout', 'A note.\n\n<video poster="/logout"></video>', NOTEBOOK_PAGE],
+      ['protocol-relative logout', 'A note.\n\n![x](//grafana.example/logout)', NOTEBOOK_PAGE],
+      ['parent-relative logout', 'A note.\n\n![x](../logout)', NOTEBOOK_PAGE],
+      ['subpath logout', 'A note.\n\n<img alt="x" src="/grafana/logout">', NOTEBOOK_SUBPATH_PAGE],
+      [
+        'subpath organization switch',
+        'A note.\n\n<img alt="x" src="/grafana/profile/switch-org/2">',
+        NOTEBOOK_SUBPATH_PAGE,
+      ],
+    ];
+
+    for (const [name, text, page] of payloads) {
+      const markdown: CellContentKind = { kind: 'Markdown', spec: { text } };
+      const { container, unmount } = render(<MarkdownCell content={markdown} isEditing={false} onChange={jest.fn()} />);
+
+      await waitFor(() => {
+        const host = container.querySelector('.markdown-html');
+        if (host != null && host.childNodes.length === 0) {
+          throw new Error('markdown has not been inserted yet');
+        }
+      });
+
+      expect({ name, requests: sessionStateChangingMedia(container.innerHTML, page) }).toEqual({
+        name,
+        requests: [],
+      });
+      unmount();
+    }
   });
 
   describe('the caret', () => {
