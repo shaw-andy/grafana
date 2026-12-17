@@ -329,16 +329,15 @@ func (r *githubRepository) ListRefs(ctx context.Context) ([]provisioning.RefItem
 	}
 
 	for i := range refs {
-		refs[i].RefURL = fmt.Sprintf("%s/tree/%s", r.config.URL(), refs[i].Name)
+		refs[i].RefURL = fmt.Sprintf("%s/tree/%s", r.config.URL(), encodeGitPath(refs[i].Name))
 	}
 
 	return refs, nil
 }
 
-// ResourceURLs implements RepositoryWithURLs.
 // encodeGitPath percent-encodes each segment of a slash-separated repository
-// path so characters that are valid in git paths but reserved in URLs (#, ?, %,
-// spaces, …) don't corrupt the resulting blob link.
+// path or git ref so characters that are valid in git but reserved in URLs or
+// Markdown ((, ), <, >, |, #, ?, %, spaces, …) don't corrupt the resulting link.
 func encodeGitPath(p string) string {
 	segments := strings.Split(p, "/")
 	for i, s := range segments {
@@ -347,6 +346,7 @@ func encodeGitPath(p string) string {
 	return strings.Join(segments, "/")
 }
 
+// ResourceURLs implements RepositoryWithURLs.
 func (r *githubRepository) ResourceURLs(ctx context.Context, file *repository.FileInfo) (*provisioning.RepositoryURLs, error) {
 	url := r.config.URL()
 	branch := r.config.Branch()
@@ -367,11 +367,11 @@ func (r *githubRepository) ResourceURLs(ctx context.Context, file *repository.Fi
 
 	urls := &provisioning.RepositoryURLs{
 		RepositoryURL: r.config.URL(),
-		SourceURL:     fmt.Sprintf("%s/blob/%s/%s", url, ref, encodeGitPath(repoPath)),
+		SourceURL:     fmt.Sprintf("%s/blob/%s/%s", url, encodeGitPath(ref), encodeGitPath(repoPath)),
 	}
 
 	if ref != branch {
-		urls.CompareURL = fmt.Sprintf("%s/compare/%s...%s", url, branch, ref)
+		urls.CompareURL = fmt.Sprintf("%s/compare/%s...%s", url, encodeGitPath(branch), encodeGitPath(ref))
 
 		// Create a new pull request
 		urls.NewPullRequestURL = fmt.Sprintf("%s?quick_pull=1&labels=grafana", urls.CompareURL)
@@ -389,11 +389,11 @@ func (r *githubRepository) RefURLs(ctx context.Context, ref string) (*provisioni
 	}
 
 	urls := &provisioning.RepositoryURLs{
-		SourceURL: fmt.Sprintf("%s/tree/%s", url, ref),
+		SourceURL: fmt.Sprintf("%s/tree/%s", url, encodeGitPath(ref)),
 	}
 
 	if ref != branch {
-		urls.CompareURL = fmt.Sprintf("%s/compare/%s...%s", url, branch, ref)
+		urls.CompareURL = fmt.Sprintf("%s/compare/%s...%s", url, encodeGitPath(branch), encodeGitPath(ref))
 		urls.NewPullRequestURL = fmt.Sprintf("%s?quick_pull=1&labels=grafana", urls.CompareURL)
 	}
 

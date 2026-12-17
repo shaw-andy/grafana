@@ -13,6 +13,30 @@ import (
 
 const maxErrorLength = 256
 
+// markdownDestinationEscaper percent-encodes characters that would end or
+// alter a Markdown link destination (or a table cell) if they appeared in a
+// URL interpolated as [text](url).
+var markdownDestinationEscaper = strings.NewReplacer(
+	"(", "%28",
+	")", "%29",
+	"<", "%3C",
+	">", "%3E",
+	"|", "%7C",
+	"\\", "%5C",
+	" ", "%20",
+	"\t", "%09",
+	"\r", "%0D",
+	"\n", "%0A",
+)
+
+func markdownLinkDestination(u string) string {
+	return markdownDestinationEscaper.Replace(u)
+}
+
+var commentTemplateFuncs = template.FuncMap{
+	"linkDest": markdownLinkDestination,
+}
+
 const unsupportedForkMessage = "Grafana doesn't currently support previews for pull requests from forks."
 
 // maxDisplayedChanges caps how many rows the comment table renders. PR jobs now
@@ -35,8 +59,8 @@ type commenter struct {
 
 func NewCommenter(showImageRendererNote bool, urls URLProvider) Commenter {
 	return &commenter{
-		templateDashboard:        template.Must(template.New("dashboard").Parse(commentTemplateSingleDashboard)),
-		templateTable:            template.Must(template.New("table").Parse(commentTemplateTable)),
+		templateDashboard:        template.Must(template.New("dashboard").Funcs(commentTemplateFuncs).Parse(commentTemplateSingleDashboard)),
+		templateTable:            template.Must(template.New("table").Funcs(commentTemplateFuncs).Parse(commentTemplateTable)),
 		templateRenderInfo:       template.Must(template.New("setup").Parse(commentTemplateMissingImageRenderer)),
 		templateFooter:           template.Must(template.New("footer").Parse(commentTemplateFooter)),
 		templateValidationErrors: template.Must(template.New("errors").Parse(commentTemplateValidationErrors)),
@@ -132,7 +156,7 @@ func (c *commenter) generateComment(_ context.Context, info changeInfo) (string,
 
 const commentTemplateUnsupportedFork = "ℹ️ **Pull request preview skipped**\n\n" + unsupportedForkMessage
 
-const commentTemplateSingleDashboard = `{{define "title"}}{{if .SourceURL}}[**{{.SafeTitle}}**]({{.SourceURL}}){{else}}**{{.SafeTitle}}**{{end}}{{end -}}
+const commentTemplateSingleDashboard = `{{define "title"}}{{if .SourceURL}}[**{{.SafeTitle}}**]({{linkDest .SourceURL}}){{else}}**{{.SafeTitle}}**{{end}}{{end -}}
 📊 Grafana detected dashboard changes in this pull request.
 {{- if and .GrafanaScreenshotURL .PreviewScreenshotURL}}
 
@@ -176,7 +200,7 @@ const commentTemplateTable = `📋 Grafana detected **{{.TotalChanges}}** resour
 | Action | Kind | Resource | File | Preview | Status |
 |--------|------|----------|------|---------|--------|
 {{- range .DisplayedChanges}}
-| {{.ActionLabel}} | {{.Kind}} | {{.ExistingLink}} | {{ if .SourceURL}}[source]({{.SourceURL}}){{ else }}{{.SafeFilePath}}{{ end }} | {{ if .PreviewURL}}[preview]({{.PreviewURL}}){{ end }} | {{.StatusIcon}} |
+| {{.ActionLabel}} | {{.Kind}} | {{.ExistingLink}} | {{ if .SourceURL}}[source]({{linkDest .SourceURL}}){{ else }}{{.SafeFilePath}}{{ end }} | {{ if .PreviewURL}}[preview]({{.PreviewURL}}){{ end }} | {{.StatusIcon}} |
 {{- end -}}
 {{- if eq (len .ErrorIndexes) 0}}
 
