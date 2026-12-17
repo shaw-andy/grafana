@@ -59,34 +59,50 @@ func TestOrgAdminCannotRewriteGitSyncHistory(t *testing.T) {
 	authorizer := newHistoricJobAuthorizer(t, identity.RoleAdmin)
 	validator := appjobs.NewHistoricJobAdmissionValidator()
 
-	t.Run("read still returns the finished job", func(t *testing.T) {
-		store := newHistoricJobTestStore(t)
-		seedFinishedJob(t, store)
-		ctx := historicJobUserContext(identity.RoleAdmin)
+	// A browser session has no delegated token permission, so the access client
+	// denies the verb before the authz service. A caller that is allowed to ask
+	// the authz service hits the historicjobs verb mapping, which has no write
+	// grant. Both must still be refused by the org-admin fallback.
+	callers := []struct {
+		name      string
+		delegated []string
+	}{
+		{name: "session"},
+		{name: "delegated authz call", delegated: []string{"provisioning.grafana.app/historicjobs:*"}},
+	}
 
-		decision, _, err := authorizer.Authorize(ctx, historicJobAttributes(utils.VerbGet, finishedJobName))
-		require.NoError(t, err)
-		require.Equal(t, k8sauthorizer.DecisionAllow, decision)
+	for _, caller := range callers {
+		t.Run(caller.name, func(t *testing.T) {
+			ctx := historicJobUserContext(identity.RoleAdmin, caller.delegated)
 
-		got := readRepositoryHistory(t, ctx, store, finishedRepository)
-		require.Len(t, got.Items, 1)
-		assertFinishedJob(t, &got.Items[0])
-	})
+			t.Run("read still returns the finished job", func(t *testing.T) {
+				store := newHistoricJobTestStore(t)
+				seedFinishedJob(t, store)
 
-	for _, verb := range []string{utils.VerbCreate, utils.VerbUpdate, utils.VerbPatch, utils.VerbDelete} {
-		t.Run(verb, func(t *testing.T) {
-			store := newHistoricJobTestStore(t)
-			seedFinishedJob(t, store)
-			ctx := historicJobUserContext(identity.RoleAdmin)
+				decision, _, err := authorizer.Authorize(ctx, historicJobAttributes(utils.VerbGet, finishedJobName))
+				require.NoError(t, err)
+				require.Equal(t, k8sauthorizer.DecisionAllow, decision)
 
-			attemptHistoricJobWrite(t, ctx, authorizer, validator, store, verb)
+				got := readRepositoryHistory(t, ctx, store, finishedRepository)
+				require.Len(t, got.Items, 1)
+				assertFinishedJob(t, &got.Items[0])
+			})
 
-			got := readRepositoryHistory(t, ctx, store, finishedRepository)
-			require.Len(t, got.Items, 1)
-			assertFinishedJob(t, &got.Items[0])
+			for _, verb := range []string{utils.VerbCreate, utils.VerbUpdate, utils.VerbPatch, utils.VerbDelete} {
+				t.Run(verb, func(t *testing.T) {
+					store := newHistoricJobTestStore(t)
+					seedFinishedJob(t, store)
 
-			forged := readRepositoryHistory(t, ctx, store, "forged-repo")
-			require.Empty(t, forged.Items)
+					attemptHistoricJobWrite(t, ctx, authorizer, validator, store, verb)
+
+					got := readRepositoryHistory(t, ctx, store, finishedRepository)
+					require.Len(t, got.Items, 1)
+					assertFinishedJob(t, &got.Items[0])
+
+					forged := readRepositoryHistory(t, ctx, store, "forged-repo")
+					require.Empty(t, forged.Items)
+				})
+			}
 		})
 	}
 }
@@ -98,7 +114,7 @@ func TestEditorCannotRewriteGitSyncHistory(t *testing.T) {
 	validator := appjobs.NewHistoricJobAdmissionValidator()
 	store := newHistoricJobTestStore(t)
 	seedFinishedJob(t, store)
-	ctx := historicJobUserContext(identity.RoleEditor)
+	ctx := historicJobUserContext(identity.RoleEditor, nil)
 
 	for _, verb := range []string{utils.VerbCreate, utils.VerbUpdate, utils.VerbPatch, utils.VerbDelete} {
 		attemptHistoricJobWrite(t, ctx, authorizer, validator, store, verb)
@@ -156,7 +172,7 @@ func shippedProvisioningPermissions(role identity.RoleType) []accesscontrol.Perm
 	return perms
 }
 
-func historicJobUserContext(role identity.RoleType) context.Context {
+func historicJobUserContext(role identity.RoleType, delegated []string) context.Context {
 	requester := &identity.StaticRequester{
 		Type:      authlib.TypeUser,
 		UserID:    7,
@@ -165,6 +181,11 @@ func historicJobUserContext(role identity.RoleType) context.Context {
 		OrgRole:   role,
 		Namespace: historicJobNamespace,
 		Login:     "org-admin",
+	}
+	if len(delegated) > 0 {
+		requester.AccessTokenClaims = &authnlib.Claims[authnlib.AccessTokenClaims]{
+			Rest: authnlib.AccessTokenClaims{DelegatedPermissions: delegated},
+		}
 	}
 	ctx := identity.WithRequester(context.Background(), requester)
 	return request.WithNamespace(ctx, historicJobNamespace)
