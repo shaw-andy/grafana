@@ -1,8 +1,6 @@
 package historian
 
 import (
-	"context"
-
 	authtypes "github.com/grafana/authlib/types"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	restclient "k8s.io/client-go/rest"
@@ -29,11 +27,7 @@ type AppInstaller struct {
 }
 
 func (a *AppInstaller) GetAuthorizer() authorizer.Authorizer {
-	return authorizer.AuthorizerFunc(
-		func(ctx context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
-			return authorizer.DecisionAllow, "", nil
-		},
-	)
+	return newAuthorizer()
 }
 
 func RegisterAppInstaller(
