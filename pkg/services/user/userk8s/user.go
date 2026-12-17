@@ -449,6 +449,15 @@ func (s *UserK8sService) Update(ctx context.Context, cmd *user.UpdateUserCommand
 
 	ctxLogger := s.logger.FromContext(ctx)
 
+	// The k8s User resource has no password field; silently dropping a
+	// password change would leave the previous password valid.
+	if cmd.Password != nil || cmd.OldPassword != nil {
+		err := errors.New("password updates are not supported by the k8s user service")
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return err
+	}
+
 	orgID, err := s.getOrgID(ctx, ctxLogger)
 	if err != nil {
 		ctxLogger.Error("failed to get orgID from context in Update", "err", err)

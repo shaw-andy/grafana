@@ -138,6 +138,12 @@ func (s *Service) GetByEmail(ctx context.Context, cmd *user.GetUserByEmailQuery)
 }
 
 func (s *Service) Update(ctx context.Context, cmd *user.UpdateUserCommand) error {
+	// Password hashes live only in the legacy user table, which is also what
+	// password login checks, so password changes must always go through it.
+	if cmd.Password != nil || cmd.OldPassword != nil {
+		return s.legacyService.Update(ctx, cmd)
+	}
+
 	if s.isKubernetesUserServiceEnabled(ctx) && !s.shouldFallbackToLegacy(ctx) {
 		return s.k8sService.Update(s.k8sCtxWithIdentity(ctx), cmd)
 	}
