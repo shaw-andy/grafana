@@ -290,6 +290,24 @@ func (hs *HTTPServer) loginUserWithUser(user *user.User, c *contextmodel.ReqCont
 	return nil
 }
 
+// LogoutRedirect sends GET /logout to the page that ends the session with a POST. Ending the
+// session on GET would let any same-origin image or media URL sign the viewer out.
+func (hs *HTTPServer) LogoutRedirect(c *contextmodel.ReqContext) {
+	if !c.IsSignedIn {
+		c.Redirect(hs.Cfg.AppSubURL + "/login")
+		return
+	}
+	c.Redirect(hs.Cfg.AppSubURL + "/signout")
+}
+
+func (hs *HTTPServer) SignoutView(c *contextmodel.ReqContext) {
+	if !c.IsSignedIn {
+		c.Redirect(hs.Cfg.AppSubURL + "/login")
+		return
+	}
+	hs.Index(c)
+}
+
 func (hs *HTTPServer) Logout(c *contextmodel.ReqContext) {
 	// FIXME: restructure saml client to implement authn.LogoutClient
 	if hs.samlSingleLogoutEnabled(c.Req.Context()) {
