@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -37,6 +38,22 @@ type Service interface {
 var client = &http.Client{
 	Timeout:   time.Second * 5,
 	Transport: &http.Transport{Proxy: http.ProxyFromEnvironment},
+}
+
+// The external snapshot server is not trusted to bound its own responses, and
+// the bodies we decode only carry a few short fields (key, deleteKey, url,
+// deleteUrl, or an error message), so anything larger is rejected unread.
+const maxExternalSnapshotResponseBytes = 64 << 10
+
+func decodeExternalSnapshotResponse(body io.Reader, v any) error {
+	data, err := io.ReadAll(io.LimitReader(body, maxExternalSnapshotResponseBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxExternalSnapshotResponseBytes {
+		return ErrExternalSnapshotFailed.Errorf("external snapshot server response exceeds %d bytes", maxExternalSnapshotResponseBytes)
+	}
+	return json.NewDecoder(bytes.NewReader(data)).Decode(v)
 }
 
 // CreateDashboardSnapshot creates a snapshot when running Grafana in regular mode.
@@ -206,7 +223,7 @@ func DeleteExternalDashboardSnapshot(externalUrl string) error {
 	// been removed either via the cleanup script or by request.
 	if resp.StatusCode == 500 {
 		var respJson map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&respJson); err != nil {
+		if err := decodeExternalSnapshotResponse(resp.Body, &respJson); err != nil {
 			return err
 		}
 
@@ -267,7 +284,7 @@ func createExternalDashboardSnapshot(cmd CreateDashboardSnapshotCommand, externa
 		return nil, ErrExternalSnapshotFailed.Errorf("external snapshot server returned status code %d", resp.StatusCode)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&createSnapshotResponse); err != nil {
+	if err := decodeExternalSnapshotResponse(resp.Body, &createSnapshotResponse); err != nil {
 		return nil, err
 	}
 
