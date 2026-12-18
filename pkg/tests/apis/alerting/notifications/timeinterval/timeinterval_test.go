@@ -361,7 +361,7 @@ func TestIntegrationTimeIntervalProvisioning(t *testing.T) {
 	writerClient, err := v1beta1.NewTimeIntervalClientFromGenerator(writer.GetClientRegistry())
 	require.NoError(t, err)
 
-	// provisioner has the same write actions PLUS provenance set-status permission.
+	// provisioner has the same write actions PLUS provenance set-status and notifications provisioning write permissions.
 	provisioner := helper.CreateUser("IntervalsProvisioner", apis.Org1, org.RoleNone, []resourcepermissions.SetResourcePermissionCommand{
 		{
 			Actions: []string{
@@ -369,6 +369,7 @@ func TestIntegrationTimeIntervalProvisioning(t *testing.T) {
 				accesscontrol.ActionAlertingNotificationsTimeIntervalsWrite,
 				accesscontrol.ActionAlertingNotificationsTimeIntervalsDelete,
 				accesscontrol.ActionAlertingProvisioningSetStatus,
+				accesscontrol.ActionAlertingNotificationsProvisioningWrite,
 			},
 		},
 	})

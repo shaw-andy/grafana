@@ -272,7 +272,7 @@ func TestIntegrationProvisioningTemplatesAccessControl(t *testing.T) {
 		// Built-in roles.
 		{name: "no permissions"},
 		{name: "Viewer", orgRole: org.RoleViewer, canRead: true},
-		{name: "Editor", orgRole: org.RoleEditor, canRead: true, canUpdate: true, canDelete: true},
+		{name: "Editor", orgRole: org.RoleEditor, canRead: true},
 		{name: "Admin", orgRole: org.RoleAdmin, canRead: true, canUpdate: true, canDelete: true},
 		// Fine-grained RBAC: template permissions.
 		{
@@ -283,22 +283,20 @@ func TestIntegrationProvisioningTemplatesAccessControl(t *testing.T) {
 		{
 			name:        "templates write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsTemplatesWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canUpdate:   true,
 		},
 		{
 			name:        "templates read + write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsTemplatesRead, accesscontrol.ActionAlertingNotificationsTemplatesWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canRead:     true, canUpdate: true,
+			canRead:     true,
 		},
 		{
 			name:        "templates delete + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsTemplatesDelete, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canDelete:   true,
 		},
 		{
 			name:        "templates read + delete + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsTemplatesRead, accesscontrol.ActionAlertingNotificationsTemplatesDelete, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canRead:     true, canDelete: true,
+			canRead:     true,
 		},
 		// Legacy notification permissions.
 		{
@@ -309,7 +307,7 @@ func TestIntegrationProvisioningTemplatesAccessControl(t *testing.T) {
 		{
 			name:        "legacy notifications read + write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsRead, accesscontrol.ActionAlertingNotificationsWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canRead:     true, canUpdate: true, canDelete: true,
+			canRead:     true,
 		},
 		// Provisioning-scoped permissions.
 		{
@@ -405,7 +403,7 @@ func TestIntegrationProvisioningMuteTimingsAccessControl(t *testing.T) {
 		// Built-in roles.
 		{name: "no permissions"},
 		{name: "Viewer", orgRole: org.RoleViewer, canRead: true},
-		{name: "Editor", orgRole: org.RoleEditor, canRead: true, canCreate: true, canUpdate: true, canDelete: true},
+		{name: "Editor", orgRole: org.RoleEditor, canRead: true, canCreate: true},
 		{name: "Admin", orgRole: org.RoleAdmin, canRead: true, canCreate: true, canUpdate: true, canDelete: true},
 		// Fine-grained RBAC: time-interval permissions.
 		{
@@ -416,22 +414,21 @@ func TestIntegrationProvisioningMuteTimingsAccessControl(t *testing.T) {
 		{
 			name:        "time-intervals write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsTimeIntervalsWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canCreate:   true, canUpdate: true,
+			canCreate:   true,
 		},
 		{
 			name:        "time-intervals read + write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsTimeIntervalsRead, accesscontrol.ActionAlertingNotificationsTimeIntervalsWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canRead:     true, canCreate: true, canUpdate: true,
+			canRead:     true, canCreate: true,
 		},
 		{
 			name:        "time-intervals delete + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsTimeIntervalsDelete, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canDelete:   true,
 		},
 		{
 			name:        "time-intervals read + write + delete + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsTimeIntervalsRead, accesscontrol.ActionAlertingNotificationsTimeIntervalsWrite, accesscontrol.ActionAlertingNotificationsTimeIntervalsDelete, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canRead:     true, canCreate: true, canUpdate: true, canDelete: true,
+			canRead:     true, canCreate: true,
 		},
 		// Legacy notification permissions.
 		{
@@ -442,7 +439,7 @@ func TestIntegrationProvisioningMuteTimingsAccessControl(t *testing.T) {
 		{
 			name:        "legacy notifications read + write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsRead, accesscontrol.ActionAlertingNotificationsWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canRead:     true, canCreate: true, canUpdate: true, canDelete: true,
+			canRead:     true, canCreate: true,
 		},
 		// Provisioning-scoped permissions.
 		{
@@ -553,7 +550,7 @@ func TestIntegrationProvisioningNotificationPoliciesAccessControl(t *testing.T) 
 		// Built-in roles.
 		{name: "no permissions"},
 		{name: "Viewer", orgRole: org.RoleViewer, canRead: true},
-		{name: "Editor", orgRole: org.RoleEditor, canRead: true, canUpdate: true, canDelete: true},
+		{name: "Editor", orgRole: org.RoleEditor, canRead: true, canUpdate: true},
 		{name: "Admin", orgRole: org.RoleAdmin, canRead: true, canUpdate: true, canDelete: true},
 		// Fine-grained RBAC: route permissions.
 		{
@@ -564,12 +561,12 @@ func TestIntegrationProvisioningNotificationPoliciesAccessControl(t *testing.T) 
 		{
 			name:        "routes write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingRoutesWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canUpdate:   true, canDelete: true,
+			canUpdate:   true,
 		},
 		{
 			name:        "routes read + write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingRoutesRead, accesscontrol.ActionAlertingRoutesWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canRead:     true, canUpdate: true, canDelete: true,
+			canRead:     true, canUpdate: true,
 		},
 		// Legacy notification permissions.
 		{
@@ -580,7 +577,7 @@ func TestIntegrationProvisioningNotificationPoliciesAccessControl(t *testing.T) 
 		{
 			name:        "legacy notifications read + write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsRead, accesscontrol.ActionAlertingNotificationsWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canRead:     true, canUpdate: true, canDelete: true,
+			canRead:     true, canUpdate: true,
 		},
 		// Provisioning-scoped permissions.
 		{
@@ -624,6 +621,10 @@ func TestIntegrationProvisioningNotificationPoliciesAccessControl(t *testing.T) 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			client := e.createUserAndClient(t, tc)
+
+			// Reset the policy tree so that every case starts from an unprovisioned tree.
+			status, body := e.adminClient.DeleteRouteWithStatus(t)
+			require.Equalf(t, http.StatusAccepted, status, body)
 
 			t.Run("GET", func(t *testing.T) {
 				_, status, body := client.GetRouteWithStatus(t)

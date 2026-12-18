@@ -10,6 +10,8 @@ import (
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
+	"github.com/grafana/grafana/pkg/services/accesscontrol"
+	"github.com/grafana/grafana/pkg/services/accesscontrol/acimpl"
 	"github.com/grafana/grafana/pkg/services/accesscontrol/actest"
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/user"
@@ -63,6 +65,39 @@ func TestNewPermissionAwareValidator(t *testing.T) {
 				"transition %s -> %s should be allowed with permission", tr.from, tr.to)
 			require.Error(t, vAllowed(ctxNoUser, tr.from, tr.to),
 				"transition %s -> %s should error when no user in ctx", tr.from, tr.to)
+		}
+	})
+
+	t.Run("set status permission only allows marking unmanaged resources as provisioned", func(t *testing.T) {
+		v := NewPermissionAwareValidator(acimpl.ProvideAccessControlTest())
+		ctxWith := func(actions ...string) context.Context {
+			perms := map[string][]string{}
+			for _, action := range actions {
+				perms[action] = nil
+			}
+			return identity.WithRequester(context.Background(), &user.SignedInUser{OrgID: 1, Permissions: map[int64]map[string][]string{1: perms}})
+		}
+		setStatus := ctxWith(accesscontrol.ActionAlertingProvisioningSetStatus)
+		noPerms := ctxWith()
+		provisioners := []context.Context{
+			ctxWith(accesscontrol.ActionAlertingProvisioningWrite),
+			ctxWith(accesscontrol.ActionAlertingNotificationsProvisioningWrite),
+		}
+
+		require.NoError(t, v(setStatus, models.ProvenanceNone, models.ProvenanceAPI))
+		require.Error(t, v(noPerms, models.ProvenanceNone, models.ProvenanceAPI))
+
+		for _, from := range append(settable, models.ProvenanceNone) {
+			for _, to := range append(settable, models.ProvenanceNone) {
+				if from == models.ProvenanceNone && (to == models.ProvenanceNone || to == models.ProvenanceAPI) {
+					continue
+				}
+				require.Error(t, v(setStatus, from, to), "transition %s -> %s should require provisioning write", from, to)
+				require.Error(t, v(noPerms, from, to), "transition %s -> %s should require provisioning write", from, to)
+				for _, ctx := range provisioners {
+					require.NoError(t, v(ctx, from, to), "transition %s -> %s should be allowed with provisioning write", from, to)
+				}
+			}
 		}
 	})
 }

@@ -403,13 +403,14 @@ func TestIntegrationProvisioning(t *testing.T) {
 	writerClient, err := v1beta1.NewRoutingTreeClientFromGenerator(writer.GetClientRegistry())
 	require.NoError(t, err)
 
-	// provisioner has the same write actions PLUS provenance set-status permission.
+	// provisioner has the same write actions PLUS provenance set-status and notifications provisioning write permissions.
 	provisioner := helper.CreateUser("RoutingTreeProvisioner", apis.Org1, org.RoleNone, []resourcepermissions.SetResourcePermissionCommand{
 		{
 			Actions: []string{
 				accesscontrol.ActionAlertingRoutesRead,
 				accesscontrol.ActionAlertingRoutesWrite,
 				accesscontrol.ActionAlertingProvisioningSetStatus,
+				accesscontrol.ActionAlertingNotificationsProvisioningWrite,
 			},
 		},
 	})

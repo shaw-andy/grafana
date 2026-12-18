@@ -391,7 +391,7 @@ func TestIntegrationProvisioning(t *testing.T) {
 	writerClient, err := v1beta1.NewTemplateGroupClientFromGenerator(writer.GetClientRegistry())
 	require.NoError(t, err)
 
-	// provisioner has the same write actions PLUS provenance set-status permission.
+	// provisioner has the same write actions PLUS provenance set-status and notifications provisioning write permissions.
 	provisioner := helper.CreateUser("TemplatesProvisioner", apis.Org1, org.RoleNone, []resourcepermissions.SetResourcePermissionCommand{
 		{
 			Actions: []string{
@@ -399,6 +399,7 @@ func TestIntegrationProvisioning(t *testing.T) {
 				accesscontrol.ActionAlertingNotificationsTemplatesWrite,
 				accesscontrol.ActionAlertingNotificationsTemplatesDelete,
 				accesscontrol.ActionAlertingProvisioningSetStatus,
+				accesscontrol.ActionAlertingNotificationsProvisioningWrite,
 			},
 		},
 	})

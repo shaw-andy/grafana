@@ -78,8 +78,21 @@ func CanUpdateProvenanceInRuleGroup(storedProvenance, provenance models.Provenan
 type ProvenanceStatusTransitionValidator = func(ctx context.Context, from, to models.Provenance) error
 
 // NewPermissionAwareValidator
-// returns a ProvenanceStatusTransitionValidator that requires user to have the SetProvisioningStatus permission unless the provenance is None and is not changed
+// returns a ProvenanceStatusTransitionValidator that enforces the following:
+//   - none to none does not require any permission.
+//   - none to api (marking an unmanaged resource as provisioned) requires the SetProvisioningStatus permission or provisioning write.
+//   - any other transition requires provisioning write. This includes same-status transitions of provisioned resources
+//     (update and delete), because the SetProvisioningStatus permission is granted to Editors by default and must not
+//     let them modify resources managed by file or API provisioning.
 func NewPermissionAwareValidator(ac accesscontrol.AccessControl) ProvenanceStatusTransitionValidator {
+	provisioningWrite := accesscontrol.EvalAny(
+		accesscontrol.EvalPermission(accesscontrol.ActionAlertingProvisioningWrite),
+		accesscontrol.EvalPermission(accesscontrol.ActionAlertingNotificationsProvisioningWrite),
+	)
+	provisioningWriteOrSetStatus := accesscontrol.EvalAny(
+		provisioningWrite,
+		accesscontrol.EvalPermission(accesscontrol.ActionAlertingProvisioningSetStatus),
+	)
 	return func(ctx context.Context, from, to models.Provenance) error {
 		// converted_prometheus is a special case that comes from imported resources. We should not allow users set or unset it.
 		if from == models.ProvenanceConvertedPrometheus || to == models.ProvenanceConvertedPrometheus {
@@ -94,13 +107,11 @@ func NewPermissionAwareValidator(ac accesscontrol.AccessControl) ProvenanceStatu
 			// Treat missing/invalid requester as a deterministic authorization failure
 			return MakeErrProvenanceChangeNotAllowedWithReason(from, to, "missing requester")
 		}
-		ok, err := ac.Evaluate(ctx, user,
-			accesscontrol.EvalAny(
-				accesscontrol.EvalPermission(accesscontrol.ActionAlertingProvisioningWrite),
-				accesscontrol.EvalPermission(accesscontrol.ActionAlertingNotificationsProvisioningWrite),
-				accesscontrol.EvalPermission(accesscontrol.ActionAlertingProvisioningSetStatus),
-			),
-		)
+		evaluator := provisioningWrite
+		if from == models.ProvenanceNone && to == models.ProvenanceAPI {
+			evaluator = provisioningWriteOrSetStatus
+		}
+		ok, err := ac.Evaluate(ctx, user, evaluator)
 		if err != nil {
 			return err
 		}

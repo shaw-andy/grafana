@@ -925,7 +925,7 @@ func TestIntegrationProvisioning(t *testing.T) {
 	writerClient, err := v1beta1.NewReceiverClientFromGenerator(writer.GetClientRegistry())
 	require.NoError(t, err)
 
-	// provisioner has the same write actions PLUS provenance set-status permission.
+	// provisioner has the same write actions PLUS provenance set-status and notifications provisioning write permissions.
 	provisioner := helper.CreateUser("ReceiversProvisioner", apis.Org1, org.RoleNone, []resourcepermissions.SetResourcePermissionCommand{
 		createWildcardPermission(
 			accesscontrol.ActionAlertingReceiversCreate,
@@ -933,6 +933,7 @@ func TestIntegrationProvisioning(t *testing.T) {
 			accesscontrol.ActionAlertingReceiversUpdate,
 			accesscontrol.ActionAlertingReceiversDelete,
 			accesscontrol.ActionAlertingProvisioningSetStatus,
+			accesscontrol.ActionAlertingNotificationsProvisioningWrite,
 		),
 	})
 	provisionerClient, err := v1beta1.NewReceiverClientFromGenerator(provisioner.GetClientRegistry())
