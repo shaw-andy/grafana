@@ -1,18 +1,58 @@
 package provisioning
 
 import (
+	"context"
 	"net/http"
+	"path/filepath"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"k8s.io/client-go/rest"
 
 	apisprovisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/connection"
+	"github.com/grafana/grafana/apps/secret/pkg/decrypt"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/setting"
 )
+
+type nopDecryptService struct{}
+
+func (nopDecryptService) Decrypt(context.Context, string, string, ...string) (map[string]decrypt.DecryptResult, error) {
+	return map[string]decrypt.DecryptResult{}, nil
+}
+
+// The shipped provisioning section leaves repository_types empty. The operator
+// then registers generic git, which is the repository type whose empty branch
+// is resolved by listing refs.
+func TestShippedDefaultsRegisterGenericGit(t *testing.T) {
+	repoRoot := filepath.Join("..", "..", "..")
+	cfg := setting.NewCfg()
+	require.NoError(t, cfg.Load(setting.CommandLineArgs{
+		HomePath: repoRoot,
+		Config:   filepath.Join(repoRoot, "conf", "defaults.ini"),
+	}))
+	require.True(t, cfg.ProvisioningEnabled)
+	require.Empty(t, cfg.ProvisioningRepositoryTypes)
+
+	controllerCfg := &ControllerConfig{
+		Settings:       cfg,
+		decryptService: nopDecryptService{},
+		registry:       prometheus.NewRegistry(),
+	}
+	extras, err := controllerCfg.RepositoryExtras()
+	require.NoError(t, err)
+
+	var sawGit bool
+	for _, extra := range extras {
+		if extra.Type() == apisprovisioning.GitRepositoryType {
+			sawGit = true
+		}
+	}
+	require.True(t, sawGit)
+}
 
 func TestConnectionFactoryUsesConfiguredTypes(t *testing.T) {
 	configuredType := apisprovisioning.ConnectionType("configured")
