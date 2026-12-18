@@ -39,6 +39,9 @@ export function createBaseQuery(options: CreateBaseQueryOptions): BaseQueryFn<Re
         getBackendSrv().fetch({
           ...requestOptions,
           url: baseURL + requestOptions.url,
+          // Generated endpoints interpolate arguments into the path unencoded, and backend_srv makes the URL
+          // relative to the current page, so a `..` segment could otherwise reach routes outside the API.
+          validatePath: requestOptions.validatePath ?? true,
           // Default to GET so backend_srv correctly skips success alerts for queries
           method: requestOptions.method ?? 'GET',
           showErrorAlert: requestOptions.showErrorAlert ?? false,
