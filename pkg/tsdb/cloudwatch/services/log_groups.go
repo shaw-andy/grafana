@@ -10,6 +10,10 @@ import (
 	"github.com/grafana/grafana/pkg/tsdb/cloudwatch/models/resources"
 )
 
+// MaxListAllLogGroupsPages bounds how many DescribeLogGroups pages one listAllLogGroups
+// request follows, so a single request cannot hold a worker or the account's API quota.
+const MaxListAllLogGroupsPages = 100
+
 type LogGroupsService struct {
 	logGroupsAPI          models.CloudWatchLogsAPIProvider
 	isCrossAccountEnabled bool
@@ -41,8 +45,16 @@ func (s *LogGroupsService) GetLogGroups(ctx context.Context, req resources.LogGr
 	}
 
 	result := []resources.ResourceResponse[resources.LogGroup]{}
+	seenTokens := map[string]struct{}{}
+	if input.NextToken != nil {
+		seenTokens[*input.NextToken] = struct{}{}
+	}
 
-	for {
+	for page := 1; ; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+
 		response, err := s.logGroupsAPI.DescribeLogGroups(ctx, input)
 		if err != nil || response == nil {
 			return nil, nil, err
@@ -58,10 +70,20 @@ func (s *LogGroupsService) GetLogGroups(ctx context.Context, req resources.LogGr
 			})
 		}
 
-		if !req.ListAllLogGroups || response.NextToken == nil {
-			return result, response.NextToken, nil
+		nextToken := response.NextToken
+		if nextToken == nil || *nextToken == "" {
+			return result, nil, nil
 		}
-		input.NextToken = response.NextToken
+		// A token we have already sent would restart pagination, so treat it as the end.
+		if _, seen := seenTokens[*nextToken]; seen {
+			return result, nil, nil
+		}
+		// Past the page cap the caller gets the token back and can request the next batch.
+		if !req.ListAllLogGroups || page >= MaxListAllLogGroupsPages {
+			return result, nextToken, nil
+		}
+		seenTokens[*nextToken] = struct{}{}
+		input.NextToken = nextToken
 	}
 }
 

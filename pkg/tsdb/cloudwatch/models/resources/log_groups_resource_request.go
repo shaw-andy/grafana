@@ -8,6 +8,9 @@ import (
 
 const defaultLogGroupLimit = int32(50)
 
+// maxLogGroupLimit is the largest page size DescribeLogGroups accepts.
+const maxLogGroupLimit = int32(50)
+
 type LogGroupsRequest struct {
 	ResourceRequest
 	Limit                                   int32
@@ -51,7 +54,7 @@ func getLimit(limit string) int32 {
 	logGroupLimit := defaultLogGroupLimit
 	intLimit, err := strconv.ParseInt(limit, 10, 32)
 	if err == nil && intLimit > 0 {
-		logGroupLimit = int32(intLimit)
+		logGroupLimit = int32(min(intLimit, int64(maxLogGroupLimit)))
 	}
 	return logGroupLimit
 }
