@@ -151,7 +151,7 @@ function buildFilteredTable(data: FlameGraphDataContainer, matchedLabels?: Set<s
     const level = data.getLevel(i);
 
     // Maintain call stack based on level changes
-    while (callStack.length > level) {
+    while (callStack.length > 0 && callStack.length > level) {
       callStack.pop();
     }
 
