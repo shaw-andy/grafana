@@ -119,6 +119,11 @@ export function createVisualizationColors(
       return realColor;
     }
 
+    // Callers drop the result straight into CSS and SVG paint, where a value such as url(...) makes the browser fetch it.
+    if (!isColorToken(colorName)) {
+      return FALLBACK_COLOR;
+    }
+
     if (colorName[0] === '#') {
       return colorName;
     }
@@ -141,6 +146,24 @@ export function createVisualizationColors(
     palette,
     getColorByName,
   };
+}
+
+const hexColorToken = /^#[0-9a-f]{3,8}$/i;
+const functionColorToken = /^(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(\s*[\w\s.,%/+-]*\)$/i;
+const namedColorToken = /^[a-z][a-z0-9-]*$/i;
+
+/**
+ * True when the value is a single color: a hex code, a color function such as rgb() or hsl(), or a color name.
+ * Anything else, such as url(...), quotes or several space separated values, is rejected.
+ *
+ * @internal
+ */
+export function isColorToken(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const color = value.trim();
+  return hexColorToken.test(color) || functionColorToken.test(color) || namedColorToken.test(color);
 }
 
 function getDarkHues(): ThemeVizHue[] {
