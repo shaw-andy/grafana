@@ -292,13 +292,17 @@ func (h RemoteLokiBackend) merge(res []lokiclient.Stream, folderUIDToFilter []st
 		if minElStreamIdx == -1 {
 			break
 		}
-		entryBytes := []byte(minEl.V)
 		var entry LokiEntry
-		err := json.Unmarshal(entryBytes, &entry)
+		err := json.Unmarshal([]byte(minEl.V), &entry)
 		if err != nil {
 			h.log.Warn("failed to unmarshal entry, continuing", "err", err, "entry", minEl.V)
 			pointers[minElStreamIdx]++
 			continue
+		}
+		// Anything that can push to Loki can write this line, and a null or missing "labels" field
+		// still unmarshals. Clients expect an object, so serve the parsed entry instead of the raw line.
+		if entry.InstanceLabels == nil {
+			entry.InstanceLabels = map[string]string{}
 		}
 		// Append the minimum element to the merged slice and move the pointer.
 		tsNano := minEl.T.UnixNano()
@@ -310,7 +314,11 @@ func (h RemoteLokiBackend) merge(res []lokiclient.Stream, folderUIDToFilter []st
 			pointers[minElStreamIdx]++
 			continue
 		}
-		queryResult.AddRowRaw(time.Unix(0, tsNano), entryBytes, lblsJson)
+		if err := queryResult.AddRow(time.Unix(0, tsNano), entry, lblsJson); err != nil {
+			h.log.Warn("failed to serialize entry, continuing", "err", err, "entry", minEl.V)
+			pointers[minElStreamIdx]++
+			continue
+		}
 		pointers[minElStreamIdx]++
 	}
 	return queryResult.ToFrame(), nil

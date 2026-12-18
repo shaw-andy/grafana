@@ -61,7 +61,13 @@ export function historyDataFrameToLogRecords(stateHistory?: DataFrameJSON): LogR
     if (!isLine(line)) {
       return acc;
     }
-    acc.push({ timestamp, line });
+    // Lines come from the history backend (e.g. Loki) and are not guaranteed to carry a labels object,
+    // while every consumer groups and filters instances by Object.entries(labels).
+    const labels: unknown = line.labels ?? {};
+    if (!isLabels(labels)) {
+      return acc;
+    }
+    acc.push({ timestamp, line: { ...line, labels } });
     return acc;
   }, []);
 
@@ -74,4 +80,13 @@ function isNumbers(value: unknown[]): value is number[] {
 
 function isLine(value: unknown): value is Line {
   return typeof value === 'object' && value !== null && 'current' in value && 'previous' in value;
+}
+
+function isLabels(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((v) => typeof v === 'string')
+  );
 }
