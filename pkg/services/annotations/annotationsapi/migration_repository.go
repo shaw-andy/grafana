@@ -10,6 +10,8 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/grafana/grafana/pkg/api/dtos"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/services/annotations"
@@ -75,13 +77,40 @@ func (r *migrationRepository) Find(ctx context.Context, query *annotations.ItemQ
 	))
 	defer span.End()
 
+	var items []*annotations.ItemDTO
+	var err error
 	switch {
 	case isAlertQuery(query):
-		return r.legacy.Find(ctx, query) // alerts live only in legacy
+		items, err = r.legacy.Find(ctx, query) // alerts live only in legacy
 	case query.AnnotationID != 0:
-		return r.findByID(ctx, query) // one specific annotation
+		items, err = r.findByID(ctx, query) // one specific annotation
 	default:
-		return r.search(ctx, query) // filtered search
+		items, err = r.search(ctx, query) // filtered search
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	r.hideHiddenAuthors(items, query.SignedInUser)
+	return items, nil
+}
+
+// hideHiddenAuthors strips the author from annotations created by users listed in
+// hidden_users, unless the requester is allowed to see them.
+func (r *migrationRepository) hideHiddenAuthors(items []*annotations.ItemDTO, requester identity.Requester) {
+	for _, item := range items {
+		if item == nil || item.Login == "" {
+			continue
+		}
+		if requester == nil {
+			if _, hidden := r.cfg.HiddenUsers[item.Login]; hidden {
+				item.HideAuthor()
+			}
+			continue
+		}
+		if dtos.IsHiddenUser(item.Login, requester, r.cfg) {
+			item.HideAuthor()
+		}
 	}
 }
 

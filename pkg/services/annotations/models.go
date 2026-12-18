@@ -137,6 +137,15 @@ type ItemDTO struct {
 	Data         *simplejson.Json `json:"data,omitempty"`
 }
 
+// HideAuthor removes every field that identifies the user who created the annotation.
+func (i *ItemDTO) HideAuthor() {
+	i.UserID = 0
+	i.UserUID = ""
+	i.Login = ""
+	i.Email = ""
+	i.AvatarURL = ""
+}
+
 type SortedItems []*ItemDTO
 
 // sort annotations in descending order by end time, then by start time
