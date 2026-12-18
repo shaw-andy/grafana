@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -34,6 +35,13 @@ import (
 
 // ErrNoBranches is returned when a repository has no branches (e.g., a completely empty repository).
 var ErrNoBranches = errors.New("no branches found in repository")
+
+// ErrDefaultBranchUnresolved is returned when the remote HEAD cannot be read or
+// does not point to a branch, so the branch must be configured explicitly.
+var ErrDefaultBranchUnresolved = errors.New("could not determine the default branch from the remote HEAD; set the branch explicitly")
+
+// maxHEADResponseBytes bounds the ls-refs response read for the HEAD symref.
+const maxHEADResponseBytes = 64 * 1024
 
 type RepositoryConfig struct {
 	URL              string
@@ -123,59 +131,101 @@ func (r *gitRepository) GetCurrentBranch() string {
 	return r.gitConfig.Branch
 }
 
+// GetDefaultBranch returns the branch the remote HEAD points to. Branch names
+// are never used to guess the default: anyone who can push a branch could
+// otherwise choose which contents get synced.
 func (r *gitRepository) GetDefaultBranch(ctx context.Context) (string, error) {
 	ctx, logger := r.withGitContext(ctx, "")
 	logger.Info("get default branch")
 
-	// Get all refs to find the default branch
 	refs, err := r.client.ListRefs(ctx)
 	if err != nil {
 		return "", fmt.Errorf("list refs: %w", err)
 	}
 
-	var hasMain, hasMaster bool
-	var firstBranch string
-
-	// Single pass through refs to find main, master, or first branch alphabetically
+	hasBranches := false
 	for _, ref := range refs {
-		if !strings.HasPrefix(ref.Name, "refs/heads/") {
-			continue
-		}
-
-		branchName := strings.TrimPrefix(ref.Name, "refs/heads/")
-
-		// Check for main or master
-		switch branchName {
-		case "main":
-			hasMain = true
-		case "master":
-			hasMaster = true
-		}
-
-		// Track first branch alphabetically as fallback
-		if firstBranch == "" || branchName < firstBranch {
-			firstBranch = branchName
+		if strings.HasPrefix(ref.Name, "refs/heads/") {
+			hasBranches = true
+			break
 		}
 	}
-
-	// No branches found
-	if firstBranch == "" {
+	if !hasBranches {
 		return "", ErrNoBranches
 	}
 
-	// Prefer main, then master, then first branch alphabetically
-	if hasMain {
-		return "main", nil
+	branch, err := r.remoteHEADBranch(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read remote HEAD: %w", err)
 	}
-	if hasMaster {
-		return "master", nil
+	if branch == "" {
+		return "", ErrDefaultBranchUnresolved
 	}
 
-	// If neither main nor master exists, return the first branch alphabetically.
-	// This provides deterministic behavior when working with repositories that use
-	// non-standard default branch names (e.g., "develop", "trunk", custom names).
-	// Users can always change the branch afterward or specify it directly in the repository configuration.
-	return firstBranch, nil
+	return branch, nil
+}
+
+// uploadPacker is implemented by the nanogit HTTP client, which embeds the raw
+// protocol client; nanogit.Client does not expose the HEAD symref itself.
+type uploadPacker interface {
+	UploadPack(ctx context.Context, data io.Reader) (io.ReadCloser, error)
+}
+
+// remoteHEADBranch asks the server where HEAD points using a protocol v2
+// ls-refs request with the symrefs argument. It returns "" when HEAD cannot be
+// queried, is not advertised (unborn), or does not point to a branch.
+func (r *gitRepository) remoteHEADBranch(ctx context.Context) (string, error) {
+	up, ok := r.client.(uploadPacker)
+	if !ok {
+		return "", nil
+	}
+
+	req, err := protocol.FormatPacks(
+		protocol.PackLine("command=ls-refs\n"),
+		protocol.PackLine("object-format=sha1\n"),
+		protocol.DelimeterPacket,
+		protocol.PackLine("symrefs\n"),
+		protocol.PackLine("ref-prefix HEAD\n"),
+		protocol.FlushPacket,
+	)
+	if err != nil {
+		return "", fmt.Errorf("format ls-refs request: %w", err)
+	}
+
+	body, err := up.UploadPack(ctx, bytes.NewReader(req))
+	if err != nil {
+		return "", fmt.Errorf("ls-refs HEAD: %w", mapNanogitError(err))
+	}
+	defer func() { _ = body.Close() }()
+
+	parser := protocol.NewParser(io.LimitReader(body, maxHEADResponseBytes))
+	for {
+		line, err := parser.Next()
+		if errors.Is(err, io.EOF) {
+			return "", nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("parse ls-refs HEAD response: %w", err)
+		}
+
+		// Each line is "<oid> <refname> [attribute ...]".
+		fields := strings.Fields(string(line))
+		if len(fields) < 2 || fields[1] != "HEAD" {
+			continue
+		}
+		for _, attr := range fields[2:] {
+			target, ok := strings.CutPrefix(attr, "symref-target:")
+			if !ok {
+				continue
+			}
+			branch, ok := strings.CutPrefix(target, "refs/heads/")
+			if !ok || !IsValidGitBranchName(branch) {
+				return "", nil
+			}
+			return branch, nil
+		}
+		return "", nil
+	}
 }
 
 func (r *gitRepository) Config() *provisioning.Repository {
@@ -226,6 +276,17 @@ func (r *gitRepository) Test(ctx context.Context) (*provisioning.TestResults, er
 						Type:   metav1.CauseTypeFieldValueInvalid,
 						Field:  field.NewPath("spec", t, "branch").String(),
 						Detail: "repository has no branches; push at least one commit before configuring sync",
+					}},
+				}, nil
+			}
+			if errors.Is(err, ErrDefaultBranchUnresolved) {
+				return &provisioning.TestResults{
+					Code:    http.StatusBadRequest,
+					Success: false,
+					Errors: []provisioning.ErrorDetails{{
+						Type:   metav1.CauseTypeFieldValueInvalid,
+						Field:  field.NewPath("spec", t, "branch").String(),
+						Detail: ErrDefaultBranchUnresolved.Error(),
 					}},
 				}, nil
 			}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -251,10 +252,12 @@ func TestGitRepository_Test(t *testing.T) {
 	tests := []struct {
 		name        string
 		setupMock   func(*mocks.FakeClient)
+		remoteHEAD  string
 		gitConfig   RepositoryConfig
 		workflows   []provisioning.Workflow
 		wantResults *provisioning.TestResults
 		wantError   error
+		wantRef     string
 	}{
 		{
 			name: "success - all checks pass",
@@ -436,9 +439,8 @@ func TestGitRepository_Test(t *testing.T) {
 			wantError: nil,
 		},
 		{
-			name: "success - empty branch uses default branch (main)",
+			name: "success - empty branch uses remote HEAD (main)",
 			setupMock: func(mockClient *mocks.FakeClient) {
-				// Mock ListRefs for GetDefaultBranch
 				mockClient.ListRefsReturns([]nanogit.Ref{
 					{Name: "refs/heads/main", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
 					{Name: "refs/heads/develop", Hash: hash.MustFromHex("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")},
@@ -450,6 +452,7 @@ func TestGitRepository_Test(t *testing.T) {
 					Hash: hash.Hash{},
 				}, nil)
 			},
+			remoteHEAD: "refs/heads/main",
 			gitConfig: RepositoryConfig{
 				Branch: "", // Empty branch should trigger GetDefaultBranch
 			},
@@ -459,22 +462,25 @@ func TestGitRepository_Test(t *testing.T) {
 				Code:    http.StatusOK,
 			},
 			wantError: nil,
+			wantRef:   "refs/heads/main",
 		},
 		{
-			name: "success - empty branch uses default branch (master)",
+			name: "success - empty branch uses remote HEAD over main, master and alphabetical branches",
 			setupMock: func(mockClient *mocks.FakeClient) {
-				// Mock ListRefs for GetDefaultBranch - no main, but master exists
 				mockClient.ListRefsReturns([]nanogit.Ref{
+					{Name: "refs/heads/0", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
+					{Name: "refs/heads/main", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
 					{Name: "refs/heads/master", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
 					{Name: "refs/heads/develop", Hash: hash.MustFromHex("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")},
 				}, nil)
 				mockClient.CanReadReturns(true, nil)
 				mockClient.RepoExistsReturns(true, nil)
 				mockClient.GetRefReturns(nanogit.Ref{
-					Name: "refs/heads/master",
+					Name: "refs/heads/develop",
 					Hash: hash.Hash{},
 				}, nil)
 			},
+			remoteHEAD: "refs/heads/develop",
 			gitConfig: RepositoryConfig{
 				Branch: "", // Empty branch should trigger GetDefaultBranch
 			},
@@ -484,30 +490,29 @@ func TestGitRepository_Test(t *testing.T) {
 				Code:    http.StatusOK,
 			},
 			wantError: nil,
+			wantRef:   "refs/heads/develop",
 		},
 		{
-			name: "success - empty branch uses first branch alphabetically",
+			name: "failure - empty branch and remote HEAD cannot be resolved",
 			setupMock: func(mockClient *mocks.FakeClient) {
-				// Mock ListRefs for GetDefaultBranch - no main or master
 				mockClient.ListRefsReturns([]nanogit.Ref{
 					{Name: "refs/heads/feature", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
-					{Name: "refs/heads/develop", Hash: hash.MustFromHex("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")},
 					{Name: "refs/heads/alpha", Hash: hash.MustFromHex("c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4")},
-				}, nil)
-				mockClient.CanReadReturns(true, nil)
-				mockClient.RepoExistsReturns(true, nil)
-				mockClient.GetRefReturns(nanogit.Ref{
-					Name: "refs/heads/alpha",
-					Hash: hash.Hash{},
 				}, nil)
 			},
 			gitConfig: RepositoryConfig{
 				Branch: "", // Empty branch should trigger GetDefaultBranch
 			},
 			wantResults: &provisioning.TestResults{
-				Success: true,
-				Errors:  nil,
-				Code:    http.StatusOK,
+				Success: false,
+				Errors: []provisioning.ErrorDetails{
+					{
+						Type:   metav1.CauseTypeFieldValueInvalid,
+						Field:  field.NewPath("spec", "test_type", "branch").String(),
+						Detail: "could not determine the default branch from the remote HEAD; set the branch explicitly",
+					},
+				},
+				Code: http.StatusBadRequest,
 			},
 			wantError: nil,
 		},
@@ -838,8 +843,16 @@ func TestGitRepository_Test(t *testing.T) {
 			mockClient := &mocks.FakeClient{}
 			tt.setupMock(mockClient)
 
+			var gitClient nanogit.Client = mockClient
+			if tt.remoteHEAD != "" {
+				gitClient = &headClient{
+					FakeClient: mockClient,
+					response:   lsRefsResponse(t, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2 HEAD symref-target:"+tt.remoteHEAD),
+				}
+			}
+
 			gitRepo := &gitRepository{
-				client:    mockClient,
+				client:    gitClient,
 				gitConfig: tt.gitConfig,
 				config: &provisioning.Repository{
 					Spec: provisioning.RepositorySpec{
@@ -874,7 +887,9 @@ func TestGitRepository_Test(t *testing.T) {
 					_, ref := mockClient.GetRefArgsForCall(0)
 					// When branch is empty, GetDefaultBranch is called which sets the branch
 					// In that case, we just verify the format but not the exact branch name
-					if tt.gitConfig.Branch == "" {
+					if tt.wantRef != "" {
+						require.Equal(t, tt.wantRef, ref, "GetRef should be called with the remote HEAD branch")
+					} else if tt.gitConfig.Branch == "" {
 						require.True(t, strings.HasPrefix(ref, "refs/heads/"), "GetRef should be called with correct branch reference format")
 					} else {
 						require.Equal(t, "refs/heads/"+tt.gitConfig.Branch, ref, "GetRef should be called with correct branch reference")
@@ -5034,71 +5049,146 @@ func TestGitRepository_Move_ErrorConditions(t *testing.T) {
 	}
 }
 
+// headClient adds the raw UploadPack call that the nanogit HTTP client exposes
+// and GetDefaultBranch uses to read the remote HEAD symref.
+type headClient struct {
+	*mocks.FakeClient
+	response []byte
+	err      error
+	requests [][]byte
+}
+
+func (c *headClient) UploadPack(_ context.Context, data io.Reader) (io.ReadCloser, error) {
+	body, err := io.ReadAll(data)
+	if err != nil {
+		return nil, err
+	}
+	c.requests = append(c.requests, body)
+	if c.err != nil {
+		return nil, c.err
+	}
+	return io.NopCloser(bytes.NewReader(c.response)), nil
+}
+
+func lsRefsResponse(t *testing.T, lines ...string) []byte {
+	t.Helper()
+	packs := make([]protocol.Pack, 0, len(lines)+1)
+	for _, line := range lines {
+		packs = append(packs, protocol.PackLine(line+"\n"))
+	}
+	packs = append(packs, protocol.FlushPacket)
+	out, err := protocol.FormatPacks(packs...)
+	require.NoError(t, err)
+	return out
+}
+
 func TestGitRepository_GetDefaultBranch(t *testing.T) {
+	const oid = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	allBranches := []nanogit.Ref{
+		{Name: "refs/heads/0", Hash: hash.MustFromHex(oid)},
+		{Name: "refs/heads/main", Hash: hash.MustFromHex(oid)},
+		{Name: "refs/heads/master", Hash: hash.MustFromHex(oid)},
+		{Name: "refs/heads/develop", Hash: hash.MustFromHex("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")},
+	}
+
 	tests := []struct {
 		name           string
 		setupMock      func(*mocks.FakeClient)
+		noUploadPack   bool
+		headResponse   []string
+		headErr        error
 		expectedBranch string
 		wantError      bool
+		errorIs        error
 		errorContains  string
+		wantHEADQuery  bool
 	}{
 		{
-			name: "returns main when main branch exists",
+			name: "returns the remote HEAD branch even when main, master and earlier names exist",
 			setupMock: func(mockClient *mocks.FakeClient) {
-				mockClient.ListRefsReturns([]nanogit.Ref{
-					{Name: "refs/heads/main", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
-					{Name: "refs/heads/develop", Hash: hash.MustFromHex("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")},
-					{Name: "refs/heads/feature", Hash: hash.MustFromHex("c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4")},
-				}, nil)
+				mockClient.ListRefsReturns(allBranches, nil)
 			},
+			headResponse:   []string{oid + " HEAD symref-target:refs/heads/develop"},
+			expectedBranch: "develop",
+			wantHEADQuery:  true,
+		},
+		{
+			name: "returns main when the remote HEAD points to main",
+			setupMock: func(mockClient *mocks.FakeClient) {
+				mockClient.ListRefsReturns(allBranches, nil)
+			},
+			headResponse:   []string{oid + " HEAD symref-target:refs/heads/main"},
 			expectedBranch: "main",
-			wantError:      false,
+			wantHEADQuery:  true,
 		},
 		{
-			name: "returns master when master exists but main does not",
+			name: "returns error when the remote does not advertise HEAD",
 			setupMock: func(mockClient *mocks.FakeClient) {
-				mockClient.ListRefsReturns([]nanogit.Ref{
-					{Name: "refs/heads/master", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
-					{Name: "refs/heads/develop", Hash: hash.MustFromHex("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")},
-					{Name: "refs/heads/feature", Hash: hash.MustFromHex("c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4")},
-				}, nil)
+				mockClient.ListRefsReturns(allBranches, nil)
 			},
-			expectedBranch: "master",
-			wantError:      false,
+			headResponse:  nil,
+			wantError:     true,
+			errorIs:       ErrDefaultBranchUnresolved,
+			wantHEADQuery: true,
 		},
 		{
-			name: "prefers main over master when both exist",
+			name: "returns error when the remote HEAD is detached",
 			setupMock: func(mockClient *mocks.FakeClient) {
-				mockClient.ListRefsReturns([]nanogit.Ref{
-					{Name: "refs/heads/master", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
-					{Name: "refs/heads/main", Hash: hash.MustFromHex("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")},
-					{Name: "refs/heads/develop", Hash: hash.MustFromHex("c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4")},
-				}, nil)
+				mockClient.ListRefsReturns(allBranches, nil)
 			},
-			expectedBranch: "main",
-			wantError:      false,
+			headResponse:  []string{oid + " HEAD"},
+			wantError:     true,
+			errorIs:       ErrDefaultBranchUnresolved,
+			wantHEADQuery: true,
 		},
 		{
-			name: "returns first branch alphabetically when neither main nor master exists",
+			name: "returns error when the remote HEAD does not point to a branch",
 			setupMock: func(mockClient *mocks.FakeClient) {
-				mockClient.ListRefsReturns([]nanogit.Ref{
-					{Name: "refs/heads/feature", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
-					{Name: "refs/heads/develop", Hash: hash.MustFromHex("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")},
-					{Name: "refs/heads/alpha", Hash: hash.MustFromHex("c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4")},
-				}, nil)
+				mockClient.ListRefsReturns(allBranches, nil)
 			},
-			expectedBranch: "alpha",
-			wantError:      false,
+			headResponse:  []string{oid + " HEAD symref-target:refs/tags/v1.0"},
+			wantError:     true,
+			errorIs:       ErrDefaultBranchUnresolved,
+			wantHEADQuery: true,
+		},
+		{
+			name: "ignores refs other than HEAD in the response",
+			setupMock: func(mockClient *mocks.FakeClient) {
+				mockClient.ListRefsReturns(allBranches, nil)
+			},
+			headResponse:  []string{oid + " HEADS symref-target:refs/heads/0"},
+			wantError:     true,
+			errorIs:       ErrDefaultBranchUnresolved,
+			wantHEADQuery: true,
+		},
+		{
+			name: "returns error when the client cannot query the remote HEAD",
+			setupMock: func(mockClient *mocks.FakeClient) {
+				mockClient.ListRefsReturns(allBranches, nil)
+			},
+			noUploadPack: true,
+			wantError:    true,
+			errorIs:      ErrDefaultBranchUnresolved,
+		},
+		{
+			name: "returns transport errors from the HEAD query",
+			setupMock: func(mockClient *mocks.FakeClient) {
+				mockClient.ListRefsReturns(allBranches, nil)
+			},
+			headErr:       errors.New("network error"),
+			wantError:     true,
+			errorContains: "read remote HEAD",
+			wantHEADQuery: true,
 		},
 		{
 			name: "returns error when no branches exist",
 			setupMock: func(mockClient *mocks.FakeClient) {
 				mockClient.ListRefsReturns([]nanogit.Ref{
-					{Name: "refs/tags/v1.0", Hash: hash.MustFromHex("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")},
+					{Name: "refs/tags/v1.0", Hash: hash.MustFromHex(oid)},
 				}, nil)
 			},
-			wantError:     true,
-			errorContains: "no branches found",
+			wantError: true,
+			errorIs:   ErrNoBranches,
 		},
 		{
 			name: "returns error when ListRefs fails",
@@ -5115,8 +5205,18 @@ func TestGitRepository_GetDefaultBranch(t *testing.T) {
 			mockClient := &mocks.FakeClient{}
 			tt.setupMock(mockClient)
 
+			hc := &headClient{
+				FakeClient: mockClient,
+				response:   lsRefsResponse(t, tt.headResponse...),
+				err:        tt.headErr,
+			}
+			var gitClient nanogit.Client = hc
+			if tt.noUploadPack {
+				gitClient = mockClient
+			}
+
 			gitRepo := &gitRepository{
-				client: mockClient,
+				client: gitClient,
 				gitConfig: RepositoryConfig{
 					URL: "https://git.example.com/owner/repo.git",
 				},
@@ -5134,10 +5234,26 @@ func TestGitRepository_GetDefaultBranch(t *testing.T) {
 
 			if tt.wantError {
 				require.Error(t, err)
+				require.Empty(t, branch)
+				if tt.errorIs != nil {
+					require.ErrorIs(t, err, tt.errorIs)
+				} else {
+					require.NotErrorIs(t, err, ErrDefaultBranchUnresolved)
+				}
 				require.Contains(t, err.Error(), tt.errorContains)
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, tt.expectedBranch, branch)
+			}
+
+			if tt.wantHEADQuery {
+				require.Len(t, hc.requests, 1)
+				req := string(hc.requests[0])
+				require.Contains(t, req, "command=ls-refs\n")
+				require.Contains(t, req, "symrefs\n")
+				require.Contains(t, req, "ref-prefix HEAD\n")
+			} else {
+				require.Empty(t, hc.requests)
 			}
 		})
 	}
