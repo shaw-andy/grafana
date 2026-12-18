@@ -2,8 +2,9 @@ import { locationUtil, store, type TimeRange } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { config, locationService } from '@grafana/runtime';
 import { type Panel } from '@grafana/schema';
+import { contextSrv } from 'app/core/services/context_srv';
 import { DASHBOARD_SCHEMA_VERSION } from 'app/features/dashboard/state/DashboardMigrator';
-import { DASHBOARD_FROM_LS_KEY, type DashboardDTO } from 'app/types/dashboard';
+import { DASHBOARD_FROM_LS_KEY, type DashboardFromLocalStorageDTO } from 'app/types/dashboard';
 
 enum GenericError {
   UNKNOWN = 'unknown-error',
@@ -37,7 +38,8 @@ export function addToDashboard({
   timeRange,
   options,
 }: AddPanelToDashboardOptions): SubmissionError | undefined {
-  let dto: DashboardDTO = {
+  let dto: DashboardFromLocalStorageDTO = {
+    userId: contextSrv.user.id,
     meta: {},
     dashboard: {
       title: '',

@@ -139,6 +139,14 @@ export interface DashboardState {
 
 export const DASHBOARD_FROM_LS_KEY = 'DASHBOARD_FROM_LS_KEY';
 
+/**
+ * localStorage is shared by everyone using the browser, so the entry records which
+ * user wrote it and must only be applied for that same user.
+ */
+export interface DashboardFromLocalStorageDTO extends DashboardDTO {
+  userId: number;
+}
+
 export function isRedirectResponse<T extends object>(
   dto: T | HomeDashboardRedirectDTO
 ): dto is HomeDashboardRedirectDTO {
