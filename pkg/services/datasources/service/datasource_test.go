@@ -123,6 +123,24 @@ func TestIntegrationService_AddDataSource(t *testing.T) {
 		require.EqualError(t, err, "[datasource.urlInvalid] max length is 255")
 	})
 
+	t.Run("should fail if the datasource type is not a single path segment", func(t *testing.T) {
+		for _, typ := range []string{"..", ".", "../../logout?", `..\..\logout?`, "a/b", "a?b", "a#b", "%2e%2e", "a\tb"} {
+			dsService := initDSService(t)
+			dsService.pluginStore = &pluginstore.FakePluginStore{}
+
+			_, err := dsService.AddDataSource(context.Background(), &datasources.AddDataSourceCommand{
+				OrgID: 1,
+				Name:  "test",
+				Type:  typ,
+			})
+			require.ErrorIs(t, err, datasources.ErrDataSourceTypeInvalid, "type %q", typ)
+
+			stored, err := dsService.GetDataSources(context.Background(), &datasources.GetDataSourcesQuery{OrgID: 1})
+			require.NoError(t, err)
+			require.Empty(t, stored, "type %q", typ)
+		}
+	})
+
 	t.Run("should fail if the datasource managed permissions fail", func(t *testing.T) {
 		dsService := initDSService(t)
 		enableRBACManagedPermissions(t, dsService.cfg)
@@ -419,6 +437,17 @@ func TestIntegrationService_UpdateDataSource(t *testing.T) {
 
 		_, err = dsService.UpdateDataSource(context.Background(), cmd)
 		require.EqualError(t, err, "[datasource.urlInvalid] max length is 255")
+
+		cmd = &datasources.UpdateDataSourceCommand{
+			ID:    ds.ID,
+			UID:   ds.UID,
+			OrgID: 1,
+			Name:  "test",
+			Type:  "../../logout?",
+		}
+
+		_, err = dsService.UpdateDataSource(context.Background(), cmd)
+		require.ErrorIs(t, err, datasources.ErrDataSourceTypeInvalid)
 	})
 
 	t.Run("should return no error if updated datasource", func(t *testing.T) {
