@@ -1,6 +1,7 @@
 import { css } from '@emotion/css';
 import { useRef } from 'react';
 import * as React from 'react';
+import tinycolor from 'tinycolor2';
 
 import { type GrafanaTheme2 } from '@grafana/data';
 import { t, Trans } from '@grafana/i18n';
@@ -63,9 +64,8 @@ export const ResourcePicker = (props: Props) => {
     sanitizedSrc = getPublicOrAbsoluteUrl(value);
   }
 
-  const colorStyle = color && {
-    fill: theme.visualization.getColorByName(color),
-  };
+  const fill = getIconFill(theme, color);
+  const colorStyle = fill ? { fill } : undefined;
 
   const renderSmallResourcePicker = () => {
     if (value && sanitizedSrc) {
@@ -141,6 +141,17 @@ export const ResourcePicker = (props: Props) => {
     </PopoverController>
   );
 };
+
+// The color comes from saved panel config and getColorByName passes unknown strings through, so a
+// value such as url(...) would make the browser fetch that address when painting the SVG.
+// Only a parsed color, re-serialized as rgb()/rgba(), may reach the fill.
+function getIconFill(theme: GrafanaTheme2, color?: string): string | undefined {
+  if (!color) {
+    return undefined;
+  }
+  const parsed = tinycolor(theme.visualization.getColorByName(color));
+  return parsed.isValid() ? parsed.toRgbString() : undefined;
+}
 
 // strip the SVG off icons in the icons folder
 function getDisplayName(src?: string, name?: string): string | undefined {
