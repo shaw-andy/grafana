@@ -71,12 +71,22 @@ func (hs *HTTPServer) GetAnnotations(c *contextmodel.ReqContext) response.Respon
 	}
 
 	for _, item := range items {
-		if item.Email != "" {
-			item.AvatarURL = dtos.GetGravatarUrl(hs.Cfg, item.Email)
-		}
+		hs.setAnnotationAuthor(item, c.SignedInUser)
 	}
 
 	return response.JSON(http.StatusOK, items)
+}
+
+// setAnnotationAuthor fills in the author's avatar, or strips the author entirely when
+// the author is listed in hidden_users and the requester may not see them.
+func (hs *HTTPServer) setAnnotationAuthor(item *annotations.ItemDTO, requester identity.Requester) {
+	if dtos.IsHiddenUser(item.Login, requester, hs.Cfg) {
+		item.HideAuthor()
+		return
+	}
+	if item.Email != "" {
+		item.AvatarURL = dtos.GetGravatarUrl(hs.Cfg, item.Email)
+	}
 }
 
 type AnnotationError struct {
@@ -427,9 +437,7 @@ func (hs *HTTPServer) GetAnnotationByID(c *contextmodel.ReqContext) response.Res
 		return resp
 	}
 
-	if annotation.Email != "" {
-		annotation.AvatarURL = dtos.GetGravatarUrl(hs.Cfg, annotation.Email)
-	}
+	hs.setAnnotationAuthor(annotation, c.SignedInUser)
 
 	return response.JSON(http.StatusOK, annotation)
 }
