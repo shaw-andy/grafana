@@ -281,6 +281,43 @@ describe('TooltipPlugin2', () => {
 
       windowOpen.mockRestore();
     });
+
+    it.each(['/logout', '/profile/switch-org/2'])(
+      'oneClick does not navigate to session action %s and pins the tooltip instead',
+      async (href) => {
+        const windowOpen = jest.spyOn(window, 'open').mockImplementation(() => null);
+
+        const getDataLinks = jest.fn(() => [
+          {
+            href,
+            title: 'One-click link',
+            target: '_self' as const,
+            origin: {},
+            oneClick: true,
+          },
+        ]);
+
+        const { setSeriesCallback, initCallback, mockUPlot, setLegendCallback } = setUp(undefined, {
+          getDataLinks,
+          render: renderFirstDataLinkTitle,
+        });
+
+        await act(async () => {
+          initCallback(mockUPlot);
+          setLegendCallback(mockUPlot);
+          setSeriesCallback(mockUPlot, 1);
+        });
+
+        await act(async () => {
+          mockUPlot.over.dispatchEvent(new MouseEvent('click'));
+        });
+
+        expect(windowOpen).not.toHaveBeenCalled();
+        expect(await screen.findByRole('button', { name: 'Close' })).toBeInTheDocument();
+
+        windowOpen.mockRestore();
+      }
+    );
   });
 
   describe('setCursor', () => {

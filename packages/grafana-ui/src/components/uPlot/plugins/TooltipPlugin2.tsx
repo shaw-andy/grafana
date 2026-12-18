@@ -4,7 +4,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import type uPlot from 'uplot';
 
-import { type GrafanaTheme2, type LinkModel } from '@grafana/data';
+import { type GrafanaTheme2, type LinkModel, locationUtil } from '@grafana/data';
 import { DashboardCursorSync } from '@grafana/schema';
 
 import { useStyles2 } from '../../../themes/ThemeContext';
@@ -392,7 +392,9 @@ export const TooltipPlugin2 = ({
           else if (_isHovering && !_isPinned && closestSeriesIdx != null) {
             dataLinks = getLinksRef.current(closestSeriesIdx, seriesIdxs[closestSeriesIdx]!);
             adHocFilters = getAdHocFiltersRef.current(closestSeriesIdx, seriesIdxs[closestSeriesIdx]!);
-            const oneClickLink = dataLinks.find((dataLink) => dataLink.oneClick === true);
+            const oneClickLink = dataLinks.find(
+              (dataLink) => dataLink.oneClick === true && !locationUtil.isSessionActionUrl(dataLink.href)
+            );
 
             if (oneClickLink != null) {
               window.open(oneClickLink.href, oneClickLink.target ?? '_self');
