@@ -16,7 +16,7 @@ import { type HistoryListResponse } from '../types';
 import { getRemoteConfig } from '../utils/git';
 import { formatTimestamp } from '../utils/time';
 
-import { isFileHistorySupported } from './utils';
+import { encodeFilePath, encodePathSegment, isFileHistorySupported } from './utils';
 
 export default function FileHistoryPage() {
   const params = useParams();
@@ -25,14 +25,27 @@ export default function FileHistoryPage() {
   const [urlParams] = useUrlParams();
   const repoType = urlParams.get('repo_type');
   const historyNotSupported = !isFileHistorySupported(repoType);
-  const query = useGetRepositoryStatusQuery({ name });
+  const encodedName = encodePathSegment(name);
+  const encodedPath = encodeFilePath(path);
+  const invalidPath = encodedName === undefined || encodedPath === undefined;
+  const query = useGetRepositoryStatusQuery(encodedName === undefined ? skipToken : { name: encodedName });
   const repoUrl = getRemoteConfig(query.data?.spec)?.url;
-  const history = useGetRepositoryHistoryWithPathQuery(historyNotSupported ? skipToken : { name, path });
-  const notFound = (query.isError && isNotFoundError(query.error)) || historyNotSupported;
+  const history = useGetRepositoryHistoryWithPathQuery(
+    historyNotSupported || encodedName === undefined || encodedPath === undefined
+      ? skipToken
+      : { name: encodedName, path: encodedPath }
+  );
+  const notFound = (query.isError && isNotFoundError(query.error)) || historyNotSupported || invalidPath;
 
-  const notFoundErrorMsg = historyNotSupported
-    ? t('provisioning.file-history-page.history-not-supported', 'File history is not supported for this repository')
-    : t('provisioning.file-history-page.repository-not-found', 'Repository not found');
+  let notFoundErrorMsg = t('provisioning.file-history-page.repository-not-found', 'Repository not found');
+  if (invalidPath) {
+    notFoundErrorMsg = t('provisioning.file-history-page.invalid-path', 'Invalid repository or file path');
+  } else if (historyNotSupported) {
+    notFoundErrorMsg = t(
+      'provisioning.file-history-page.history-not-supported',
+      'File history is not supported for this repository'
+    );
+  }
 
   return (
     <Page
@@ -91,12 +104,19 @@ function HistoryView({ history, path, repo, repoType, repoUrl }: Props) {
     return <Trans i18nKey="provisioning.history-view.not-found">Not found</Trans>;
   }
 
+  const encodedRepo = encodePathSegment(repo);
+  const encodedPath = encodeFilePath(path);
+  const fileUrl =
+    encodedRepo !== undefined && encodedPath !== undefined
+      ? `${PROVISIONING_URL}/${encodedRepo}/file/${encodedPath}`
+      : undefined;
+
   return (
     <Stack direction={'column'}>
       {history.items.map((item) => (
         <Card
           noMargin
-          href={`${PROVISIONING_URL}/${encodeURIComponent(repo)}/file/${path}?${new URLSearchParams({ ref: item.ref }).toString()}`}
+          href={fileUrl && `${fileUrl}?${new URLSearchParams({ ref: item.ref }).toString()}`}
           key={item.ref}
         >
           <Card.Heading>{item.message}</Card.Heading>

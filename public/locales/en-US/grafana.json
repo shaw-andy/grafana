@@ -14372,6 +14372,7 @@
     "file-history-page": {
       "back-to-repositories": "Back to repositories",
       "history-not-supported": "File history is not supported for this repository",
+      "invalid-path": "Invalid repository or file path",
       "repository-config-exists-configuration": "Make sure the repository config exists in the configuration file.",
       "repository-not-found": "Repository not found"
     },
