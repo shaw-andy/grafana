@@ -3,6 +3,7 @@ import { isString } from 'lodash';
 import { type CSSProperties } from 'react';
 
 import { type LinkModel } from '@grafana/data';
+import { isColorToken } from '@grafana/data/internal';
 import { t } from '@grafana/i18n';
 import { type ColorDimensionConfig, type ResourceDimensionConfig, ResourceDimensionMode } from '@grafana/schema';
 import { SanitizedSVG } from 'app/core/components/SVG/SanitizedSVG';
@@ -97,15 +98,20 @@ export const iconItem: CanvasElementItem<IconConfig, IconData> = {
       path = getPublicOrAbsoluteUrl('img/icons/unicons/question-circle.svg');
     }
 
+    // fill and stroke become SVG paint; a url(...) paint would make the viewer's browser request it.
+    const fill = iconConfig?.fill ? dimensionContext.getColor(iconConfig.fill).value() : defaultBgColor;
     const data: IconData = {
       path,
-      fill: iconConfig?.fill ? dimensionContext.getColor(iconConfig.fill).value() : defaultBgColor,
+      fill: isColorToken(fill) ? fill : defaultBgColor,
     };
 
     if (iconConfig?.stroke?.width && iconConfig?.stroke.color) {
       if (iconConfig.stroke.width > 0) {
-        data.stroke = iconConfig.stroke?.width;
-        data.strokeColor = dimensionContext.getColor(iconConfig.stroke.color).value();
+        const strokeColor = dimensionContext.getColor(iconConfig.stroke.color).value();
+        if (isColorToken(strokeColor)) {
+          data.stroke = iconConfig.stroke.width;
+          data.strokeColor = strokeColor;
+        }
       }
     }
 

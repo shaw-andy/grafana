@@ -123,4 +123,5 @@ export { type PluginViewOptionsQuickToggles, type PanelPluginViewOptions } from 
 export { sanitize, sanitizeUrl } from '../text/sanitize';
 
 export { NewThemeOptionsSchema } from '../themes/createTheme';
+export { isColorToken } from '../themes/createVisualizationColors';
 export { createFieldsOrdererAuto } from '../transformations/transformers/order';
