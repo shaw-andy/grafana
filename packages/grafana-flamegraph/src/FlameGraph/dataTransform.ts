@@ -216,13 +216,33 @@ export function getMessageCheckFieldsResult(wrongFields: CheckFieldsResult) {
       .join(', ')}`;
   }
 
+  if (wrongFields.invalidValueFields.length) {
+    return `Data has fields with invalid values: ${wrongFields.invalidValueFields
+      .map((f) => `${f.name} ${f.reason}`)
+      .join(', ')}`;
+  }
+
   return '';
 }
 
 type CheckFieldsResult = {
   wrongTypeFields: Array<{ name: string; expectedTypes: FieldType[]; type: FieldType }>;
   missingFields: string[];
+  invalidValueFields: Array<{ name: string; reason: string }>;
 };
+
+// Levels are used as call stack depths and array indexes, so anything other than a non-negative integer can break
+// the stack walks (a negative level makes them loop forever).
+function hasOnlyValidLevels(field: Field): boolean {
+  const values = field.values;
+  for (let i = 0; i < values.length; i++) {
+    const level = values[i];
+    if (!Number.isInteger(level) || level < 0) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function checkFields(data: DataFrame): CheckFieldsResult | undefined {
   const fields: Array<[string, FieldType[]]> = [
@@ -251,8 +271,19 @@ export function checkFields(data: DataFrame): CheckFieldsResult | undefined {
     return {
       wrongTypeFields,
       missingFields,
+      invalidValueFields: [],
     };
   }
+
+  const levelField = data.fields.find((f) => f.name === 'level')!;
+  if (!hasOnlyValidLevels(levelField)) {
+    return {
+      wrongTypeFields: [],
+      missingFields: [],
+      invalidValueFields: [{ name: 'level', reason: 'must contain only non-negative integers' }],
+    };
+  }
+
   return undefined;
 }
 
