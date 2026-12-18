@@ -363,4 +363,73 @@ describe('locationUtil', () => {
       });
     });
   });
+
+  describe('isSessionActionUrl', () => {
+    const initialize = (appSubUrl: string) =>
+      locationUtil.initialize({
+        config: { appSubUrl } as GrafanaConfig,
+        getVariablesUrlParams: jest.fn(),
+        getTimeRangeForUrl: jest.fn(),
+      });
+
+    describe('when appSubUrl not configured', () => {
+      beforeEach(() => initialize(''));
+
+      test.each([
+        '/logout',
+        '/logout/',
+        '/logout?redirect=x',
+        '/logout#top',
+        '/LOGOUT',
+        '/./logout',
+        '/d/abc/../../logout',
+        '/%6cogout',
+        '/%256cogout',
+        '\\logout',
+        ' /logout',
+        '../logout',
+        'http://www.domain.com:9877/logout',
+        '/profile/switch-org/2',
+        '/profile/switch-org/2?x=1',
+        '/Profile/Switch-Org/2',
+        '/profile/%73witch-org/2',
+        'http://www.domain.com:9877/profile/switch-org/2',
+      ])('rejects %s', (url) => {
+        expect(locationUtil.isSessionActionUrl(url)).toBe(true);
+      });
+
+      test.each([
+        '',
+        undefined,
+        '/d/abc/my-dashboard?orgId=1',
+        '/explore?left=logout',
+        '/d/logout-board',
+        '/profile',
+        'https://other.example/logout',
+        '//other.example/logout',
+        '//logout',
+        'http://www.domain.com:1234/logout',
+      ])('allows %s', (url) => {
+        expect(locationUtil.isSessionActionUrl(url)).toBe(false);
+      });
+    });
+
+    describe('when appSubUrl configured', () => {
+      beforeEach(() => initialize('/grafana'));
+
+      test.each([
+        '/grafana/logout',
+        '/logout',
+        '/grafana/profile/switch-org/2',
+        'http://www.domain.com:9877/grafana/logout',
+        '/grafana//logout',
+      ])('rejects %s', (url) => {
+        expect(locationUtil.isSessionActionUrl(url)).toBe(true);
+      });
+
+      test.each(['/grafana/d/abc/dash', '/grafanalogout', '/grafana/explore'])('allows %s', (url) => {
+        expect(locationUtil.isSessionActionUrl(url)).toBe(false);
+      });
+    });
+  });
 });

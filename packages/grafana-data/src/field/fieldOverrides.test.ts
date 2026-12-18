@@ -1523,6 +1523,41 @@ describe('getLinksSupplier', () => {
     // check that onClick variable replacer has scoped vars bound to it
     expect(replaceSpy.mock.calls[1][1]).toHaveProperty('foo', { text: 'bar', value: 'bar' });
   });
+
+  it.each([
+    { appSubUrl: '', url: '/logout' },
+    { appSubUrl: '/grafana', url: '/logout' },
+    { appSubUrl: '', url: '/profile/switch-org/2' },
+    { appSubUrl: '', url: '/${path}' },
+  ])('drops links that would change the session ($appSubUrl$url)', ({ appSubUrl, url }) => {
+    locationUtil.initialize({
+      config: { appSubUrl } as GrafanaConfig,
+      getVariablesUrlParams: () => ({}),
+      getTimeRangeForUrl: () => ({ from: 'now-7d', to: 'now' }),
+    });
+
+    const f0 = createDataFrame({
+      name: 'A',
+      fields: [
+        {
+          name: 'message',
+          type: FieldType.string,
+          values: [10, 20],
+          config: {
+            links: [
+              { url, title: 'Series details', oneClick: true },
+              { url: '/d/abc/dashboard', title: 'Dashboard' },
+            ],
+          },
+        },
+      ],
+    });
+
+    const replaceVariables: InterpolateFunction = (value) => value.replace('${path}', 'logout');
+    const links = getLinksSupplier(f0, f0.fields[0], {}, replaceVariables)({});
+
+    expect(links.map((link) => link.href)).toEqual([`${appSubUrl}/d/abc/dashboard`]);
+  });
 });
 
 describe('applyRawFieldOverrides', () => {

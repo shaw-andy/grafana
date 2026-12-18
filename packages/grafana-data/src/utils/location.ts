@@ -70,6 +70,75 @@ const assureBaseUrl = (url: string): string => {
   return url;
 };
 
+const normalizePathForMatch = (pathname: string): string[] => {
+  // The server decodes the path before routing, so compare the decoded form.
+  let decoded = pathname;
+  for (let i = 0; i < 5; i++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      break;
+    }
+    if (next === decoded) {
+      break;
+    }
+    decoded = next;
+  }
+
+  const segments: string[] = [];
+  for (const segment of decoded.toLowerCase().split(/[\\/]+/)) {
+    if (segment === '' || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments;
+};
+
+const isSessionActionPath = (segments: string[]): boolean =>
+  segments[0] === 'logout' || (segments[0] === 'profile' && segments[1] === 'switch-org');
+
+/**
+ * Returns true when the URL points at a route on this Grafana server that changes the viewer's
+ * session just by being loaded (logging out or switching the active organization).
+ * Links rendered from dashboard content must never navigate to these.
+ *
+ * @internal
+ */
+const isSessionActionUrl = (url: string | undefined | null): boolean => {
+  if (typeof url !== 'string' || url.trim().length === 0) {
+    return false;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim(), window.location.href);
+  } catch {
+    return false;
+  }
+
+  if (parsed.origin !== window.location.origin) {
+    return false;
+  }
+
+  const segments = normalizePathForMatch(parsed.pathname);
+  if (isSessionActionPath(segments)) {
+    return true;
+  }
+
+  const subPathSegments = normalizePathForMatch(grafanaConfig.appSubUrl ?? '');
+  if (subPathSegments.length > 0 && subPathSegments.every((segment, i) => segments[i] === segment)) {
+    return isSessionActionPath(segments.slice(subPathSegments.length));
+  }
+
+  return false;
+};
+
 /**
  *
  * @param location
@@ -134,6 +203,7 @@ export const locationUtil = {
   },
   stripBaseFromUrl,
   assureBaseUrl,
+  isSessionActionUrl,
   updateSearchParams,
   getTimeRangeUrlParams: () => {
     if (!getTimeRangeUrlParams) {

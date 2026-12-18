@@ -607,7 +607,7 @@ export const getLinksSupplier =
       });
     });
 
-    return linkModels.filter((link): link is LinkModel => !!link);
+    return linkModels.filter((link): link is LinkModel => !!link && !locationUtil.isSessionActionUrl(link.href));
   };
 
 /**
