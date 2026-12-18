@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -430,6 +431,20 @@ func (s *Service) AddDataSource(ctx context.Context, cmd *datasources.AddDataSou
 	return dataSource, nil
 }
 
+// validateDataSourceType rejects types that are not a single URL path segment.
+// The type is a plugin ID and the frontend joins it into plugin API paths, so
+// separators, query/fragment markers, percent-escapes, or dot segments would let
+// a stored type send other users' browsers to a different endpoint.
+func validateDataSourceType(typ string) error {
+	if typ == "." || typ == ".." {
+		return datasources.ErrDataSourceTypeInvalid.Errorf("type must not be a dot segment")
+	}
+	if strings.ContainsAny(typ, `/\?#%`) || strings.ContainsFunc(typ, unicode.IsControl) {
+		return datasources.ErrDataSourceTypeInvalid.Errorf("type contains characters that are not allowed in a plugin ID")
+	}
+	return nil
+}
+
 // This will valid validate the instance settings return a version that is safe to be saved
 func (s *Service) prepareInstanceSettings(ctx context.Context, settings *backend.DataSourceInstanceSettings, ds *datasources.DataSource) (*backend.DataSourceInstanceSettings, error) {
 	operation := backend.AdmissionRequestCreate
@@ -441,6 +456,10 @@ func (s *Service) prepareInstanceSettings(ctx context.Context, settings *backend
 
 	if len(settings.URL) > maxDatasourceUrlLen {
 		return nil, datasources.ErrDataSourceURLInvalid.Errorf("max length is %d", maxDatasourceUrlLen)
+	}
+
+	if err := validateDataSourceType(settings.Type); err != nil {
+		return nil, err
 	}
 
 	if settings.Type == "" {

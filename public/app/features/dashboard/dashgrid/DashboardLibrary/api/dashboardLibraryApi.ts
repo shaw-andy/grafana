@@ -118,12 +118,32 @@ export async function fetchCommunityDashboard(gnetId: number): Promise<GnetDashb
 }
 
 /**
+ * The datasource type is stored as submitted when no matching plugin is installed, so it must
+ * not be able to move the request off the plugin's own dashboards endpoint.
+ */
+function isSinglePathSegment(value: string): boolean {
+  if (value === '' || value === '.' || value === '..' || /[\/\\?#%]/.test(value)) {
+    return false;
+  }
+  return Array.from(value).every((char) => {
+    const code = char.charCodeAt(0);
+    return code >= 0x20 && code !== 0x7f;
+  });
+}
+
+/**
  * Fetch provisioned dashboards for a datasource type
  */
 export async function fetchProvisionedDashboards(datasourceType: string): Promise<PluginDashboard[]> {
+  if (!isSinglePathSegment(datasourceType)) {
+    return [];
+  }
+
   try {
-    const dashboards = await getBackendSrv().get(`api/plugins/${datasourceType}/dashboards`, undefined, undefined, {
+    const url = `api/plugins/${encodeURIComponent(datasourceType)}/dashboards`;
+    const dashboards = await getBackendSrv().get(url, undefined, undefined, {
       showErrorAlert: false,
+      validatePath: true,
     });
     return Array.isArray(dashboards) ? dashboards.filter((dashboard) => !dashboard.removed) : [];
   } catch (error) {
