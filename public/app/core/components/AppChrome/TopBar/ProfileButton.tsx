@@ -2,13 +2,14 @@ import { css } from '@emotion/css';
 import { cloneDeep } from 'lodash';
 import { useToggle } from 'react-use';
 
-import { type GrafanaTheme2, type NavModelItem, PluginExtensionPoints } from '@grafana/data';
+import { type GrafanaTheme2, type NavModelItem, PluginExtensionPoints, store } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { config, renderLimitedComponents } from '@grafana/runtime';
 import { Dropdown, Menu, MenuItem, ToolbarButton, useStyles2 } from '@grafana/ui';
 import { SETUPGUIDE_PLUGIN_ID } from 'app/core/constants';
 import { contextSrv } from 'app/core/services/context_srv';
 import { usePluginComponents } from 'app/features/plugins/extensions/usePluginComponents';
+import { DASHBOARD_FROM_LS_KEY } from 'app/types/dashboard';
 
 import { ThemeSelectorDrawer } from '../../ThemeSelector/ThemeSelectorDrawer';
 import { enrichWithInteractionTracking } from '../MegaMenu/utils';
@@ -64,6 +65,7 @@ export function ProfileButton({ profileNode, onToggleKioskMode }: Props) {
               label={t('nav.sign-out.title', 'Sign out')}
               icon="arrow-from-right"
               target={'_self'}
+              onClick={() => store.delete(DASHBOARD_FROM_LS_KEY)}
             />
           </>
         )}

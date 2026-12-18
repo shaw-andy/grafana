@@ -1,15 +1,23 @@
 import { store } from '@grafana/data';
 import { config } from '@grafana/runtime';
 import { SceneGridLayout, SceneTimeRange, VizPanel } from '@grafana/scenes';
-import { DASHBOARD_FROM_LS_KEY, type DashboardDTO } from 'app/types/dashboard';
+import { contextSrv } from 'app/core/services/context_srv';
+import { DASHBOARD_FROM_LS_KEY, type DashboardFromLocalStorageDTO } from 'app/types/dashboard';
 
 import { DashboardScene } from '../scene/DashboardScene';
 import { DefaultGridLayoutManager } from '../scene/layout-default/DefaultGridLayoutManager';
 
 import { addPanelsOnLoadBehavior } from './addPanelsOnLoadBehavior';
 
-function buildTestDTO(overrides: Partial<DashboardDTO['dashboard']> = {}): DashboardDTO {
+const CURRENT_USER_ID = 7;
+const OTHER_USER_ID = 8;
+
+function buildTestDTO(
+  overrides: Partial<DashboardFromLocalStorageDTO['dashboard']> = {},
+  userId = CURRENT_USER_ID
+): DashboardFromLocalStorageDTO {
   return {
+    userId,
     meta: {},
     dashboard: {
       title: '',
@@ -34,13 +42,16 @@ function buildTestScene(): DashboardScene {
 
 describe('addPanelsOnLoadBehavior', () => {
   const originalFT = config.featureToggles.dashboardNewLayouts;
+  const originalUserId = contextSrv.user.id;
 
   beforeEach(() => {
     config.featureToggles.dashboardNewLayouts = true;
+    contextSrv.user.id = CURRENT_USER_ID;
   });
 
   afterEach(() => {
     config.featureToggles.dashboardNewLayouts = originalFT;
+    contextSrv.user.id = originalUserId;
     store.delete(DASHBOARD_FROM_LS_KEY);
   });
 
@@ -96,6 +107,58 @@ describe('addPanelsOnLoadBehavior', () => {
       addPanelsOnLoadBehavior(scene);
 
       expect(addPanelSpy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('when the stored panels do not belong to the signed-in user', () => {
+    it.each([
+      { name: 'stored by another user', stored: () => buildTestDTO({}, OTHER_USER_ID) },
+      { name: 'without a user id', stored: () => ({ ...buildTestDTO(), userId: undefined }) },
+      { name: 'with a non-numeric user id', stored: () => ({ ...buildTestDTO(), userId: String(CURRENT_USER_ID) }) },
+    ])('ignores and clears panels $name', ({ stored }) => {
+      store.setObject(DASHBOARD_FROM_LS_KEY, stored());
+      const scene = buildTestScene();
+      scene.state.sidebar.activate();
+      const addPanelSpy = jest.spyOn(scene, 'addPanel');
+
+      addPanelsOnLoadBehavior(scene);
+
+      expect(addPanelSpy).not.toHaveBeenCalled();
+      expect(store.exists(DASHBOARD_FROM_LS_KEY)).toBe(false);
+    });
+
+    it('ignores panels when a different user is signed in by the time the sidebar activates', () => {
+      store.setObject(DASHBOARD_FROM_LS_KEY, buildTestDTO());
+      const scene = buildTestScene();
+      const addPanelSpy = jest.spyOn(scene, 'addPanel');
+
+      addPanelsOnLoadBehavior(scene);
+      contextSrv.user.id = OTHER_USER_ID;
+      scene.state.sidebar.activate();
+
+      expect(addPanelSpy).not.toHaveBeenCalled();
+    });
+
+    it('ignores panels stored by another user when new layouts are disabled', () => {
+      config.featureToggles.dashboardNewLayouts = false;
+      store.setObject(DASHBOARD_FROM_LS_KEY, buildTestDTO({}, OTHER_USER_ID));
+      const scene = buildTestScene();
+      const addPanelSpy = jest.spyOn(scene, 'addPanel');
+
+      addPanelsOnLoadBehavior(scene);
+
+      expect(addPanelSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not apply the stored time range', () => {
+      store.setObject(DASHBOARD_FROM_LS_KEY, buildTestDTO({ time: { from: 'now-6h', to: 'now' } }, OTHER_USER_ID));
+      const scene = buildTestScene();
+      scene.state.sidebar.activate();
+      const originalFrom = scene.state.$timeRange?.state.from;
+
+      addPanelsOnLoadBehavior(scene);
+
+      expect(scene.state.$timeRange?.state.from).toBe(originalFrom);
     });
   });
 

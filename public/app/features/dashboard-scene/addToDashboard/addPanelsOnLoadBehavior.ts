@@ -1,20 +1,25 @@
 import { store } from '@grafana/data';
 import { config, reportInteraction } from '@grafana/runtime';
 import { SceneTimeRange } from '@grafana/scenes';
+import { contextSrv } from 'app/core/services/context_srv';
 import { DashboardModel } from 'app/features/dashboard/state/DashboardModel';
-import { DASHBOARD_FROM_LS_KEY, type DashboardDTO } from 'app/types/dashboard';
+import { DASHBOARD_FROM_LS_KEY, type DashboardFromLocalStorageDTO } from 'app/types/dashboard';
 
 import { type DashboardScene } from '../scene/DashboardScene';
 import { buildGridItemForPanel } from '../serialization/transformSaveModelToScene';
 
 export function addPanelsOnLoadBehavior(scene: DashboardScene) {
   const addPanels = () => {
-    const dto = store.getObject<DashboardDTO>(DASHBOARD_FROM_LS_KEY);
+    const dto = store.getObject<DashboardFromLocalStorageDTO>(DASHBOARD_FROM_LS_KEY);
     if (!dto) {
       return;
     }
 
     store.delete(DASHBOARD_FROM_LS_KEY);
+
+    if (typeof dto.userId !== 'number' || dto.userId !== contextSrv.user.id || !dto.dashboard) {
+      return;
+    }
 
     const model = new DashboardModel(dto.dashboard);
 

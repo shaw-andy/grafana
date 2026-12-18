@@ -2,8 +2,10 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from 'test/test-utils';
 
+import { store } from '@grafana/data';
 import { config } from '@grafana/runtime';
 import { createComponentWithMeta, usePluginComponents } from 'app/features/plugins/extensions/usePluginComponents';
+import { DASHBOARD_FROM_LS_KEY } from 'app/types/dashboard';
 
 import { ProfileButton } from './ProfileButton';
 
@@ -81,6 +83,19 @@ describe('ProfileButton', () => {
     expect(screen.queryByRole('menuitem', { name: /sign out/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('menuitem')).toHaveLength(3);
     expect(Array.from(menu.children)).toHaveLength(4);
+  });
+
+  it('should clear panels pending for add to dashboard when signing out', async () => {
+    store.setObject(DASHBOARD_FROM_LS_KEY, { userId: 1, meta: {}, dashboard: { title: '', uid: '', panels: [] } });
+
+    render(<ProfileButton {...defaultProps} />);
+
+    await user.click(screen.getByRole('button', { name: /profile/i }));
+    const signOut = await screen.findByRole('menuitem', { name: /sign out/i });
+    signOut.addEventListener('click', (event) => event.preventDefault());
+    await user.click(signOut);
+
+    expect(store.exists(DASHBOARD_FROM_LS_KEY)).toBe(false);
   });
 
   it('should return focus to the profile button when the news feed drawer is closed', async () => {

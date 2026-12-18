@@ -1,4 +1,5 @@
 import { dateTime, store } from '@grafana/data';
+import { contextSrv } from 'app/core/services/context_srv';
 
 import { addToDashboard } from './addToDashboard';
 
@@ -25,6 +26,16 @@ describe('addToDashboard', () => {
     const panel = spy.mock.calls[0][1].dashboard.panels[0];
     expect(panel.type).toEqual('table');
     expect(panel.options).toEqual({ showHeader: true });
+  });
+
+  it('Records the signed-in user with the stored panel', () => {
+    const originalUserId = contextSrv.user.id;
+    contextSrv.user.id = 42;
+
+    addToDashboard({ panel: { type: 'table' } });
+
+    expect(spy.mock.calls[0][1].userId).toBe(42);
+    contextSrv.user.id = originalUserId;
   });
 
   it('Correct time range is used', () => {
