@@ -115,6 +115,40 @@ describe('LokiStateHistory', () => {
     expect(ui.timelineChart.get()).toBeInTheDocument();
   });
 
+  it('still shows the legitimate instance when a line in the same response has null or missing labels', async () => {
+    server.use(
+      http.get('/api/v1/rules/history', () =>
+        HttpResponse.json<DataFrameJSON>({
+          data: {
+            values: [
+              [1681739580000, 1681739581000, 1681739582000],
+              [
+                {
+                  previous: 'Normal',
+                  current: 'Alerting',
+                  labels: { handler: 'kept-instance' },
+                },
+                {
+                  previous: 'Normal',
+                  current: 'Alerting',
+                  labels: null,
+                },
+                {
+                  previous: 'Pending',
+                  current: 'Alerting',
+                },
+              ],
+            ],
+          },
+        })
+      )
+    );
+
+    render(<LokiStateHistory ruleUID="ABC123" />);
+
+    expect(await ui.timestampViewer.find()).toHaveTextContent('kept-instance');
+  });
+
   it('should render no entries message when no records are returned', async () => {
     server.use(
       http.get('/api/v1/rules/history', () =>
