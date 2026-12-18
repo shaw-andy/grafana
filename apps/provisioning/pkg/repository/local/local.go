@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -172,6 +171,32 @@ func (r *localRepository) resolvePath(p string) (string, error) {
 	return full, nil
 }
 
+// openRoot opens the repository folder and returns p relative to it. All file
+// access must go through the returned root: it resolves symlinks against the
+// open folder and refuses any path that ends up outside it, so a link placed
+// in the folder, or swapped in while the request runs, cannot redirect a read
+// or write to another file.
+func (r *localRepository) openRoot(p string) (*os.Root, string, error) {
+	if _, err := r.resolvePath(p); err != nil {
+		return nil, "", err
+	}
+
+	root, err := os.OpenRoot(r.path)
+	if err != nil {
+		return nil, "", fmt.Errorf("open repository folder: %w", err)
+	}
+
+	return root, rootRelative(p), nil
+}
+
+func rootRelative(p string) string {
+	rel := strings.TrimLeft(safepath.Clean(p), "/")
+	if rel == "" {
+		return "."
+	}
+	return rel
+}
+
 // ReadResource implements provisioning.Repository.
 func (r *localRepository) Read(ctx context.Context, filePath string, ref string) (out *repository.FileInfo, err error) {
 	start := time.Now()
@@ -181,11 +206,22 @@ func (r *localRepository) Read(ctx context.Context, filePath string, ref string)
 		return nil, err
 	}
 
-	actualPath := safepath.Join(r.path, filePath)
-	info, err := os.Stat(actualPath)
+	root, rel, err := r.openRoot(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+
+	file, err := root.Open(rel)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, repository.ErrFileNotFound
 	} else if err != nil {
+		return nil, fmt.Errorf("open file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil {
 		return nil, fmt.Errorf("stat file: %w", err)
 	}
 
@@ -204,21 +240,18 @@ func (r *localRepository) Read(ctx context.Context, filePath string, ref string)
 		)
 	}
 
-	//nolint:gosec
-	data, err := os.ReadFile(actualPath)
+	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read file: %w", err)
 	}
 
-	hash, _, err := r.calculateFileHash(actualPath)
-	if err != nil {
-		return nil, fmt.Errorf("calculate hash of file: %w", err)
-	}
+	//nolint:gosec
+	sum := sha1.Sum(data)
 
 	return &repository.FileInfo{
 		Path: filePath,
 		Data: data,
-		Hash: hash,
+		Hash: hex.EncodeToString(sum[:]),
 		Modified: &metav1.Time{
 			Time: info.ModTime(),
 		},
@@ -239,54 +272,54 @@ func (r *localRepository) ReadTree(ctx context.Context, ref string) (tree []repo
 	}
 
 	// Return an empty list when folder does not exist
-	_, err = os.Stat(r.path)
+	root, err := os.OpenRoot(r.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return []repository.FileTreeEntry{}, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("open repository folder: %w", err)
 	}
+	defer func() { _ = root.Close() }()
 
-	rootlen := len(r.path)
 	entries := make([]repository.FileTreeEntry, 0, 100)
-	err = filepath.Walk(r.path, func(path string, info fs.FileInfo, err error) error {
+	err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == "." {
+			return nil // skip the root file
+		}
+		info, err := d.Info()
 		if err != nil {
 			return err
 		}
 		entry := repository.FileTreeEntry{
-			Path: strings.TrimLeft(path[rootlen:], "/"),
+			Path: path,
 			Size: info.Size(),
 		}
-		if entry.Path == "" {
-			return nil // skip the root file
-		}
 
-		if !info.IsDir() {
+		if !d.IsDir() {
 			entry.Blob = true
-			entry.Hash, _, err = r.calculateFileHash(path)
+			entry.Hash, _, err = calculateFileHash(root, path)
 			if err != nil {
 				return fmt.Errorf("read and calculate hash of path %s: %w", path, err)
 			}
-		} else if !strings.HasSuffix(entry.Path, "/") {
+		} else {
 			// ensure trailing slash for directories
 			entry.Path = entry.Path + "/"
 		}
 		entries = append(entries, entry)
-		return err
+		return nil
 	})
 
 	return entries, err
 }
 
-func (r *localRepository) calculateFileHash(path string) (string, int64, error) {
-	// Treats https://securego.io/docs/rules/g304.html
-	if !safepath.InDir(path, r.path) {
-		return "", 0, repository.ErrFileNotFound
-	}
-
-	// We've already made sure the path is safe, so we'll ignore the gosec lint.
-	//nolint:gosec
-	file, err := os.OpenFile(path, os.O_RDONLY, 0)
+func calculateFileHash(root *os.Root, path string) (string, int64, error) {
+	file, err := root.Open(path)
 	if err != nil {
 		return "", 0, fmt.Errorf("open file: %w", err)
 	}
+	defer func() { _ = file.Close() }()
 
 	// TODO: Define what hashing algorithm we want to use for the entire repository. Maybe a config option?
 	hasher := sha1.New()
@@ -307,11 +340,13 @@ func (r *localRepository) Create(ctx context.Context, filepath string, ref strin
 		return err
 	}
 
-	fpath, err := r.resolvePath(filepath)
+	root, rel, err := r.openRoot(filepath)
 	if err != nil {
 		return err
 	}
-	_, err = os.Stat(fpath)
+	defer func() { _ = root.Close() }()
+
+	_, err = root.Stat(rel)
 	if !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return apierrors.NewInternalError(fmt.Errorf("failed to check if file exists: %w", err))
@@ -319,23 +354,33 @@ func (r *localRepository) Create(ctx context.Context, filepath string, ref strin
 		return apierrors.NewAlreadyExists(schema.GroupResource{}, filepath)
 	}
 
-	if safepath.IsDir(fpath) {
+	if safepath.IsDir(filepath) {
 		if data != nil {
 			return apierrors.NewBadRequest("data cannot be provided for a directory")
 		}
 
-		if err := os.MkdirAll(fpath, 0700); err != nil {
+		if err := root.MkdirAll(rel, 0700); err != nil {
 			return apierrors.NewInternalError(fmt.Errorf("failed to create path: %w", err))
 		}
 
 		return nil
 	}
 
-	if err := os.MkdirAll(path.Dir(fpath), 0700); err != nil {
+	if err := root.MkdirAll(path.Dir(rel), 0700); err != nil {
 		return apierrors.NewInternalError(fmt.Errorf("failed to create path: %w", err))
 	}
 
-	return os.WriteFile(fpath, data, 0600)
+	file, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return apierrors.NewAlreadyExists(schema.GroupResource{}, filepath)
+	} else if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func (r *localRepository) Update(ctx context.Context, path string, ref string, data []byte, comment string) (err error) {
@@ -346,23 +391,27 @@ func (r *localRepository) Update(ctx context.Context, path string, ref string, d
 		return err
 	}
 
-	path, err = r.resolvePath(path)
+	root, rel, err := r.openRoot(path)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
+
 	if safepath.IsDir(path) {
 		return apierrors.NewBadRequest("cannot update a directory")
 	}
 
-	f, err := os.Stat(path)
-	if err != nil && errors.Is(err, os.ErrNotExist) {
+	f, err := root.Stat(rel)
+	if errors.Is(err, os.ErrNotExist) {
 		return repository.ErrFileNotFound
+	} else if err != nil {
+		return fmt.Errorf("stat file: %w", err)
 	}
 	if f.IsDir() {
 		return apierrors.NewBadRequest("path exists but it is a directory")
 	}
 
-	return os.WriteFile(path, data, 0600)
+	return root.WriteFile(rel, data, 0600)
 }
 
 func (r *localRepository) Write(ctx context.Context, fpath, ref string, data []byte, comment string) (err error) {
@@ -373,19 +422,21 @@ func (r *localRepository) Write(ctx context.Context, fpath, ref string, data []b
 		return err
 	}
 
-	fpath, err = r.resolvePath(fpath)
+	root, rel, err := r.openRoot(fpath)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
+
 	if safepath.IsDir(fpath) {
-		return os.MkdirAll(fpath, 0700)
+		return root.MkdirAll(rel, 0700)
 	}
 
-	if err := os.MkdirAll(path.Dir(fpath), 0700); err != nil {
+	if err := root.MkdirAll(path.Dir(rel), 0700); err != nil {
 		return apierrors.NewInternalError(fmt.Errorf("failed to create path: %w", err))
 	}
 
-	return os.WriteFile(fpath, data, 0600)
+	return root.WriteFile(rel, data, 0600)
 }
 
 func (r *localRepository) Delete(ctx context.Context, path string, ref string, comment string) (err error) {
@@ -396,16 +447,17 @@ func (r *localRepository) Delete(ctx context.Context, path string, ref string, c
 		return err
 	}
 
-	fullPath, err := r.resolvePath(path)
+	root, rel, err := r.openRoot(path)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
 
 	if safepath.IsDir(path) {
 		// if it is a folder, delete all of its contents
-		err = os.RemoveAll(fullPath)
+		err = root.RemoveAll(rel)
 	} else {
-		err = os.Remove(fullPath)
+		err = root.Remove(rel)
 	}
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -425,17 +477,18 @@ func (r *localRepository) Move(ctx context.Context, oldPath, newPath, ref, comme
 		return err
 	}
 
-	oldFullPath, err := r.resolvePath(oldPath)
+	if _, err := r.resolvePath(newPath); err != nil {
+		return err
+	}
+	root, oldRel, err := r.openRoot(oldPath)
 	if err != nil {
 		return err
 	}
-	newFullPath, err := r.resolvePath(newPath)
-	if err != nil {
-		return err
-	}
+	defer func() { _ = root.Close() }()
+	newRel := rootRelative(newPath)
 
 	// Check if source exists
-	sourceInfo, err := os.Stat(oldFullPath)
+	sourceInfo, err := root.Stat(oldRel)
 	if errors.Is(err, os.ErrNotExist) {
 		return repository.ErrFileNotFound
 	} else if err != nil {
@@ -443,7 +496,7 @@ func (r *localRepository) Move(ctx context.Context, oldPath, newPath, ref, comme
 	}
 
 	// Check if destination already exists
-	if _, err := os.Stat(newFullPath); !errors.Is(err, os.ErrNotExist) {
+	if _, err := root.Stat(newRel); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return fmt.Errorf("check destination: %w", err)
 		}
@@ -458,28 +511,14 @@ func (r *localRepository) Move(ctx context.Context, oldPath, newPath, ref, comme
 		return apierrors.NewBadRequest("cannot move between file and directory types")
 	}
 
-	// Create destination directory if needed
-	if !sourceIsDir {
-		// For file moves, create the directory containing the file
-		destParent := path.Dir(newFullPath)
-		if err := os.MkdirAll(destParent, 0700); err != nil {
-			return fmt.Errorf("create destination directory: %w", err)
-		}
-	} else {
-		// For directory moves, create the parent directory of the destination
-		// but not the destination directory itself (os.Rename will create it)
-		// We need to be careful with trailing slashes in directory paths
-		cleanNewPath := strings.TrimSuffix(newFullPath, "/")
-		destParent := path.Dir(cleanNewPath)
-		if destParent != "." && destParent != "/" && destParent != r.path {
-			if err := os.MkdirAll(destParent, 0700); err != nil {
-				return fmt.Errorf("create destination parent directory: %w", err)
-			}
-		}
+	// Create the parent of the destination, but not the destination itself:
+	// Rename creates it.
+	if err := root.MkdirAll(path.Dir(newRel), 0700); err != nil {
+		return fmt.Errorf("create destination directory: %w", err)
 	}
 
 	// Move the file or directory
-	if err := os.Rename(oldFullPath, newFullPath); err != nil {
+	if err := root.Rename(oldRel, newRel); err != nil {
 		return fmt.Errorf("move: %w", err)
 	}
 
