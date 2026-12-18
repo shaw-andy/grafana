@@ -102,7 +102,7 @@ func TestIntegrationProvisioningContactPointsAccessControl(t *testing.T) {
 		// Built-in roles.
 		{name: "no permissions"},
 		{name: "Viewer", orgRole: org.RoleViewer, canRead: true},
-		{name: "Editor", orgRole: org.RoleEditor, canRead: true, canCreate: true},
+		{name: "Editor", orgRole: org.RoleEditor, canRead: true, canCreate: true, canUpdate: true, canDelete: true},
 		{name: "Admin", orgRole: org.RoleAdmin, canRead: true, canCreate: true, canUpdate: true, canDelete: true},
 		// Fine-grained RBAC: receiver permissions.
 		{
@@ -131,14 +131,14 @@ func TestIntegrationProvisioningContactPointsAccessControl(t *testing.T) {
 			permissions: []resourcepermissions.SetResourcePermissionCommand{
 				{Actions: []string{accesscontrol.ActionAlertingReceiversRead, accesscontrol.ActionAlertingReceiversUpdate, accesscontrol.ActionAlertingProvisioningSetStatus}, Resource: "receivers", ResourceAttribute: "uid", ResourceID: "*"},
 			},
-			canRead: true,
+			canRead: true, canUpdate: true,
 		},
 		{
 			name: "receivers read + delete + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{
 				{Actions: []string{accesscontrol.ActionAlertingReceiversRead, accesscontrol.ActionAlertingReceiversDelete, accesscontrol.ActionAlertingProvisioningSetStatus}, Resource: "receivers", ResourceAttribute: "uid", ResourceID: "*"},
 			},
-			canRead: true,
+			canRead: true, canDelete: true,
 		},
 		// Legacy notification permissions.
 		{
@@ -149,7 +149,7 @@ func TestIntegrationProvisioningContactPointsAccessControl(t *testing.T) {
 		{
 			name:        "legacy notifications read + write + provisioning set status",
 			permissions: []resourcepermissions.SetResourcePermissionCommand{{Actions: []string{accesscontrol.ActionAlertingNotificationsRead, accesscontrol.ActionAlertingNotificationsWrite, accesscontrol.ActionAlertingProvisioningSetStatus}}},
-			canRead:     true, canCreate: true,
+			canRead:     true, canCreate: true, canUpdate: true, canDelete: true,
 		},
 		// Provisioning-scoped permissions.
 		{
