@@ -2,10 +2,18 @@ package queryhistory
 
 import (
 	"context"
+	"math"
 
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/util"
+)
+
+const (
+	// Each row holds a full query document, so a page has to stay small to keep
+	// a single search from loading the whole history into memory.
+	searchMaxLimit  = 100
+	searchMaxOffset = math.MaxInt32
 )
 
 type Datasource struct {
@@ -83,8 +91,14 @@ func (s QueryHistoryService) searchQueries(ctx context.Context, user *user.Signe
 		query.Page = 1
 	}
 
-	if query.Limit <= 0 {
-		query.Limit = 100
+	if query.Limit <= 0 || query.Limit > searchMaxLimit {
+		query.Limit = searchMaxLimit
+	}
+
+	// Bound the page so that the OFFSET computed from it cannot overflow, which
+	// some databases treat as the start of the result set.
+	if maxPage := searchMaxOffset/query.Limit + 1; query.Page > maxPage {
+		query.Page = maxPage
 	}
 
 	if query.Sort == "" {
