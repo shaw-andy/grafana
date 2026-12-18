@@ -17,15 +17,20 @@ type frontendLogMessageHandler func(hs *HTTPServer, c *web.Context)
 
 const grafanaJavascriptAgentEndpointPath = "/log-grafana-javascript-agent"
 
+// The endpoint is reachable without a session, so it gets a far smaller body
+// limit than the shared JSON binder.
+const grafanaJavascriptAgentMaxBodyBytes = 1 << 20
+
 func GrafanaJavascriptAgentLogMessageHandler(store *frontendlogging.SourceMapStore) frontendLogMessageHandler {
 	return func(hs *HTTPServer, c *web.Context) {
 		event := frontendlogging.FrontendGrafanaJavascriptAgentEvent{}
-		if err := web.Bind(c.Req, &event); err != nil {
+		if err := web.BindWithLimit(c.Req, &event, grafanaJavascriptAgentMaxBodyBytes); err != nil {
 			c.Resp.WriteHeader(http.StatusBadRequest)
 			_, err = c.Resp.Write([]byte("bad request data"))
 			if err != nil {
 				hs.log.Error("could not write to response", "err", err)
 			}
+			return
 		}
 
 		// Meta object is standard across event types, adding it globally.
@@ -76,11 +81,11 @@ func GrafanaJavascriptAgentLogMessageHandler(store *frontendlogging.SourceMapSto
 			}
 		}
 		if len(event.Exceptions) > 0 {
-			for _, exception := range event.Exceptions {
+			transformedExceptions := frontendlogging.TransformExceptions(c.Req.Context(), event.Exceptions, store)
+			for i, exception := range event.Exceptions {
 				var ctx = frontendlogging.CtxVector{}
 				ctx = event.AddMetaToContext(ctx)
-				exception := exception
-				transformedException := frontendlogging.TransformException(c.Req.Context(), &exception, store)
+				transformedException := transformedExceptions[i]
 				ctx = append(ctx, "kind", "exception", "type", transformedException.Type, "value", transformedException.Value, "stacktrace", transformedException.String())
 				ctx = append(ctx, "original_timestamp", exception.Timestamp)
 				frontendLogger.Error(exception.Message(), ctx...)

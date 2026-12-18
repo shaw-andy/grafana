@@ -11,6 +11,8 @@ import (
 	"sync"
 
 	sourcemap "github.com/go-sourcemap/sourcemap"
+	"golang.org/x/sync/singleflight"
+
 	"github.com/grafana/grafana/pkg/api/webassets"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/plugins"
@@ -45,9 +47,22 @@ func ReadSourceMapFromFS(dir string, path string) ([]byte, error) {
 	return io.ReadAll(file)
 }
 
+const (
+	// Stack frame filenames come from unauthenticated clients, so every input
+	// that ends up in memory or on the filesystem path is bounded.
+	maxSourceURLLength  = 2048
+	maxCachedSourceMaps = 512
+	maxCachedMisses     = 1024
+)
+
+// SourceMapStore caches parsed source maps keyed by their location on disk,
+// never by the client-supplied URL, so that varying hosts or query strings
+// cannot grow the cache or multiply parsed copies of the same map.
 type SourceMapStore struct {
 	sync.Mutex
 	cache         map[string]*sourceMap
+	misses        map[string]struct{}
+	loads         singleflight.Group
 	cfg           *setting.Cfg
 	readSourceMap ReadSourceMapFn
 	routeResolver plugins.StaticRouteResolver
@@ -56,6 +71,7 @@ type SourceMapStore struct {
 func NewSourceMapStore(cfg *setting.Cfg, routeResolver plugins.StaticRouteResolver, readSourceMap ReadSourceMapFn) *SourceMapStore {
 	return &SourceMapStore{
 		cache:         make(map[string]*sourceMap),
+		misses:        make(map[string]struct{}),
 		cfg:           cfg,
 		routeResolver: routeResolver,
 		readSourceMap: readSourceMap,
@@ -103,42 +119,98 @@ func (store *SourceMapStore) guessSourceMapLocation(ctx context.Context, sourceU
 }
 
 func (store *SourceMapStore) getSourceMap(ctx context.Context, sourceURL string) (*sourceMap, error) {
-	store.Lock()
-	defer store.Unlock()
-
-	if smap, ok := store.cache[sourceURL]; ok {
-		return smap, nil
+	if len(sourceURL) > maxSourceURLLength {
+		return nil, nil
 	}
 	sourceMapLocation, err := store.guessSourceMapLocation(ctx, sourceURL)
 	if err != nil {
 		return nil, err
 	}
 	if sourceMapLocation == nil {
-		// Cache nil value for sourceURL, since we want to flag that we couldn't guess the map location and not try again
-		store.cache[sourceURL] = nil
 		return nil, nil
 	}
 	path := strings.ReplaceAll(sourceMapLocation.path, "../", "") // just in case
-	content, err := store.readSourceMap(sourceMapLocation.dir, path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Cache nil value for sourceURL, since we want to flag that it wasn't found in the filesystem and not try again
-			store.cache[sourceURL] = nil
-			return nil, nil
-		}
-		return nil, err
+	key := sourceMapLocation.dir + "\x00" + path
+
+	if smap, found := store.lookup(key); found {
+		return smap, nil
 	}
 
-	consumer, err := sourcemap.Parse(sourceURL+".map", content)
-	if err != nil {
-		return nil, err
+	// The store lock is never held while reading or parsing, so a slow or
+	// large file only delays callers that need that same map.
+	result := store.loads.DoChan(key, func() (any, error) {
+		if smap, found := store.lookup(key); found {
+			return smap, nil
+		}
+		content, err := store.readSourceMap(sourceMapLocation.dir, path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				store.addMiss(key)
+				return (*sourceMap)(nil), nil
+			}
+			return nil, err
+		}
+		// Relative sources in the map resolve against the URL that first loaded it.
+		consumer, err := sourcemap.Parse(sourceURL+".map", content)
+		if err != nil {
+			return nil, err
+		}
+		smap := &sourceMap{
+			consumer: consumer,
+			pluginID: sourceMapLocation.pluginID,
+		}
+		store.add(key, smap)
+		return smap, nil
+	})
+
+	select {
+	case res := <-result:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		smap, _ := res.Val.(*sourceMap)
+		return smap, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	smap := &sourceMap{
-		consumer: consumer,
-		pluginID: sourceMapLocation.pluginID,
+}
+
+func (store *SourceMapStore) lookup(key string) (*sourceMap, bool) {
+	store.Lock()
+	defer store.Unlock()
+	if smap, ok := store.cache[key]; ok {
+		return smap, true
 	}
-	store.cache[sourceURL] = smap
-	return smap, nil
+	if _, ok := store.misses[key]; ok {
+		return nil, true
+	}
+	return nil, false
+}
+
+func (store *SourceMapStore) add(key string, smap *sourceMap) {
+	store.Lock()
+	defer store.Unlock()
+	if _, ok := store.cache[key]; !ok && len(store.cache) >= maxCachedSourceMaps {
+		evictOne(store.cache)
+	}
+	store.cache[key] = smap
+}
+
+func (store *SourceMapStore) addMiss(key string) {
+	store.Lock()
+	defer store.Unlock()
+	if _, ok := store.misses[key]; !ok && len(store.misses) >= maxCachedMisses {
+		evictOne(store.misses)
+	}
+	store.misses[key] = struct{}{}
+}
+
+// evictOne drops an arbitrary entry; map iteration order is randomized.
+func evictOne[V any](m map[string]V) {
+	for k := range m {
+		delete(m, k)
+		return
+	}
 }
 
 func (store *SourceMapStore) resolveSourceLocation(ctx context.Context, frame Frame) (*Frame, error) {

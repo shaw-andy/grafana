@@ -15,6 +15,11 @@ const MaxBindBodyBytes = 100 << 20
 
 // Bind deserializes JSON payload from the request
 func Bind(req *http.Request, v any) error {
+	return BindWithLimit(req, v, MaxBindBodyBytes)
+}
+
+// BindWithLimit deserializes JSON payload from the request, reading at most maxBytes of the body
+func BindWithLimit(req *http.Request, v any, maxBytes int64) error {
 	if req.Body != nil {
 		m, _, err := mime.ParseMediaType(req.Header.Get("Content-type"))
 		if err != nil {
@@ -24,7 +29,7 @@ func Bind(req *http.Request, v any) error {
 			return errors.New("bad content type")
 		}
 		defer func() { _ = req.Body.Close() }()
-		body := http.MaxBytesReader(nil, req.Body, MaxBindBodyBytes)
+		body := http.MaxBytesReader(nil, req.Body, maxBytes)
 		err = json.NewDecoder(body).Decode(v)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
