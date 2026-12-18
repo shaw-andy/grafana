@@ -319,9 +319,20 @@ describe('dashboardLibraryApi', () => {
 
       expect(mockGet).toHaveBeenCalledWith('api/plugins/prometheus/dashboards', undefined, undefined, {
         showErrorAlert: false,
+        validatePath: true,
       });
       expect(result).toEqual(mockDashboards);
     });
+
+    it.each(['../../logout?', '..\\..\\logout?', '..', '.', '%2e%2e', 'a/b', 'a#b', 'a\tb', ''])(
+      'should not request anything for datasource type %j that is not a single path segment',
+      async (datasourceType) => {
+        const result = await fetchProvisionedDashboards(datasourceType);
+
+        expect(mockGet).not.toHaveBeenCalled();
+        expect(result).toEqual([]);
+      }
+    );
 
     it('should return empty array when response is not an array', async () => {
       mockGet.mockResolvedValue({ error: 'Not found' });
