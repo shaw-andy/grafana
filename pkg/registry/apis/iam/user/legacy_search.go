@@ -184,7 +184,7 @@ func (c *UserLegacySearchClient) isHiddenUser(login string, signedInUser identit
 		return false
 	}
 
-	if _, hidden := c.cfg.HiddenUsers[login]; hidden {
+	if _, hidden := c.cfg.HiddenUsers[strings.ToLower(login)]; hidden {
 		return true
 	}
 

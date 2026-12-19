@@ -142,7 +142,7 @@ func IsHiddenUser(userLogin string, signedInUser identity.Requester, cfg *settin
 		return false
 	}
 
-	if _, hidden := cfg.HiddenUsers[userLogin]; hidden {
+	if _, hidden := cfg.HiddenUsers[strings.ToLower(userLogin)]; hidden {
 		return true
 	}
 

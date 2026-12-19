@@ -852,7 +852,7 @@ func filteredHiddenUsers(requester identity.Requester, hiddenUsersMap map[string
 
 	hiddenUsers := make([]string, 0, len(hiddenUsersMap))
 	for hiddenUser := range hiddenUsersMap {
-		if requester != nil && hiddenUser == requester.GetLogin() {
+		if requester != nil && strings.EqualFold(hiddenUser, requester.GetLogin()) {
 			continue
 		}
 		hiddenUsers = append(hiddenUsers, hiddenUser)

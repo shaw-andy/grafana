@@ -2260,7 +2260,8 @@ func readUserSettings(iniFile *ini.File, cfg *Cfg) error {
 	cfg.HiddenUsers = make(map[string]struct{})
 	hiddenUsers := users.Key("hidden_users").MustString("")
 	for user := range strings.SplitSeq(hiddenUsers, ",") {
-		user = strings.TrimSpace(user)
+		// Logins are stored lowercase, so entries must be too for the hidden-user lookups to match.
+		user = strings.ToLower(strings.TrimSpace(user))
 		if user != "" {
 			cfg.HiddenUsers[user] = struct{}{}
 		}
