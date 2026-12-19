@@ -1,6 +1,6 @@
 import { isNearMembraneProxy, type ProxyTarget } from '@locker/near-membrane-shared';
 import { cloneDeep } from 'lodash';
-import Prism from 'prismjs';
+import type Prism from 'prismjs';
 
 import { CustomVariableSupport, DataSourceApi } from '@grafana/data';
 
@@ -133,16 +133,187 @@ export function patchObjectAsLiveTarget(obj: unknown) {
     (isReactClassComponent(obj) || obj instanceof DataSourceApi || obj instanceof CustomVariableSupport)
   ) {
     Reflect.defineProperty(obj, SANDBOX_LIVE_VALUE, {});
-  } else {
-    // prismjs languages are defined by directly modifying the prism.languages objects.
-    // Plugins inside the sandbox can't modify objects from the blue realm and prismjs.languages
-    // is one of them.
-    // Marking it as a live target allows plugins inside the sandbox to modify the object directly
-    // and make syntax work again.
-    if (obj === Prism.languages) {
-      Object.defineProperty(obj, SANDBOX_LIVE_VALUE, {});
-    }
   }
+}
+
+type PrismInstance = typeof Prism;
+type GrammarRecord = Record<string, unknown>;
+
+function isPlainObject(value: unknown): value is GrammarRecord {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Deep copies prism grammars so nothing in the copy is shared with the page's grammars.
+ * The copies are marked as live targets so plugins can change them like they would
+ * change `Prism.languages`, without the change ever reaching the page's highlighter.
+ */
+function cloneGrammar(value: unknown, visited: WeakMap<object, unknown>, owned: WeakSet<object>): unknown {
+  if (value instanceof RegExp) {
+    return new RegExp(value.source, value.flags);
+  }
+  if (!Array.isArray(value) && !isPlainObject(value)) {
+    return value;
+  }
+  if (visited.has(value)) {
+    return visited.get(value);
+  }
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    visited.set(value, copy);
+    for (const item of value) {
+      copy.push(cloneGrammar(item, visited, owned));
+    }
+    owned.add(copy);
+    unconditionallyPatchObjectAsLiveTarget(copy);
+    return copy;
+  }
+  const copy: GrammarRecord = {};
+  visited.set(value, copy);
+  for (const [key, item] of Object.entries(value)) {
+    copy[key] = cloneGrammar(item, visited, owned);
+  }
+  owned.add(copy);
+  unconditionallyPatchObjectAsLiveTarget(copy);
+  return copy;
+}
+
+function isRecord(value: unknown): value is GrammarRecord {
+  return typeof value === 'object' && value !== null;
+}
+
+function replaceGrammarReference(
+  node: unknown,
+  old: unknown,
+  ret: GrammarRecord,
+  skipKey: string,
+  seen: WeakSet<object>
+) {
+  if (!(Array.isArray(node) || isPlainObject(node)) || seen.has(node)) {
+    return;
+  }
+  seen.add(node);
+  if (Array.isArray(node)) {
+    node.forEach((item, index) => {
+      if (item === old) {
+        node[index] = ret;
+      }
+      replaceGrammarReference(item, old, ret, skipKey, seen);
+    });
+    return;
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (value === old && key !== skipKey) {
+      node[key] = ret;
+    }
+    replaceGrammarReference(value, old, ret, skipKey, seen);
+  }
+}
+
+export interface SandboxPrism {
+  prism: object;
+  sync: () => void;
+}
+
+/**
+ * Plugins define syntax by changing `Prism.languages`. The page's prism instance renders
+ * token names into HTML without encoding them, so sandboxed plugins must never be able to
+ * change the page's grammars or hooks. Each sandbox gets its own languages table and hooks;
+ * prism's highlighting functions are shared and only ever see the page's own grammars or
+ * the grammars a plugin passes to them explicitly.
+ */
+export function createSandboxPrism(pagePrism: PrismInstance): SandboxPrism {
+  const visited = new WeakMap<object, unknown>();
+  const owned = new WeakSet<object>();
+  const languages: GrammarRecord = {};
+  visited.set(pagePrism.languages, languages);
+  owned.add(languages);
+  unconditionallyPatchObjectAsLiveTarget(languages);
+
+  // languages can be registered on the page after the plugin first accessed Prism
+  const sync = () => {
+    for (const [id, grammar] of Object.entries(pagePrism.languages)) {
+      if (!Object.hasOwn(languages, id)) {
+        languages[id] = cloneGrammar(grammar, visited, owned);
+      }
+    }
+  };
+  sync();
+
+  // prism's own extend and insertBefore read from and write to the page's languages table
+  languages.extend = (id: string, redef: GrammarRecord) => {
+    const lang: GrammarRecord = {};
+    owned.add(lang);
+    unconditionallyPatchObjectAsLiveTarget(lang);
+    const base = cloneGrammar(languages[id], new WeakMap(), owned);
+    if (isRecord(base)) {
+      Object.assign(lang, base);
+    }
+    for (const key in redef) {
+      lang[key] = redef[key];
+    }
+    return lang;
+  };
+
+  const isOwnedGrammar = (value: unknown): value is GrammarRecord => isRecord(value) && owned.has(value);
+
+  languages.insertBefore = (inside: string, before: string, insert: GrammarRecord, root: unknown = languages) => {
+    if (!isOwnedGrammar(root)) {
+      throw new TypeError(
+        'Prism.languages.insertBefore only accepts grammars from Prism.languages in sandboxed plugins'
+      );
+    }
+    const old = root[inside];
+    const grammar: GrammarRecord = isRecord(old) ? old : {};
+    const ret: GrammarRecord = {};
+    for (const token in grammar) {
+      if (Object.hasOwn(grammar, token)) {
+        if (token === before) {
+          for (const newToken in insert) {
+            if (Object.hasOwn(insert, newToken)) {
+              ret[newToken] = insert[newToken];
+            }
+          }
+        }
+        if (!Object.hasOwn(insert, token)) {
+          ret[token] = grammar[token];
+        }
+      }
+    }
+    owned.add(ret);
+    unconditionallyPatchObjectAsLiveTarget(ret);
+    root[inside] = ret;
+    replaceGrammarReference(languages, old, ret, inside, new WeakSet());
+    return ret;
+  };
+
+  const hookCallbacks: Record<string, Function[]> = {};
+  const hooks = {
+    all: hookCallbacks,
+    add(name: string, callback: Function) {
+      hookCallbacks[name] = hookCallbacks[name] || [];
+      hookCallbacks[name].push(callback);
+    },
+    run(name: string, env: unknown) {
+      for (const callback of hookCallbacks[name] || []) {
+        callback(env);
+      }
+    },
+  };
+
+  const prism = {
+    ...pagePrism,
+    util: { ...pagePrism.util },
+    plugins: {},
+    hooks,
+    languages,
+  };
+
+  return { prism, sync };
 }
 
 export function isLiveTarget(el: ProxyTarget) {
