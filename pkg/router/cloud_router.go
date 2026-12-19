@@ -191,10 +191,20 @@ func ProvideCloudRoutesLoaderFactory(cfg *setting.Cfg, deps PluginDependencies) 
 			return nil, fmt.Errorf("%s: st_discovery_url: %w", cloudRouterSection, err)
 		}
 
+		// Without token verification the fallback rejects every request, but
+		// routes from the other sources keep serving.
+		var tokenAuth authn.TokenAuthenticator
+		if auth, err := authn.NewGrafanaTokenAuthenticator(cfg); err != nil {
+			slog.Error("router: single-tenant fallback will reject all requests until access token verification is configured", "err", err)
+		} else {
+			tokenAuth = auth
+		}
+
 		singleTenantFallback, err = newSingleTenantFallback(singleTenantFallbackOptions{
 			cacheSize:     100,
 			resolveHost:   newGComURLResolver(cfg.GrafanaComAPIURL, cfg.GrafanaComSSOAPIToken),
 			discoveryHost: discoURL,
+			authn:         tokenAuth,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("%s: st_discovery_url: %w", cloudRouterSection, err)

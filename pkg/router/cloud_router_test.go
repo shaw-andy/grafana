@@ -532,6 +532,28 @@ func TestCloudLoaderSingleTenantFallback(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, host)
 	})
+	t.Run("fallback verifies access tokens when configured", func(t *testing.T) {
+		cfg := cfgWithCloudRouterSection(t, map[string]string{"st_discovery_url": "https://play.grafana.org/"})
+		cfg.ExtJWTAuth.JWKSUrl = "https://jwks.invalid/keys"
+		cfg.ExtJWTAuth.Audiences = []string{"router"}
+		loader, err := ProvideCloudRoutesLoaderFactory(cfg, PluginDependencies{})
+		require.NoError(t, err)
+		require.NotNil(t, loader.(*cloudLoader).singleTenantFallback.authn)
+	})
+	t.Run("fallback without token verification rejects requests", func(t *testing.T) {
+		cfg := cfgWithCloudRouterSection(t, map[string]string{"st_discovery_url": "https://play.grafana.org/"})
+		loader, err := ProvideCloudRoutesLoaderFactory(cfg, PluginDependencies{})
+		require.NoError(t, err)
+		st := loader.(*cloudLoader).singleTenantFallback
+		require.Nil(t, st.authn)
+		for _, path := range []string{"/apis/example/v1/namespaces/stacks-123/widgets", "/apis/example/v1"} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("X-Access-Token", "placeholder")
+			recorder := httptest.NewRecorder()
+			st.ServeHTTP(recorder, req)
+			require.Equal(t, http.StatusUnauthorized, recorder.Code)
+		}
+	})
 	for _, raw := range []string{"/relative", "http:///missing-host", "ftp://example.com", "http://%"} {
 		t.Run(raw, func(t *testing.T) {
 			cfg := cfgWithCloudRouterSection(t, map[string]string{"st_discovery_url": raw})

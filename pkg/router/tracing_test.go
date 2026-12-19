@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -91,10 +92,18 @@ func TestProxyTracing(t *testing.T) {
 				require.NoError(t, parseErr)
 				backend, err = newAggregateBackend("test", group, base, transport)
 			default:
-				handler, err = newSingleTenantFallback(singleTenantFallbackOptions{
-					cacheSize: 10, transport: transport,
-					resolveHost: func(context.Context, int64) (string, error) { return upstream.URL, nil },
+				var st *singleTenantFallback
+				st, err = newSingleTenantFallback(singleTenantFallbackOptions{
+					cacheSize: 10, transport: transport, authn: namespaceTokenAuthenticator{},
+					resolveHost: func(context.Context, int64) (string, error) { return "http://tenant.example.com", nil },
 				})
+				require.NoError(t, err)
+				// The stack transport refuses loopback, so dial the test upstream under a public name.
+				st.stackTransport = transport.Clone()
+				st.stackTransport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+				}
+				handler = st
 			}
 			require.NoError(t, err)
 			if backend != nil {
@@ -106,12 +115,17 @@ func TestProxyTracing(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/apis/test.grafana.app/v1/namespaces/stacks-1234/resources", nil).WithContext(ctx)
 			// A context parent must take precedence over an older forwarded header.
 			req.Header.Set("traceparent", "00-11111111111111111111111111111111-1111111111111111-01")
+			req.Header.Set("X-Access-Token", "stacks-1234")
 			response := httptest.NewRecorder()
 			serveThroughBreaker(newGroupBreaker(group.Name), group.Name, handler, response, req)
 			require.Equal(t, http.StatusNoContent, response.Code)
 			propagated := <-upstreamContext
 			require.Equal(t, parent.SpanContext().TraceID(), propagated.TraceID())
 			spans := recorder.Ended()
+			if mode == "single-tenant" {
+				require.Equal(t, "router.singletenant.authenticate", spans[0].Name())
+				spans = spans[1:]
+			}
 			require.Len(t, spans, 2)
 			require.Equal(t, trace.SpanKindClient, spans[0].SpanKind())
 			require.Equal(t, "GET", spans[0].Name())
