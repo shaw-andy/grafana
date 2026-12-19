@@ -1,7 +1,7 @@
 import { isString } from 'lodash';
 import { lastValueFrom } from 'rxjs';
 
-import { type DataSourceSettings, type DataSourceJsonData } from '@grafana/data';
+import { type DataSourceSettings, type DataSourceJsonData, PathValidationError, validatePath } from '@grafana/data';
 import { config } from '@grafana/runtime';
 import { FlagKeys, getFeatureFlagClient } from '@grafana/runtime/internal';
 import { getDataSourceInstanceList } from '@grafana/runtime/unstable';
@@ -230,7 +230,23 @@ const getDataSourceFromK8sAPI = async (k8sName: string, namespace: string) => {
   return dsSettings;
 };
 
+// The uid comes straight from the page address, so it must stay a single path segment:
+// otherwise the browser resolves `..` segments and the request can reach any same-origin GET route.
+const assertUidIsSinglePathSegment = (uid: string) => {
+  validatePath(uid);
+
+  let decoded = uid;
+  for (let next = decodeURIComponent(decoded); next !== decoded; next = decodeURIComponent(decoded)) {
+    decoded = next;
+  }
+  if (/[\/\\]/.test(decoded) || decoded === '.') {
+    throw new PathValidationError(`Invalid data source UID: "${uid}"`);
+  }
+};
+
 export const getDataSourceByUid = async (uid: string) => {
+  assertUidIsSinglePathSegment(uid);
+
   if (getFeatureFlagClient().getBooleanValue(FlagKeys.DatasourcesConfigUiUseNewDatasourceCRUDAPIs, false)) {
     return getDataSourceFromK8sAPI(uid, config.namespace);
   }
@@ -238,9 +254,10 @@ export const getDataSourceByUid = async (uid: string) => {
   const response = await lastValueFrom(
     getBackendSrv().fetch<DataSourceSettings>({
       method: 'GET',
-      url: `/api/datasources/uid/${uid}`,
+      url: `/api/datasources/uid/${encodeURIComponent(uid)}`,
       params: accessControlQueryParam(),
       showErrorAlert: false,
+      validatePath: true,
     })
   );
 
