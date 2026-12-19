@@ -29,7 +29,8 @@ function getCleanSVGAndStyle(code: string): string {
     clean = textUtil.sanitizeSVGContent(code);
 
     if (clean.indexOf('<style type="text/css">') > -1) {
-      clean = svgStyleCleanup(clean);
+      // svgStyleCleanup splices an id taken from the markup into the CSS, so the result must be checked again.
+      clean = textUtil.sanitizeSVGContent(svgStyleCleanup(clean));
     }
 
     cache.set(code, clean);
