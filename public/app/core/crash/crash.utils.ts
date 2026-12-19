@@ -1,4 +1,5 @@
 import { type LogContext } from '@grafana/faro-core/dist/types/api/logs/types';
+import { redactUrlCredentials } from 'app/core/utils/redactUrlCredentials';
 
 interface ChromePerformanceMemory {
   totalJSHeapSize: number;
@@ -27,7 +28,8 @@ export function isChromePerformance(performance: unknown): performance is Chrome
 }
 
 /**
- * Ensures the context is a flat object with strings (required by Faro)
+ * Ensures the context is a flat object with strings (required by Faro).
+ * Reports persisted by older builds may still hold full page URLs, so credential query parameters are redacted.
  */
 export function prepareContext(context: Object): LogContext {
   const preparedContext: LogContext = {};
@@ -44,7 +46,7 @@ export function prepareContext(context: Object): LogContext {
         }
       }
     } else if (typeof value === 'string') {
-      preparedContext[propertyName] = value;
+      preparedContext[propertyName] = redactUrlCredentials(value);
     } else if (typeof value === 'number') {
       if (Number.isInteger(value)) {
         preparedContext[propertyName] = value.toString();

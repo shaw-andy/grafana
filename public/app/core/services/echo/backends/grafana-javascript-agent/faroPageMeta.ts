@@ -2,6 +2,7 @@ import { type Faro } from '@grafana/faro-core';
 import { PersistentSessionsManager, VolatileSessionsManager } from '@grafana/faro-web-sdk';
 import { locationService } from '@grafana/runtime';
 import { isUrlRewrite } from 'app/core/navigation/urlRewrite';
+import { redactUrlCredentials } from 'app/core/utils/redactUrlCredentials';
 
 /**
  * Enriches the `meta` of every Faro signal (web-vitals, dashboard_render, errors, traces, ...)
@@ -70,7 +71,7 @@ export function setupFaroPageMeta(faro: Faro): () => void {
     }
     lastEmittedSessionStart = sessionStart;
 
-    faro.api.setPage({ url: window.location.href, attributes });
+    faro.api.setPage({ url: redactUrlCredentials(window.location.href), attributes });
   };
 
   // Landing page - emitted before any internal navigation.

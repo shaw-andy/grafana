@@ -79,7 +79,8 @@ export function initializeCrashDetection() {
     updateInfo: (info) => {
       info.app = {
         version: config.buildInfo.version,
-        url: window.location.href,
+        // Path only: the query string can carry credentials such as a URL login token.
+        url: window.location.pathname,
       };
 
       info.user = {
