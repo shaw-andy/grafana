@@ -1,6 +1,6 @@
 import { css } from '@emotion/css';
 import Prism from 'prismjs';
-import React, { useEffect } from 'react';
+import React, { Fragment, useMemo } from 'react';
 
 import { type GrafanaTheme2 } from '@grafana/data';
 import { Trans, t } from '@grafana/i18n';
@@ -16,11 +16,24 @@ interface KQLPreviewProps {
   setHidden: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
+// Tokens are rendered as React elements so token names and contents are always escaped.
+function renderTokens(content: Prism.TokenStream): React.ReactNode {
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    return content.map((token, index) => <Fragment key={index}>{renderTokens(token)}</Fragment>);
+  }
+  const aliases = content.alias ? (Array.isArray(content.alias) ? content.alias : [content.alias]) : [];
+  return <span className={['token', content.type, ...aliases].join(' ')}>{renderTokens(content.content)}</span>;
+}
+
 const KQLPreview: React.FC<KQLPreviewProps> = ({ query, hidden, setHidden }) => {
   const styles = useStyles2(getStyles);
 
-  useEffect(() => {
-    Prism.highlightAll();
+  const highlighted = useMemo(() => {
+    const grammar = Prism.languages.kusto;
+    return grammar ? renderTokens(Prism.tokenize(query, grammar)) : query;
   }, [query]);
 
   return (
@@ -33,7 +46,7 @@ const KQLPreview: React.FC<KQLPreviewProps> = ({ query, hidden, setHidden }) => 
             </Button>
             <div className={styles.codeBlock} hidden={hidden}>
               <pre className={styles.code}>
-                <code className="language-kusto">{query}</code>
+                <code className="language-kusto">{highlighted}</code>
               </pre>
             </div>
             <Button hidden={hidden} variant="secondary" onClick={() => setHidden(true)} size="sm">
