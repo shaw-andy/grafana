@@ -131,6 +131,28 @@ describe('Test Datasource Query Editor', () => {
     expect(screen.getByRole('button', { name: 'Add exemplar label' })).toBeInTheDocument();
   });
 
+  it('does not store an excessive annotations count from the count field', async () => {
+    const excessiveCount = 100_000;
+    setup({
+      query: {
+        ...defaultQuery,
+        refId: 'A',
+        scenarioId: TestDataQueryType.Annotations,
+        lines: 10,
+      },
+    });
+
+    const count = await screen.findByRole('spinbutton', { name: 'Count' });
+    fireEvent.change(count, { target: { value: String(excessiveCount), name: 'lines' } });
+
+    const storedCounts = mockOnChange.mock.calls
+      .map((call) => call[0]?.lines)
+      .filter((lines): lines is number => typeof lines === 'number');
+
+    expect(storedCounts.every((lines) => lines <= 10_000)).toBe(true);
+    expect(storedCounts).not.toContain(excessiveCount);
+  });
+
   it('persists the datasource from the query when switching scenario', async () => {
     const mockDatasource = {
       type: 'test',
