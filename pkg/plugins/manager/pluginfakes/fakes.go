@@ -526,6 +526,7 @@ func (s *FakePluginSource) DefaultSignature(ctx context.Context, _ string) (plug
 
 type FakePluginFileStore struct {
 	FileFunc func(ctx context.Context, pluginID, pluginVersion, filename string) (*plugins.File, error)
+	OpenFunc func(ctx context.Context, pluginID, pluginVersion, filename string) (fs.File, error)
 }
 
 func (f *FakePluginFileStore) File(ctx context.Context, pluginID, pluginVersion, filename string) (*plugins.File, error) {
@@ -533,6 +534,13 @@ func (f *FakePluginFileStore) File(ctx context.Context, pluginID, pluginVersion,
 		return f.FileFunc(ctx, pluginID, pluginVersion, filename)
 	}
 	return nil, nil
+}
+
+func (f *FakePluginFileStore) Open(ctx context.Context, pluginID, pluginVersion, filename string) (fs.File, error) {
+	if f.OpenFunc != nil {
+		return f.OpenFunc(ctx, pluginID, pluginVersion, filename)
+	}
+	return nil, plugins.ErrFileNotExist
 }
 
 type FakeAuthService struct {

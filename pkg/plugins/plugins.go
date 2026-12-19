@@ -24,6 +24,7 @@ import (
 var (
 	ErrFileNotExist              = fs.ErrNotExist
 	ErrPluginFileRead            = errors.New("file could not be read")
+	ErrFileTooLarge              = errors.New("file is too large to be read into memory")
 	ErrUninstallInvalidPluginDir = errors.New("cannot recognize as plugin folder")
 	ErrInvalidPluginJSON         = errors.New("did not find valid type or id properties in plugin.json")
 )

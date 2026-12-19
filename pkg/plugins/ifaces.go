@@ -27,8 +27,12 @@ type PluginSource interface {
 }
 
 type FileStore interface {
-	// File retrieves a plugin file.
+	// File retrieves a plugin file into memory.
+	// Files larger than a fixed maximum size are refused with ErrFileTooLarge.
 	File(ctx context.Context, pluginID, pluginVersion, filename string) (*File, error)
+	// Open opens a plugin file so it can be streamed without reading it into memory.
+	// The caller must close the returned file.
+	Open(ctx context.Context, pluginID, pluginVersion, filename string) (fs.File, error)
 }
 
 type File struct {

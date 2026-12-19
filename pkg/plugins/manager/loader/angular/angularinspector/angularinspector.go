@@ -53,19 +53,39 @@ func (i *PatternsListInspector) Inspect(ctx context.Context, p *plugins.Plugin) 
 			err = fmt.Errorf("close module.js: %w", closeErr)
 		}
 	}()
-	b, err := io.ReadAll(f)
-	if err != nil {
-		return false, fmt.Errorf("module.js readall: %w", err)
-	}
-	for _, d := range i.DetectorsProvider.ProvideDetectors(ctx) {
-		if d.DetectAngular(b) {
-			i.log.Debug("Angular detected", "pluginId", p.ID, "version", p.Info.Version, "detector", d.String())
-			isAngular = true
-			break
+	detectors := i.DetectorsProvider.ProvideDetectors(ctx)
+
+	// module.js is scanned in windows of bounded size so a large file is never held in memory.
+	// Consecutive windows share moduleJSScanOverlap bytes, so a match no longer than that
+	// which straddles a window boundary is still found.
+	buf := make([]byte, moduleJSScanChunkSize+moduleJSScanOverlap)
+	kept := 0
+	for first := true; ; first = false {
+		n, readErr := io.ReadFull(f, buf[kept:])
+		if n > 0 || first {
+			window := buf[:kept+n]
+			for _, d := range detectors {
+				if d.DetectAngular(window) {
+					i.log.Debug("Angular detected", "pluginId", p.ID, "version", p.Info.Version, "detector", d.String())
+					return true, nil
+				}
+			}
+			kept = min(len(window), moduleJSScanOverlap)
+			copy(buf, window[len(window)-kept:])
+		}
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			return false, nil
+		}
+		if readErr != nil {
+			return false, fmt.Errorf("module.js read: %w", readErr)
 		}
 	}
-	return
 }
+
+const (
+	moduleJSScanChunkSize = 1 << 20
+	moduleJSScanOverlap   = 64 << 10
+)
 
 // defaultDetectors contains all the detectors to detect Angular plugins.
 // They are executed in the specified order.

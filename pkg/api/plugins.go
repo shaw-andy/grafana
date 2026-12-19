@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -380,14 +381,38 @@ func (hs *HTTPServer) getPluginAssets(c *contextmodel.ReqContext) {
 
 // serveLocalPluginAsset returns the content of a plugin asset file from the local filesystem to the http client.
 func (hs *HTTPServer) serveLocalPluginAsset(c *contextmodel.ReqContext, plugin pluginstore.Plugin, assetPath string) {
-	f, err := hs.pluginFileStore.File(c.Req.Context(), plugin.ID, plugin.Info.Version, assetPath)
+	ctx := c.Req.Context()
+	f, err := hs.pluginFileStore.Open(ctx, plugin.ID, plugin.Info.Version, assetPath)
 	if err != nil {
-		if errors.Is(err, plugins.ErrFileNotExist) {
-			c.JsonApiErr(404, "Plugin file not found", nil)
+		hs.pluginAssetOpenError(c, err)
+		return
+	}
+	defer func() {
+		if err := f.Close(); err != nil {
+			hs.log.Error("Could not close plugin file", "pluginId", plugin.ID, "file", assetPath, "error", err)
+		}
+	}()
+
+	fi, err := f.Stat()
+	if err != nil {
+		hs.pluginAssetOpenError(c, err)
+		return
+	}
+	if fi.IsDir() {
+		c.JsonApiErr(404, "Plugin file not found", nil)
+		return
+	}
+
+	// Stream the file from its handle so concurrent or slow requests do not each hold a full copy.
+	// Files that cannot seek fall back to the file store's size-capped in-memory read.
+	content, ok := f.(io.ReadSeeker)
+	if !ok {
+		buffered, err := hs.pluginFileStore.File(ctx, plugin.ID, plugin.Info.Version, assetPath)
+		if err != nil {
+			hs.pluginAssetOpenError(c, err)
 			return
 		}
-		c.JsonApiErr(500, "Could not open plugin file", err)
-		return
+		content = bytes.NewReader(buffered.Content)
 	}
 
 	if hs.Cfg.Env == setting.Dev {
@@ -396,7 +421,15 @@ func (hs *HTTPServer) serveLocalPluginAsset(c *contextmodel.ReqContext, plugin p
 		c.Resp.Header().Set("Cache-Control", "public, max-age=3600")
 	}
 
-	http.ServeContent(c.Resp, c.Req, assetPath, f.ModTime, bytes.NewReader(f.Content))
+	http.ServeContent(c.Resp, c.Req, assetPath, fi.ModTime(), content)
+}
+
+func (hs *HTTPServer) pluginAssetOpenError(c *contextmodel.ReqContext, err error) {
+	if errors.Is(err, plugins.ErrFileNotExist) {
+		c.JsonApiErr(404, "Plugin file not found", nil)
+		return
+	}
+	c.JsonApiErr(500, "Could not open plugin file", err)
 }
 
 // redirectCDNPluginAsset redirects the http request to specified asset path on the configured plugins CDN.
