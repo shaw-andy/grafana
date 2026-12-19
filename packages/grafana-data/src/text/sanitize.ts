@@ -108,9 +108,81 @@ export function sanitizeTextPanelContent(unsanitizedString: string): string {
   }
 }
 
-// Returns sanitized SVG, free from XSS attacks to be used when rendering SVG content.
+// CSS functions and at-rules, other than url(), that make the browser fetch an address.
+const CSS_FETCH_PATTERN = /@import|image-set\(|image\(|cross-fade\(|src\(/;
+const CSS_URL_PATTERN = /url\(/g;
+const CSS_FRAGMENT_URL_ARGUMENT = /^[\t\n ]*['"]?[\x00-\x20]*#/;
+
+// CSS escapes (e.g. "\75 rl(") are resolved by the browser before it recognises url() or @import.
+function decodeCssEscapes(css: string): string {
+  return css
+    .replace(/\r\n?|\f/g, '\n')
+    .replace(/\\(?:([0-9a-fA-F]{1,6})[\t\n ]?|(\n)|([\s\S]))/g, (_match, hex, newline, char) => {
+      if (hex) {
+        const codePoint = parseInt(hex, 16);
+        const invalid = codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff);
+        return invalid ? '\ufffd' : String.fromCodePoint(codePoint);
+      }
+      return newline ? '' : char;
+    });
+}
+
+// True when CSS could load anything other than an element of the same SVG (url(#id)).
+function cssReferencesExternalResource(css: string): boolean {
+  const decoded = decodeCssEscapes(css).toLowerCase();
+  if (CSS_FETCH_PATTERN.test(decoded)) {
+    return true;
+  }
+  for (const match of decoded.matchAll(CSS_URL_PATTERN)) {
+    if (!CSS_FRAGMENT_URL_ARGUMENT.test(decoded.slice(match.index + match[0].length))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Outside of <a>, an SVG href is fetched as soon as the markup is inserted, with the viewer's cookies.
+function isAllowedSvgReference(tagName: string, url: string): boolean {
+  const trimmed = url.replace(/^[\x00-\x20]+/, '');
+  if (tagName === 'image') {
+    return /^data:image\//i.test(trimmed);
+  }
+  return trimmed.startsWith('#');
+}
+
+let svgPurifier: ReturnType<typeof DOMPurify> | undefined;
+
+function getSvgPurifier() {
+  if (!svgPurifier) {
+    svgPurifier = DOMPurify(window);
+    svgPurifier.addHook('uponSanitizeElement', (node, data) => {
+      if (data.tagName === 'style') {
+        // Collapse to a single text node so the CSS checked here is exactly the CSS that is kept.
+        const css = node.textContent ?? '';
+        node.textContent = cssReferencesExternalResource(css) ? '' : css;
+      }
+    });
+    svgPurifier.addHook('uponSanitizeAttribute', (node, data) => {
+      const tagName = node.nodeName.toLowerCase();
+      if (data.attrName === 'href' || data.attrName === 'xlink:href') {
+        if (tagName !== 'a' && !isAllowedSvgReference(tagName, data.attrValue)) {
+          data.keepAttr = false;
+        }
+        return;
+      }
+      // style and presentation attributes (fill, filter, mask, cursor, ...) are parsed as CSS.
+      if (cssReferencesExternalResource(data.attrValue)) {
+        data.keepAttr = false;
+      }
+    });
+  }
+  return svgPurifier;
+}
+
+// Returns sanitized SVG, free from XSS attacks and from references to external resources
+// (CSS url()/@import, image hrefs), to be used when rendering SVG content.
 function sanitizeSVGContent(unsanitizedString: string): string {
-  return DOMPurify.sanitize(unsanitizedString, { USE_PROFILES: { svg: true, svgFilters: true } });
+  return getSvgPurifier().sanitize(unsanitizedString, { USE_PROFILES: { svg: true, svgFilters: true } });
 }
 
 // Return a sanitized URL, free from XSS attacks, such as javascript:alert(1)
