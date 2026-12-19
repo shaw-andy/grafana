@@ -442,17 +442,22 @@ func sanitizeMetadataFromQueryData(res *backend.QueryDataResponse) {
 	}
 }
 
-// sanitizeData removes the query expressions from the dashboard data
+// sanitizeData removes the query expressions from the dashboard data.
+// Dashboards stored through the v0 API are not schema-migrated, so panels may still
+// live under the pre-grid "rows" array and must be sanitized as well.
 func sanitizeData(data *simplejson.Json) {
-	for _, panelObj := range data.Get("panels").MustArray() {
-		panel := simplejson.NewFromAny(panelObj)
+	sanitizePanels(data.Get("panels"))
 
-		// if the panel is a row and it is collapsed, get the queries from the panels inside the row
-		if panel.Get("type").MustString() == "row" && panel.Get("collapsed").MustBool() {
-			// recursive call to get queries from panels inside a row
-			sanitizeData(panel)
-			continue
-		}
+	for _, rowObj := range data.Get("rows").MustArray() {
+		sanitizePanels(simplejson.NewFromAny(rowObj).Get("panels"))
+	}
+}
+
+// sanitizePanels removes query expressions from every panel in the list, including panels
+// nested in rows regardless of the row's type or collapsed state.
+func sanitizePanels(panels *simplejson.Json) {
+	for _, panelObj := range panels.MustArray() {
+		panel := simplejson.NewFromAny(panelObj)
 
 		for _, targetObj := range panel.Get("targets").MustArray() {
 			target := simplejson.NewFromAny(targetObj)
@@ -460,6 +465,8 @@ func sanitizeData(data *simplejson.Json) {
 			target.Del("query")
 			target.Del("rawSql")
 		}
+
+		sanitizePanels(panel.Get("panels"))
 	}
 }
 
