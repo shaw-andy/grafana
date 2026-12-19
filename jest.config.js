@@ -52,6 +52,8 @@ module.exports = {
     customExportConditions: ['@grafana-app/source', 'browser'],
   },
   transform: {
+    // crash/index.ts constructs workers with import.meta.url, which Jest's CJS runtime cannot parse.
+    'public/app/core/crash/index\\.ts$': '<rootDir>/public/test/importMetaCjsTransformer.js',
     '^.+\\.(ts|tsx|js|jsx)$': [require.resolve('ts-jest')],
   },
   transformIgnorePatterns: [

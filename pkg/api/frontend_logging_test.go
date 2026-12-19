@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -347,4 +348,60 @@ func TestSourceMapStore_ResolvesEitherBundlerFromURL(t *testing.T) {
 func assertContextContains(t *testing.T, logRecord map[string]any, label string, value any) {
 	assert.Contains(t, logRecord, label)
 	assert.Equal(t, value, logRecord[label])
+}
+
+// urlLoginCredentialPlaceholder is an obvious stand-in for the auth_token query value.
+// Tests must not embed a real credential.
+const urlLoginCredentialPlaceholder = "URL_LOGIN_CREDENTIAL_PLACEHOLDER"
+
+func TestFrontendLogOmitsURLLoginCredential(t *testing.T) {
+	ts, err := time.Parse(time.RFC3339Nano, "2020-10-22T06:29:29.078Z")
+	require.NoError(t, err)
+
+	pageWithCredential := "https://grafana.example/d/uid?orgId=1&auth_token=" + urlLoginCredentialPlaceholder
+	crashContext := map[string]string{
+		"crash_app_url":    pageWithCredential,
+		"crash_user_email": "user@example.com",
+		"crash_user_login": "user",
+		"crash_user_name":  "User Example",
+	}
+
+	cases := []struct {
+		name    string
+		message string
+	}{
+		{name: "browser crash report", message: "browser crash detected"},
+		{name: "stale tab report", message: "stale browser tab detected"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			event := frontendlogging.FrontendGrafanaJavascriptAgentEvent{
+				Meta: frontendlogging.Meta{
+					Page: frontendlogging.Page{URL: pageWithCredential},
+					User: frontendlogging.User{Email: "user@example.com", ID: "45", Username: "user"},
+				},
+				Logs: []frontendlogging.Log{{
+					Message:   tc.message,
+					Timestamp: ts,
+					LogLevel:  frontendlogging.LogLevelWarning,
+					Context:   crashContext,
+				}},
+			}
+
+			logGrafanaJavascriptAgentEventScenario(t, "credential must not be written to the frontend log", event,
+				func(sc *scenarioContext, logs map[string]any, _ []SourceMapReadRecord) {
+					assert.Equal(t, http.StatusAccepted, sc.resp.Code)
+					assertLogOmitsCredential(t, logs, urlLoginCredentialPlaceholder)
+				})
+		})
+	}
+}
+
+func assertLogOmitsCredential(t *testing.T, logs map[string]any, credential string) {
+	t.Helper()
+	for key, value := range logs {
+		assert.NotContains(t, fmt.Sprint(key), credential)
+		assert.NotContains(t, fmt.Sprint(value), credential)
+	}
 }
