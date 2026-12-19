@@ -8,12 +8,14 @@ import { defaultTrustedTypesPolicy } from 'app/core/trustedTypePolicies';
 import { getPluginCode, getPluginLoadData, patchSandboxEnvironmentPrototype } from './codeLoader';
 import { getGeneralSandboxDistortionMap, distortLiveApis } from './distortions';
 import {
+  createSandboxPrism,
   getSafeSandboxDomElement,
   isDomElement,
   isLiveTarget,
   markDomElementStyleAsALiveTarget,
   patchObjectAsLiveTarget,
   patchWebAPIs,
+  type SandboxPrism,
 } from './documentSandbox';
 import { sandboxPluginDependencies } from './pluginDependencies';
 import { sandboxPluginComponents } from './sandboxComponents';
@@ -58,6 +60,7 @@ async function doImportPluginModuleInSandbox(meta: SandboxPluginMeta): Promise<S
   return new Promise(async (resolve, reject) => {
     const generalDistortionMap = getGeneralSandboxDistortionMap();
     let sandboxEnvironment: SandboxEnvironment;
+    let sandboxPrism: SandboxPrism | undefined;
     /*
      * this function is executed every time a plugin calls any DOM API
      * it must be kept as lean and performant as possible and sync
@@ -93,6 +96,7 @@ async function doImportPluginModuleInSandbox(meta: SandboxPluginMeta): Promise<S
       distortionCallback,
       defaultPolicy: defaultTrustedTypesPolicy,
       liveTargetCallback: isLiveTarget,
+      keepAlive: false,
       // endowments are custom variables we make available to plugins in their window object
       endowments: Object.getOwnPropertyDescriptors({
         // window.location is unforgeable, we make the location available via endowments
@@ -110,7 +114,15 @@ async function doImportPluginModuleInSandbox(meta: SandboxPluginMeta): Promise<S
         },
         get Prism() {
           // Similar to `window.monaco`, `window.Prism` may be undefined when invoked.
-          return Reflect.get(window, 'Prism');
+          const pagePrism = Reflect.get(window, 'Prism');
+          if (!pagePrism) {
+            return undefined;
+          }
+          if (!sandboxPrism) {
+            sandboxPrism = createSandboxPrism(pagePrism);
+          }
+          sandboxPrism.sync();
+          return sandboxPrism.prism;
         },
         get jQuery() {
           return Reflect.get(window, 'jQuery');
