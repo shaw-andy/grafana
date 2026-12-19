@@ -493,6 +493,11 @@ export function getConfig(opts: TimelineCoreOptions) {
             let dataIncr = u.data[0][1] - u.data[0][0];
             let skipFactor = ceil(foundIncr / dataIncr);
 
+            // A non-positive or non-finite step would never advance the index below
+            if (!(dataIncr > 0) || !Number.isFinite(skipFactor) || skipFactor < 1) {
+              return evenSplits(scaleMin, scaleMax, foundIncr);
+            }
+
             for (let i = 0; i < u.data[0].length; i += skipFactor) {
               let v = u.data[0][i];
 
@@ -551,6 +556,29 @@ export function getConfig(opts: TimelineCoreOptions) {
     init,
     drawClear,
   };
+}
+
+const MAX_EVEN_SPLITS = 1000;
+
+function evenSplits(scaleMin: number, scaleMax: number, incr: number): number[] {
+  if (!(incr > 0) || !Number.isFinite(incr) || !Number.isFinite(scaleMin) || !Number.isFinite(scaleMax)) {
+    return [];
+  }
+
+  let start = ceil(scaleMin / incr) * incr;
+  let count = Math.floor((scaleMax - start) / incr) + 1;
+
+  if (!(count > 0) || count > MAX_EVEN_SPLITS) {
+    return [];
+  }
+
+  let splits: number[] = [];
+
+  for (let i = 0; i < count; i++) {
+    splits.push(start + i * incr);
+  }
+
+  return splits;
 }
 
 function getFillColor(fieldConfig: { fillOpacity?: number; lineWidth?: number }, color: string) {

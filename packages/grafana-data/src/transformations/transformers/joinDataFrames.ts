@@ -83,12 +83,32 @@ export function maybeSortFrame(frame: DataFrame, fieldIdx: number) {
   if (fieldIdx >= 0) {
     let sortByField = frame.fields[fieldIdx];
 
-    if (sortByField.type !== FieldType.string && !isLikelyAscendingVector(sortByField.values)) {
+    // A sampled check can miss out-of-order pairs between samples, and consumers such as
+    // the timeline chart derive step sizes from adjacent values, so every pair is compared.
+    if (sortByField.type !== FieldType.string && !isAscendingVector(sortByField.values)) {
       frame = sortDataFrame(frame, fieldIdx);
     }
   }
 
   return frame;
+}
+
+function isAscendingVector(data: unknown[]) {
+  let prevVal: unknown = null;
+
+  for (let i = 0; i < data.length; i++) {
+    const v = data[i];
+
+    if (v != null) {
+      if (prevVal != null && v < prevVal) {
+        return false;
+      }
+
+      prevVal = v;
+    }
+  }
+
+  return true;
 }
 
 /**
