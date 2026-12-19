@@ -18,11 +18,39 @@ const DEFAULT_NAMESPACE_BASE_URL = `/apis/${API_GROUP}/${API_VERSION}/namespaces
 const defaultBaseQuery = createBaseQuery({ baseURL: BASE_URL });
 const snapshotBaseQuery = createBaseQuery({ baseURL: DEFAULT_NAMESPACE_BASE_URL });
 
+// Snapshot keys reach these endpoints from the page URL and from external snapshot servers.
+const SNAPSHOT_BY_KEY_ENDPOINTS = new Set([
+  'getSnapshot',
+  'getSnapshotDashboard',
+  'getSnapshotDeletekey',
+  'deleteSnapshot',
+  'deleteWithKey',
+]);
+
+// encodeURIComponent leaves `.` and `..` untouched, and the browser still resolves those as
+// relative segments, so they are rejected before the request is built.
+function hasDotSegment(url: string): boolean {
+  return url
+    .split('?')[0]
+    .split('/')
+    .some((segment) => {
+      const dots = segment.replace(/%2e/gi, '.');
+      return dots === '.' || dots === '..';
+    });
+}
+
 const baseQuery: BaseQueryFn<RequestOptions> = (args, api, extraOptions) => {
-  if (getAPINamespace() === 'org-0' && PUBLIC_SNAPSHOT_VIEW_ENDPOINTS.has(api.endpoint)) {
-    return snapshotBaseQuery(args, api, extraOptions);
+  let requestOptions = args;
+  if (SNAPSHOT_BY_KEY_ENDPOINTS.has(api.endpoint)) {
+    if (hasDotSegment(args.url)) {
+      return { error: new Error('Invalid snapshot key') };
+    }
+    requestOptions = { ...args, validatePath: true };
   }
-  return defaultBaseQuery(args, api, extraOptions);
+  if (getAPINamespace() === 'org-0' && PUBLIC_SNAPSHOT_VIEW_ENDPOINTS.has(api.endpoint)) {
+    return snapshotBaseQuery(requestOptions, api, extraOptions);
+  }
+  return defaultBaseQuery(requestOptions, api, extraOptions);
 };
 
 export const api = createApi({

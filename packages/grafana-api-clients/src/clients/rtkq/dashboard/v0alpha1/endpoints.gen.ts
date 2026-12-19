@@ -42,7 +42,7 @@ const injectedRtkApi = api
       }),
       getDashboard: build.query<GetDashboardApiResponse, GetDashboardApiArg>({
         query: (queryArg) => ({
-          url: `/dashboards/${queryArg.name}`,
+          url: `/dashboards/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -51,7 +51,7 @@ const injectedRtkApi = api
       }),
       replaceDashboard: build.mutation<ReplaceDashboardApiResponse, ReplaceDashboardApiArg>({
         query: (queryArg) => ({
-          url: `/dashboards/${queryArg.name}`,
+          url: `/dashboards/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.dashboard,
           params: {
@@ -65,7 +65,7 @@ const injectedRtkApi = api
       }),
       deleteDashboard: build.mutation<DeleteDashboardApiResponse, DeleteDashboardApiArg>({
         query: (queryArg) => ({
-          url: `/dashboards/${queryArg.name}`,
+          url: `/dashboards/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -80,7 +80,7 @@ const injectedRtkApi = api
       }),
       updateDashboard: build.mutation<UpdateDashboardApiResponse, UpdateDashboardApiArg>({
         query: (queryArg) => ({
-          url: `/dashboards/${queryArg.name}`,
+          url: `/dashboards/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -94,7 +94,7 @@ const injectedRtkApi = api
         invalidatesTags: ['Dashboard'],
       }),
       getDashboardDto: build.query<GetDashboardDtoApiResponse, GetDashboardDtoApiArg>({
-        query: (queryArg) => ({ url: `/dashboards/${queryArg.name}/dto` }),
+        query: (queryArg) => ({ url: `/dashboards/${encodeURIComponent(String(queryArg.name))}/dto` }),
         providesTags: ['Dashboard'],
       }),
       listLibraryPanel: build.query<ListLibraryPanelApiResponse, ListLibraryPanelApiArg>({
@@ -129,7 +129,7 @@ const injectedRtkApi = api
       }),
       getLibraryPanel: build.query<GetLibraryPanelApiResponse, GetLibraryPanelApiArg>({
         query: (queryArg) => ({
-          url: `/librarypanels/${queryArg.name}`,
+          url: `/librarypanels/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -138,7 +138,7 @@ const injectedRtkApi = api
       }),
       replaceLibraryPanel: build.mutation<ReplaceLibraryPanelApiResponse, ReplaceLibraryPanelApiArg>({
         query: (queryArg) => ({
-          url: `/librarypanels/${queryArg.name}`,
+          url: `/librarypanels/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.libraryPanel,
           params: {
@@ -152,7 +152,7 @@ const injectedRtkApi = api
       }),
       deleteLibraryPanel: build.mutation<DeleteLibraryPanelApiResponse, DeleteLibraryPanelApiArg>({
         query: (queryArg) => ({
-          url: `/librarypanels/${queryArg.name}`,
+          url: `/librarypanels/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -167,7 +167,7 @@ const injectedRtkApi = api
       }),
       updateLibraryPanel: build.mutation<UpdateLibraryPanelApiResponse, UpdateLibraryPanelApiArg>({
         query: (queryArg) => ({
-          url: `/librarypanels/${queryArg.name}`,
+          url: `/librarypanels/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -233,7 +233,10 @@ const injectedRtkApi = api
         invalidatesTags: ['Snapshot'],
       }),
       deleteWithKey: build.mutation<DeleteWithKeyApiResponse, DeleteWithKeyApiArg>({
-        query: (queryArg) => ({ url: `/snapshots/delete/${queryArg.deleteKey}`, method: 'DELETE' }),
+        query: (queryArg) => ({
+          url: `/snapshots/delete/${encodeURIComponent(String(queryArg.deleteKey))}`,
+          method: 'DELETE',
+        }),
         invalidatesTags: ['Snapshot'],
       }),
       getSnapshotSettings: build.query<GetSnapshotSettingsApiResponse, GetSnapshotSettingsApiArg>({
@@ -242,7 +245,7 @@ const injectedRtkApi = api
       }),
       getSnapshot: build.query<GetSnapshotApiResponse, GetSnapshotApiArg>({
         query: (queryArg) => ({
-          url: `/snapshots/${queryArg.name}`,
+          url: `/snapshots/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -251,7 +254,7 @@ const injectedRtkApi = api
       }),
       deleteSnapshot: build.mutation<DeleteSnapshotApiResponse, DeleteSnapshotApiArg>({
         query: (queryArg) => ({
-          url: `/snapshots/${queryArg.name}`,
+          url: `/snapshots/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -265,11 +268,11 @@ const injectedRtkApi = api
         invalidatesTags: ['Snapshot'],
       }),
       getSnapshotDashboard: build.query<GetSnapshotDashboardApiResponse, GetSnapshotDashboardApiArg>({
-        query: (queryArg) => ({ url: `/snapshots/${queryArg.name}/dashboard` }),
+        query: (queryArg) => ({ url: `/snapshots/${encodeURIComponent(String(queryArg.name))}/dashboard` }),
         providesTags: ['Snapshot'],
       }),
       getSnapshotDeletekey: build.query<GetSnapshotDeletekeyApiResponse, GetSnapshotDeletekeyApiArg>({
-        query: (queryArg) => ({ url: `/snapshots/${queryArg.name}/deletekey` }),
+        query: (queryArg) => ({ url: `/snapshots/${encodeURIComponent(String(queryArg.name))}/deletekey` }),
         providesTags: ['Snapshot'],
       }),
     }),
