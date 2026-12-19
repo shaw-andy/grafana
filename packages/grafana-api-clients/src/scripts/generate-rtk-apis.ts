@@ -119,7 +119,9 @@ const config: ConfigFile = {
     },
     ...createAPIConfig('advisor', 'v0alpha1'),
     ...createAPIConfig('correlations', 'v0alpha1'),
-    ...createAPIConfig('dashboard', 'v0alpha1'),
+    // Snapshot names come from the page URL and from external snapshot servers, so they must
+    // stay a single path segment.
+    ...createAPIConfig('dashboard', 'v0alpha1', undefined, { encodePathParams: true }),
     ...createAPIConfig('dashboard', 'v1beta1'),
     ...createAPIConfig('dashboard', 'v2beta1'),
     ...createAPIConfig('dashboard', 'v2'),

@@ -81,6 +81,15 @@ function mapK8sSnapshotItem(item: {
   };
 }
 
+// Mirrors the apiserver's path segment name rules: a snapshot name must stay a single
+// segment of the /snapshots/<name> URL so the browser cannot resolve it to another route.
+function assertSnapshotName(name: string): string {
+  if (!name || name === '.' || name === '..' || /[\/\\%]/.test(name)) {
+    throw new Error(`Invalid snapshot key: ${JSON.stringify(name)}`);
+  }
+  return name;
+}
+
 class K8sAPI implements DashboardSnapshotSrv {
   async create(cmd: SnapshotCreateCommand): Promise<SnapshotCreateResponse> {
     // CreateSnapshotApiResponse is `any` in the generated types; the legacy backend
@@ -107,7 +116,8 @@ class K8sAPI implements DashboardSnapshotSrv {
   }
 
   async deleteSnapshot(uid: string) {
-    await dispatch(dashboardAPIv0alpha1.endpoints.deleteSnapshot.initiate({ name: uid })).unwrap();
+    const name = assertSnapshotName(uid);
+    await dispatch(dashboardAPIv0alpha1.endpoints.deleteSnapshot.initiate({ name })).unwrap();
   }
 
   async getSharingOptions(): Promise<SnapshotSharingOptions> {
@@ -127,11 +137,12 @@ class K8sAPI implements DashboardSnapshotSrv {
     // For anonymous callers (`org-0`) the dashboard v0alpha1 baseAPI routes these
     // read-by-key endpoints to the `default` namespace, so the public snapshot view works
     // through RTK like every other method.
+    const name = assertSnapshotName(uid);
     const snapshotPromise = dispatch(
-      dashboardAPIv0alpha1.endpoints.getSnapshot.initiate({ name: uid }, { forceRefetch: true })
+      dashboardAPIv0alpha1.endpoints.getSnapshot.initiate({ name }, { forceRefetch: true })
     );
     const dashboardPromise = dispatch(
-      dashboardAPIv0alpha1.endpoints.getSnapshotDashboard.initiate({ name: uid }, { forceRefetch: true })
+      dashboardAPIv0alpha1.endpoints.getSnapshotDashboard.initiate({ name }, { forceRefetch: true })
     );
     try {
       const [snapshotResponse, dashboardResponse] = await Promise.all([
