@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,8 +53,18 @@ func userPermCacheKey(namespace, userUID, action string, actionSets []string) st
 	return namespace + ".perm_" + userUID + "_" + permCacheActionPart(action, actionSets)
 }
 
+// userPermDenialCacheKey scopes a denial to one exact name and parent folder.
+// Both are user-chosen and may contain any separator we could pick, so the name
+// is length-prefixed before hashing to keep (name, parent) pairs unambiguous.
+// '#' cannot appear in resource names, so these keys never match the legacy
+// "_name_parent" format written by older instances sharing the cache.
 func userPermDenialCacheKey(namespace, userUID, action string, actionSets []string, name, parent string) string {
-	return namespace + ".perm_" + userUID + "_" + permCacheActionPart(action, actionSets) + "_" + name + "_" + parent
+	h := sha256.New()
+	h.Write([]byte(strconv.Itoa(len(name))))
+	h.Write([]byte{':'})
+	h.Write([]byte(name))
+	h.Write([]byte(parent))
+	return namespace + ".perm_" + userUID + "_" + permCacheActionPart(action, actionSets) + "#" + hex.EncodeToString(h.Sum(nil))
 }
 
 func userBasicRoleCacheKey(namespace, userUID string) string {

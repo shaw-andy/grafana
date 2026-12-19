@@ -120,3 +120,48 @@ func TestPermCacheKeyLength(t *testing.T) {
 		}
 	}
 }
+
+func TestUserPermDenialCacheKey(t *testing.T) {
+	key := func(name, parent string) string {
+		return userPermDenialCacheKey("org-12", "user", "dashboards:read", nil, name, parent)
+	}
+
+	t.Run("name and folder boundaries do not collide", func(t *testing.T) {
+		pairs := [][2]string{
+			{"billing_acme", "prod"},
+			{"billing", "acme_prod"},
+			{"billing_acme_prod", ""},
+			{"", "billing_acme_prod"},
+			{"billing_acme_", "prod"},
+			{"billing", "_acme_prod"},
+			{"1:a", "b"},
+			{"1", ":ab"},
+			{"a", "1:b"},
+		}
+		seen := map[string][2]string{}
+		for _, p := range pairs {
+			k := key(p[0], p[1])
+			prev, dup := seen[k]
+			require.Falsef(t, dup, "%v and %v share denial key %s", prev, p, k)
+			seen[k] = p
+		}
+	})
+
+	t.Run("same name and folder share a key", func(t *testing.T) {
+		assert.Equal(t, key("billing", "acme_prod"), key("billing", "acme_prod"))
+	})
+
+	t.Run("does not match the legacy underscore-joined format", func(t *testing.T) {
+		legacy := "org-12.perm_user_" + permCacheActionPart("dashboards:read", nil) + "_billing_acme_prod"
+		assert.NotEqual(t, legacy, key("billing", "acme_prod"))
+		assert.NotEqual(t, legacy, key("billing_acme", "prod"))
+	})
+
+	t.Run("stays within the memcached key limit for max-length names", func(t *testing.T) {
+		const memcachedMaxKeyLen = 250
+		longName := strings.Repeat("d", 253)
+		longFolder := strings.Repeat("f", 253)
+		k := userPermDenialCacheKey(strings.Repeat("n", 40), strings.Repeat("u", 40), "dashboards:read", []string{"dashboards:view"}, longName, longFolder)
+		assert.LessOrEqual(t, len(k), memcachedMaxKeyLen)
+	})
+}
