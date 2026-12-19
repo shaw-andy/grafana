@@ -44,6 +44,11 @@ func Validate(_ context.Context, obj runtime.Object, allowInsecure bool) field.E
 		if !strings.HasPrefix(gh.URL, "https://") && !strings.HasPrefix(gh.URL, "http://") {
 			list = append(list, field.Invalid(field.NewPath("spec", "github", "url"), gh.URL, "URL must start with https:// or http://"))
 		}
+		if repo.Spec.Connection != nil && repo.Spec.Connection.Name != "" {
+			if err := ValidateServerHost(gh.URL, ""); err != nil {
+				list = append(list, field.Invalid(field.NewPath("spec", "github", "url"), gh.URL, "a repository using a connection must be hosted on https://github.com"))
+			}
+		}
 	}
 
 	if len(list) > 0 {

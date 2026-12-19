@@ -12,6 +12,7 @@ import (
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/connection"
 	"github.com/grafana/grafana/apps/provisioning/pkg/connection/github"
+	ghrepo "github.com/grafana/grafana/apps/provisioning/pkg/repository/github"
 	common "github.com/grafana/grafana/pkg/apimachinery/apis/common/v0alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -1803,6 +1804,34 @@ func TestConnection_GenerateRepositoryToken(t *testing.T) {
 			expectedError: "failed to parse repo URL",
 		},
 		{
+			name: "repository URL on a non-GitHub host is refused before minting a token",
+			connection: &provisioning.Connection{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-connection"},
+				Spec: provisioning.ConnectionSpec{
+					Type: provisioning.GithubConnectionType,
+					GitHub: &provisioning.GitHubConnectionConfig{
+						AppID:          "123",
+						InstallationID: "456",
+					},
+				},
+				Secure: provisioning.ConnectionSecure{
+					Token: common.InlineSecureValue{
+						Create: common.RawSecureValue("jwt-token"),
+					},
+				},
+			},
+			repo: &provisioning.Repository{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-repo"},
+				Spec: provisioning.RepositorySpec{
+					Type: provisioning.GitHubRepositoryType,
+					GitHub: &provisioning.GitHubRepositoryConfig{
+						URL: "https://git.example.com/test-owner/test-repo",
+					},
+				},
+			},
+			expectedError: connection.ErrRepositoryAccess.Error(),
+		},
+		{
 			name: "GitHub API error",
 			connection: &provisioning.Connection{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-connection"},
@@ -2210,6 +2239,63 @@ func TestNewConnectionWithCustomConfig(t *testing.T) {
 	claims, ok := parsedToken.Claims.(jwt.MapClaims)
 	require.True(t, ok)
 	assert.Equal(t, "custom-app-id", claims["iss"], "issuer should come from the injected config, not spec.github")
+}
+
+func TestConnection_GenerateRepositoryToken_CustomServerHost(t *testing.T) {
+	obj := &provisioning.Connection{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-connection"},
+		Spec: provisioning.ConnectionSpec{
+			Type: provisioning.GithubEnterpriseConnectionType,
+			GitHubEnterprise: &provisioning.GitHubEnterpriseConnectionConfig{
+				AppID:          "123",
+				InstallationID: "456",
+				ServerURL:      "https://ghes.example.com",
+			},
+		},
+	}
+	repoWithURL := func(u string) *provisioning.Repository {
+		return &provisioning.Repository{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-repo"},
+			Spec: provisioning.RepositorySpec{
+				Type:             provisioning.GitHubEnterpriseRepositoryType,
+				GitHubEnterprise: &provisioning.GitHubEnterpriseRepositoryConfig{URL: u},
+			},
+		}
+	}
+
+	t.Run("mints a token for a repository on the configured server", func(t *testing.T) {
+		cfg := github.NewMockConnectionConfig(t)
+		cfg.EXPECT().CustomServerURL().Return("https://ghes.example.com")
+		cfg.EXPECT().InstallationID().Return("456")
+
+		mockFactory := github.NewMockGithubFactory(t)
+		mockClient := github.NewMockClient(t)
+		mockFactory.EXPECT().New(mock.Anything, common.RawSecureValue("jwt-token"), mock.Anything).Return(mockClient, nil)
+		mockClient.EXPECT().CreateInstallationAccessToken(mock.Anything, "456", "test-repo").
+			Return(github.InstallationToken{Token: "placeholder"}, nil)
+
+		conn := github.NewConnectionWithCustomConfig(obj, mockFactory, github.ConnectionSecrets{Token: "jwt-token"}, cfg)
+		_, err := conn.GenerateRepositoryToken(t.Context(), repoWithURL("https://ghes.example.com/test-owner/test-repo"))
+		require.NoError(t, err)
+	})
+
+	for _, u := range []string{
+		"https://github.com/test-owner/test-repo",
+		"https://attacker.example.com/test-owner/test-repo",
+		"https://ghes.example.com.attacker.example/test-owner/test-repo",
+		"https://ghes.example.com:8443/test-owner/test-repo",
+		"http://ghes.example.com/test-owner/test-repo",
+	} {
+		t.Run("refuses "+u, func(t *testing.T) {
+			cfg := github.NewMockConnectionConfig(t)
+			cfg.EXPECT().CustomServerURL().Return("https://ghes.example.com")
+
+			conn := github.NewConnectionWithCustomConfig(obj, github.NewMockGithubFactory(t), github.ConnectionSecrets{Token: "jwt-token"}, cfg)
+			_, err := conn.GenerateRepositoryToken(t.Context(), repoWithURL(u))
+			require.ErrorIs(t, err, connection.ErrRepositoryAccess)
+			require.ErrorIs(t, err, ghrepo.ErrUntrustedHost)
+		})
+	}
 }
 
 func getIssuingAndExpirationTimeFromToken(token common.RawSecureValue) (time.Time, time.Time, error) {

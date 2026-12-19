@@ -330,6 +330,12 @@ func (c *Connection) GenerateRepositoryToken(ctx context.Context, repo *provisio
 		return nil, fmt.Errorf("failed to parse repo URL: %w", err)
 	}
 
+	// The token is scoped by repository name only, so a URL on another host would
+	// receive a valid token for the same-named repository on the GitHub server.
+	if err := github.ValidateServerHost(repo.URL(), c.cfg.CustomServerURL()); err != nil {
+		return nil, fmt.Errorf("%w: %w", connection.ErrRepositoryAccess, err)
+	}
+
 	// Create the GitHub client with the JWT token
 	ghClient, err := c.ghFactory.New(ctx, c.secrets.Token, WithCustomServerURL(c.cfg.CustomServerURL()))
 	if err != nil {
