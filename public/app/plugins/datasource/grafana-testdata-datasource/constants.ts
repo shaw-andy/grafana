@@ -33,5 +33,17 @@ export const defaultQuery: TestDataDataQuery = {
   refId: '',
 };
 
+// Annotation events are generated in the viewer's browser, so the saved count must be bounded.
+// Matches the backend's cap on the same `lines` field for the logs scenario.
+export const MAX_ANNOTATION_COUNT = 10000;
+
+export function clampAnnotationCount(count: unknown): number {
+  const value = Math.floor(Number(count));
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.min(value, MAX_ANNOTATION_COUNT);
+}
+
 // @todo export from logs model
 export const DATAPLANE_LABEL_TYPES_NAME = 'labelTypes';
