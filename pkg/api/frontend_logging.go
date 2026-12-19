@@ -39,26 +39,28 @@ func GrafanaJavascriptAgentLogMessageHandler(store *frontendlogging.SourceMapSto
 				for k, v := range frontendlogging.KeyValToInterfaceMap(logEntry.KeyValContext()) {
 					ctx = append(ctx, k, v)
 				}
+				ctx = frontendlogging.RedactCtx(ctx)
+				message := frontendlogging.RedactURLCredentials(logEntry.Message)
 				switch logEntry.LogLevel {
 				case frontendlogging.LogLevelDebug, frontendlogging.LogLevelTrace:
 					{
 						ctx = append(ctx, "original_log_level", logEntry.LogLevel)
-						frontendLogger.Debug(logEntry.Message, ctx...)
+						frontendLogger.Debug(message, ctx...)
 					}
 				case frontendlogging.LogLevelError:
 					{
 						ctx = append(ctx, "original_log_level", logEntry.LogLevel)
-						frontendLogger.Error(logEntry.Message, ctx...)
+						frontendLogger.Error(message, ctx...)
 					}
 				case frontendlogging.LogLevelWarning:
 					{
 						ctx = append(ctx, "original_log_level", logEntry.LogLevel)
-						frontendLogger.Warn(logEntry.Message, ctx...)
+						frontendLogger.Warn(message, ctx...)
 					}
 				default:
 					{
 						ctx = append(ctx, "original_log_level", logEntry.LogLevel)
-						frontendLogger.Info(logEntry.Message, ctx...)
+						frontendLogger.Info(message, ctx...)
 					}
 				}
 			}
@@ -71,6 +73,7 @@ func GrafanaJavascriptAgentLogMessageHandler(store *frontendlogging.SourceMapSto
 					ctx = event.AddMetaToContext(ctx)
 					ctx = append(ctx, measurementName, measurementValue)
 					ctx = append(ctx, "kind", "measurement", "original_timestamp", measurementEntry.Timestamp)
+					ctx = frontendlogging.RedactCtx(ctx)
 					frontendLogger.Info("Measurement: "+measurementEntry.Type, ctx...)
 				}
 			}
@@ -83,7 +86,8 @@ func GrafanaJavascriptAgentLogMessageHandler(store *frontendlogging.SourceMapSto
 				transformedException := frontendlogging.TransformException(c.Req.Context(), &exception, store)
 				ctx = append(ctx, "kind", "exception", "type", transformedException.Type, "value", transformedException.Value, "stacktrace", transformedException.String())
 				ctx = append(ctx, "original_timestamp", exception.Timestamp)
-				frontendLogger.Error(exception.Message(), ctx...)
+				ctx = frontendlogging.RedactCtx(ctx)
+				frontendLogger.Error(frontendlogging.RedactURLCredentials(exception.Message()), ctx...)
 			}
 		}
 		c.Resp.WriteHeader(http.StatusAccepted)
