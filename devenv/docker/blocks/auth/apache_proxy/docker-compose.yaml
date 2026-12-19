@@ -6,4 +6,7 @@
 
   apacheproxy:
     build: docker/blocks/auth/apache_proxy
-    network_mode: host
+    ports:
+      - "10081:10081"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
