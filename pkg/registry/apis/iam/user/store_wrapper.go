@@ -63,7 +63,7 @@ func (f *StoreWrapper) getHiddenUsers(ctx context.Context) (map[string]struct{},
 		hidden := make(map[string]struct{})
 		for _, s := range settings {
 			for login := range strings.SplitSeq(s.Value, ",") {
-				login = strings.TrimSpace(login)
+				login = strings.ToLower(strings.TrimSpace(login))
 				if login != "" {
 					hidden[login] = struct{}{}
 				}
@@ -73,6 +73,13 @@ func (f *StoreWrapper) getHiddenUsers(ctx context.Context) (map[string]struct{},
 	}
 
 	return nil, errors.New("user store wrapper: neither cfgProvider nor settingService is configured")
+}
+
+// isHiddenLogin matches case-insensitively because logins are stored lowercase
+// and hidden_users entries are lowercased when loaded.
+func isHiddenLogin(hiddenUsers map[string]struct{}, login string) bool {
+	_, isHidden := hiddenUsers[strings.ToLower(login)]
+	return isHidden
 }
 
 // AfterGet returns NotFound if the user's login is in the hidden users list
@@ -102,7 +109,7 @@ func (f *StoreWrapper) AfterGet(ctx context.Context, obj runtime.Object) error {
 	}
 
 	login := u.Spec.Login
-	if _, isHidden := hiddenUsers[login]; isHidden && login != authInfo.GetUsername() {
+	if isHiddenLogin(hiddenUsers, login) && login != authInfo.GetUsername() {
 		return apierrors.NewNotFound(iamv0.UserResourceInfo.GroupResource(), u.Name)
 	}
 
@@ -137,7 +144,7 @@ func (f *StoreWrapper) FilterList(ctx context.Context, list runtime.Object) (run
 	requesterLogin := authInfo.GetUsername()
 	filtered := make([]iamv0.User, 0, len(userList.Items))
 	for _, u := range userList.Items {
-		if _, isHidden := hiddenUsers[u.Spec.Login]; !isHidden || u.Spec.Login == requesterLogin {
+		if !isHiddenLogin(hiddenUsers, u.Spec.Login) || u.Spec.Login == requesterLogin {
 			filtered = append(filtered, u)
 		}
 	}
@@ -165,7 +172,7 @@ func (f *StoreWrapper) BeforeCreate(ctx context.Context, obj runtime.Object) err
 		return nil
 	}
 
-	if _, isHidden := hiddenUsers[u.Spec.Login]; isHidden {
+	if isHiddenLogin(hiddenUsers, u.Spec.Login) {
 		f.logger.Info("blocked create for hidden user", "login", u.Spec.Login, "name", u.Name)
 		return apierrors.NewForbidden(iamv0.UserResourceInfo.GroupResource(), u.Name, errors.New("operation not permitted"))
 	}
@@ -193,7 +200,7 @@ func (f *StoreWrapper) BeforeUpdate(ctx context.Context, oldObj, obj runtime.Obj
 		return nil
 	}
 
-	if _, isHidden := hiddenUsers[oldUser.Spec.Login]; isHidden {
+	if isHiddenLogin(hiddenUsers, oldUser.Spec.Login) {
 		f.logger.Info("blocked update for hidden user", "login", oldUser.Spec.Login, "name", oldUser.Name)
 		return apierrors.NewForbidden(iamv0.UserResourceInfo.GroupResource(), oldUser.Name, errors.New("operation not permitted"))
 	}
@@ -204,7 +211,7 @@ func (f *StoreWrapper) BeforeUpdate(ctx context.Context, oldObj, obj runtime.Obj
 		return nil
 	}
 
-	if _, isHidden := hiddenUsers[newUser.Spec.Login]; isHidden {
+	if isHiddenLogin(hiddenUsers, newUser.Spec.Login) {
 		f.logger.Info("blocked update to hidden user login", "login", newUser.Spec.Login, "name", newUser.Name)
 		return apierrors.NewForbidden(iamv0.UserResourceInfo.GroupResource(), newUser.Name, errors.New("operation not permitted"))
 	}
@@ -238,7 +245,7 @@ func (f *StoreWrapper) BeforeDelete(ctx context.Context, obj runtime.Object) err
 		return nil
 	}
 
-	if _, isHidden := hiddenUsers[u.Spec.Login]; isHidden {
+	if isHiddenLogin(hiddenUsers, u.Spec.Login) {
 		f.logger.Info("blocked delete for hidden user", "login", u.Spec.Login, "name", u.Name)
 		return apierrors.NewForbidden(iamv0.UserResourceInfo.GroupResource(), u.Name, errors.New("operation not permitted"))
 	}
