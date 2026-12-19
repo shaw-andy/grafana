@@ -5,20 +5,28 @@ import (
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
-	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginaccesscontrol"
 )
 
-// Remote deployments bypass the legacy app-access permission check because local
-// plugin settings are unavailable. Authentication remains in authenticatingWrapper;
-// this implementation grants app access regardless of the requester or scope.
+// Remote deployments have no local RBAC store or scope resolvers, so access is
+// decided only by the permissions the authenticated requester itself carries.
+// A requester without a matching permission (for example plugins.app:access
+// scoped to the requested plugin id) is denied.
 type pluginManifestAccessControl struct{}
 
 var _ accesscontrol.AccessControl = pluginManifestAccessControl{}
 
-func (pluginManifestAccessControl) Evaluate(_ context.Context, _ identity.Requester, evaluator accesscontrol.Evaluator) (bool, error) {
-	return evaluator.EvaluateCustom(func(action string, _ ...string) (bool, error) {
-		return action == pluginaccesscontrol.ActionAppAccess, nil
-	})
+func (pluginManifestAccessControl) Evaluate(_ context.Context, user identity.Requester, evaluator accesscontrol.Evaluator) (bool, error) {
+	if user == nil || user.IsNil() || evaluator == nil {
+		return false, nil
+	}
+	permissions := user.GetPermissions()
+	if user.GetOrgID() == accesscontrol.NoOrgID {
+		permissions = user.GetGlobalPermissions()
+	}
+	if len(permissions) == 0 {
+		return false, nil
+	}
+	return evaluator.Evaluate(permissions), nil
 }
 
 func (pluginManifestAccessControl) RegisterScopeAttributeResolver(string, accesscontrol.ScopeAttributeResolver) {

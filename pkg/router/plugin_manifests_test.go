@@ -26,6 +26,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/plugins/definition"
 	apiserverauthenticator "github.com/grafana/grafana/pkg/services/apiserver/auth/authenticator"
+	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginaccesscontrol"
 	"github.com/grafana/grafana/pkg/storage/unified/resource"
 	"github.com/grafana/grafana/pkg/storage/unified/resourcepb"
 )
@@ -473,8 +474,14 @@ func TestPluginManifestsTargetServesKindsWithoutBackendClient(t *testing.T) {
 	defer srv.Close()
 	storage := &manifestKindResourceClient{}
 	target, err := newPluginManifestsTarget(srv.URL, nil, srv.Client(), PluginDependencies{Unified: storage},
-		manifestTokenAuthenticatorFunc(func(context.Context, string) (identity.Requester, error) {
-			return &identity.StaticRequester{Type: types.TypeUser, OrgID: 1, Namespace: "default"}, nil
+		manifestTokenAuthenticatorFunc(func(_ context.Context, token string) (identity.Requester, error) {
+			requester := &identity.StaticRequester{Type: types.TypeUser, OrgID: 1, Namespace: "default"}
+			if token == "test-token" {
+				requester.Permissions = map[int64]map[string][]string{1: {
+					pluginaccesscontrol.ActionAppAccess: {pluginaccesscontrol.ScopeProvider.GetResourceScope(entry.Definition.JSONData.ID)},
+				}}
+			}
+			return requester, nil
 		}))
 	require.NoError(t, err)
 	target.poll(t.Context(), make(chan struct{}, 1))
@@ -482,17 +489,28 @@ func TestPluginManifestsTargetServesKindsWithoutBackendClient(t *testing.T) {
 	handler, err := target.Backends()[0].Load(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(handler.(*authenticatingWrapper).Handler.(interface{ Destroy() }).Destroy)
-	request := func(method, path, body string) *httptest.ResponseRecorder {
+	requestAs := func(token, method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("X-Access-Token", "test-token")
+		req.Header.Set("X-Access-Token", token)
 		req.Header.Set("Content-Type", "application/json")
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, req)
 		return res
 	}
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return requestAs("test-token", method, path, body)
+	}
 	root := "/apis/appsdktest.ext.grafana.app/v1alpha1"
-	res := request(http.MethodGet, root, "")
+
+	res := requestAs("ungranted-token", http.MethodGet, root, "")
+	require.Equal(t, http.StatusForbidden, res.Code, res.Body.String())
+	res = requestAs("ungranted-token", http.MethodPost, root+"/namespaces/default/things", `{"apiVersion":"appsdktest.ext.grafana.app/v1alpha1","kind":"Thing","metadata":{"name":"example"}}`)
+	require.Equal(t, http.StatusForbidden, res.Code, res.Body.String())
+	require.Nil(t, storage.created)
+
+	res = request(http.MethodGet, root, "")
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 	var discovery metav1.APIResourceList
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &discovery))
