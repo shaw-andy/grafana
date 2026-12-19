@@ -18,7 +18,7 @@ func TestSingleTenantBreakersIsolateGroupsOnSameHost(t *testing.T) {
 				st := newTestSingleTenantFallback(t)
 				st.resolveHost = func(context.Context, int64) (string, error) { return "https://tenant.example.com", nil }
 				calls := map[string]int{}
-				st.transport = testFallbackTransport(func(req *http.Request) (*http.Response, error) {
+				setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
 					require.Equal(t, "tenant.example.com", req.URL.Host)
 					group := GroupFromPath(req.URL.Path)
 					calls[group]++
@@ -40,7 +40,7 @@ func TestSingleTenantBreakersIsolateGroupsOnSameHost(t *testing.T) {
 				request := func(group, version string) int {
 					recorder := httptest.NewRecorder()
 					path := "/apis/" + group + "/" + version + "/namespaces/stacks-123/widgets"
-					router.HandleFunc(recorder, httptest.NewRequest(http.MethodGet, path, nil), http.NotFoundHandler())
+					router.HandleFunc(recorder, newFallbackRequest(http.MethodGet, path, nil), http.NotFoundHandler())
 					return recorder.Code
 				}
 				for range 6 {
@@ -64,7 +64,7 @@ func TestSingleTenantDiscoveryBreakerIsSeparateOnSameHost(t *testing.T) {
 	st.resolveHost = func(context.Context, int64) (string, error) { return st.discoveryHost.String(), nil }
 	discoveryCalls := 0
 	tenantCalls := 0
-	st.transport = testFallbackTransport(func(req *http.Request) (*http.Response, error) {
+	setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
 		code := http.StatusNoContent
 		if req.URL.Path == "/apis" {
 			discoveryCalls++
@@ -76,7 +76,7 @@ func TestSingleTenantDiscoveryBreakerIsSeparateOnSameHost(t *testing.T) {
 	})
 	request := func(path string) int {
 		recorder := httptest.NewRecorder()
-		st.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		st.ServeHTTP(recorder, newFallbackRequest(http.MethodGet, path, nil))
 		return recorder.Code
 	}
 	for range 6 {

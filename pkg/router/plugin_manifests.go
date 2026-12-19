@@ -292,7 +292,7 @@ type authenticatingWrapper struct {
 }
 
 func (a *authenticatingWrapper) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	info := a.authenticate(w, req)
+	info := authenticateAccessToken(w, req, a.authn, "router.plugin.authenticate")
 	if info == nil {
 		return
 	}
@@ -300,9 +300,18 @@ func (a *authenticatingWrapper) ServeHTTP(w http.ResponseWriter, req *http.Reque
 	a.Handler.ServeHTTP(w, req.WithContext(ctx))
 }
 
-func (a *authenticatingWrapper) authenticate(w http.ResponseWriter, req *http.Request) identity.Requester {
-	ctx, span := otel.Tracer("github.com/grafana/grafana/pkg/router").Start(routerTraceContext(req), "router.plugin.authenticate")
+// authenticateAccessToken verifies the request's X-Access-Token. On failure it
+// writes the error response and returns nil.
+func authenticateAccessToken(w http.ResponseWriter, req *http.Request, authenticator authn.TokenAuthenticator, spanName string) identity.Requester {
+	ctx, span := otel.Tracer("github.com/grafana/grafana/pkg/router").Start(routerTraceContext(req), spanName)
 	defer span.End()
+
+	if authenticator == nil {
+		span.SetAttributes(semconv.ErrorTypeKey.String("authentication_not_configured"))
+		span.SetStatus(codes.Error, "")
+		_ = errhttp.Write(ctx, apierrors.NewUnauthorized("access token verification is not configured"), w)
+		return nil
+	}
 
 	token := req.Header.Get("X-Access-Token")
 	if token == "" {
@@ -312,7 +321,7 @@ func (a *authenticatingWrapper) authenticate(w http.ResponseWriter, req *http.Re
 		return nil
 	}
 
-	info, err := a.authn.AuthenticateToken(ctx, token)
+	info, err := authenticator.AuthenticateToken(ctx, token)
 	if err != nil {
 		errorType := "authentication_failure"
 		if apierrors.IsUnauthorized(err) {

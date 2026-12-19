@@ -4,19 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/grafana/authlib/types"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/sony/gobreaker/v2"
 	"golang.org/x/sync/singleflight"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
+	"github.com/grafana/grafana/pkg/services/authn"
+	"github.com/grafana/grafana/pkg/util/errhttp"
 )
 
 // LoaderWithSingleTenantFallback supplies the standalone router's handler for unregistered API groups.
@@ -48,13 +57,20 @@ type singleTenantFallback struct {
 	lookups       singleflight.Group
 	resolveHost   func(context.Context, int64) (string, error)
 	discoveryHost *url.URL
-	transport     *http.Transport
+	// authn verifies callers before anything is forwarded; nil rejects every request.
+	authn authn.TokenAuthenticator
+	// transport reaches the operator-configured discovery host.
+	transport *http.Transport
+	// stackTransport reaches stack URLs returned by Grafana.com and refuses
+	// to connect to non-public addresses.
+	stackTransport *http.Transport
 }
 
 type singleTenantFallbackOptions struct {
 	cacheSize     int
 	resolveHost   func(context.Context, int64) (string, error)
 	discoveryHost *url.URL
+	authn         authn.TokenAuthenticator
 	transport     *http.Transport
 }
 
@@ -78,12 +94,68 @@ func newSingleTenantFallback(opts singleTenantFallbackOptions) (*singleTenantFal
 	// The host cache above has already validated the capacity.
 	breakers, _ := lru.New[string, *gobreaker.CircuitBreaker[struct{}]](opts.cacheSize)
 	return &singleTenantFallback{
-		breakers:      breakers,
-		cache:         cache,
-		resolveHost:   opts.resolveHost,
-		discoveryHost: opts.discoveryHost,
-		transport:     opts.transport,
+		breakers:       breakers,
+		cache:          cache,
+		resolveHost:    opts.resolveHost,
+		discoveryHost:  opts.discoveryHost,
+		authn:          opts.authn,
+		transport:      opts.transport,
+		stackTransport: newPublicOnlyTransport(opts.transport),
 	}, nil
+}
+
+// newPublicOnlyTransport checks the address actually dialed, so a stack
+// hostname that resolves to an internal address is refused as well. Proxies
+// are disabled because the check would otherwise apply to the proxy address.
+func newPublicOnlyTransport(base *http.Transport) *http.Transport {
+	t := base.Clone()
+	t.Proxy = nil
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			addrPort, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return fmt.Errorf("single-tenant stack address %q: %w", address, err)
+			}
+			if !isPublicAddr(addrPort.Addr()) {
+				return fmt.Errorf("single-tenant stack address %q is not a public address", address)
+			}
+			return nil
+		},
+	}
+	t.DialContext = dialer.DialContext
+	return t
+}
+
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+}
+
+func isPublicAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsUnspecified() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() || addr.IsMulticast() {
+		return false
+	}
+	for _, prefix := range nonPublicPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPublicStackHost(hostname string) bool {
+	hostname = strings.TrimSuffix(strings.ToLower(hostname), ".")
+	if hostname == "" || hostname == "localhost" || strings.HasSuffix(hostname, ".localhost") {
+		return false
+	}
+	if addr, err := netip.ParseAddr(hostname); err == nil {
+		return isPublicAddr(addr)
+	}
+	return true
 }
 
 func (st *singleTenantFallback) cachedHost(stackID int64) (*url.URL, bool) {
@@ -134,8 +206,11 @@ func (st *singleTenantFallback) lookupHost(ctx context.Context, stackID int64) (
 		if err != nil {
 			return nil, err
 		}
-		if (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
+		if (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" || target.User != nil {
 			return nil, fmt.Errorf("invalid stack host URL: %q", host)
+		}
+		if !isPublicStackHost(target.Hostname()) {
+			return nil, fmt.Errorf("stack host URL is not a public host: %q", host)
 		}
 	}
 	ttl := singleTenantCacheTTL
@@ -149,6 +224,19 @@ func (st *singleTenantFallback) lookupHost(ctx context.Context, stackID int64) (
 func (st *singleTenantFallback) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/"), "/")
 	if len(parts) > 4 && parts[0] == "apis" && parts[1] != "" && parts[2] != "" && parts[3] == "namespaces" && parts[4] != "" {
+		caller := authenticateAccessToken(w, req, st.authn, "router.singletenant.authenticate")
+		if caller == nil {
+			return
+		}
+		info, err := types.ParseNamespace(parts[4])
+		if err != nil || info.StackID < 1 {
+			http.NotFound(w, req)
+			return
+		}
+		if !callerMayAccessStack(caller, info.StackID) {
+			_ = errhttp.Write(req.Context(), apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, parts[4], fmt.Errorf("access token is not valid for this stack")), w)
+			return
+		}
 		host, err := st.hostForNamespace(req.Context(), parts[4])
 		if err != nil {
 			http.Error(w, "stack lookup unavailable", http.StatusServiceUnavailable)
@@ -158,16 +246,29 @@ func (st *singleTenantFallback) ServeHTTP(w http.ResponseWriter, req *http.Reque
 			http.NotFound(w, req)
 			return
 		}
-		st.forward(host, parts[1], w, req)
+		st.forward(host, parts[1], st.stackTransport, w, req)
 		return
 	}
 	// The discovery host supplies metadata, never tenant resources or mutations.
 	if st.discoveryHost != nil && (req.Method == http.MethodGet || req.Method == http.MethodHead) && isSingleTenantDiscoveryPath(req.URL.Path) {
+		if authenticateAccessToken(w, req, st.authn, "router.singletenant.authenticate") == nil {
+			return
+		}
 		// Namespaced requests require a nonempty group, so discovery cannot collide with them.
-		st.forward(st.discoveryHost, "", w, req)
+		st.forward(st.discoveryHost, "", st.transport, w, req)
 		return
 	}
 	http.NotFound(w, req)
+}
+
+// callerMayAccessStack allows tokens issued for the stack itself or for all namespaces.
+func callerMayAccessStack(caller identity.Requester, stackID int64) bool {
+	namespace := caller.GetNamespace()
+	if namespace == "*" {
+		return true
+	}
+	info, err := types.ParseNamespace(namespace)
+	return err == nil && info.StackID == stackID
 }
 
 func isSingleTenantDiscoveryPath(path string) bool {
@@ -183,12 +284,12 @@ func isSingleTenantDiscoveryPath(path string) bool {
 	return ok
 }
 
-func (st *singleTenantFallback) forward(host *url.URL, group string, w http.ResponseWriter, req *http.Request) {
+func (st *singleTenantFallback) forward(host *url.URL, group string, transport *http.Transport, w http.ResponseWriter, req *http.Request) {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(host)
 		},
-		Transport:      newBackendTransport(st.transport),
+		Transport:      newBackendTransport(transport),
 		ModifyResponse: rejectBackendRedirects,
 	}
 	serveThroughBreaker(st.breakerForDestination(host, group), group, proxy, w, req)

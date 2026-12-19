@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -15,6 +16,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
 )
 
 type fallbackRoundTripper func(*http.Request) (*http.Response, error)
@@ -40,14 +44,36 @@ func testFallbackURL(t *testing.T, raw string) *url.URL {
 	return u
 }
 
+// namespaceTokenAuthenticator accepts any token and treats it as the caller's namespace.
+type namespaceTokenAuthenticator struct{}
+
+func (namespaceTokenAuthenticator) AuthenticateToken(_ context.Context, token string) (identity.Requester, error) {
+	if token == "invalid" {
+		return nil, apierrors.NewUnauthorized("invalid access token")
+	}
+	return &identity.StaticRequester{Namespace: token}, nil
+}
+
 func newTestSingleTenantFallback(t *testing.T) *singleTenantFallback {
 	t.Helper()
-	st, err := newSingleTenantFallback(singleTenantFallbackOptions{cacheSize: 500, resolveHost: func(context.Context, int64) (string, error) {
+	st, err := newSingleTenantFallback(singleTenantFallbackOptions{cacheSize: 500, authn: namespaceTokenAuthenticator{}, resolveHost: func(context.Context, int64) (string, error) {
 		t.Error("unexpected lookup: test must provide a resolver")
 		return "", errors.New("unexpected lookup")
 	}})
 	require.NoError(t, err)
 	return st
+}
+
+func setFallbackTransport(st *singleTenantFallback, fn fallbackRoundTripper) {
+	st.transport = testFallbackTransport(fn)
+	st.stackTransport = st.transport
+}
+
+// newFallbackRequest carries an access token valid for every namespace.
+func newFallbackRequest(method, target string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(method, target, body)
+	req.Header.Set("X-Access-Token", "*")
+	return req
 }
 
 func TestNewSingleTenantFallbackInvalidCacheSize(t *testing.T) {
@@ -140,14 +166,14 @@ func TestSingleTenantFallbackServeHTTP(t *testing.T) {
 				return "", nil
 			}
 			var forwarded int
-			st.transport = testFallbackTransport(func(req *http.Request) (*http.Response, error) {
+			setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
 				forwarded++
 				require.Equal(t, "first.example.com", req.URL.Host)
 				require.Equal(t, "https", req.URL.Scheme)
 				return &http.Response{StatusCode: http.StatusAccepted, Header: http.Header{"X-Backend": {"tenant"}}, Body: io.NopCloser(strings.NewReader("forwarded"))}, nil
 			})
 			for range 2 {
-				req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+				req := newFallbackRequest(http.MethodGet, tc.path, nil)
 				recorder := httptest.NewRecorder()
 				st.ServeHTTP(recorder, req)
 				if !tc.resolved {
@@ -260,7 +286,7 @@ func TestSingleTenantFallbackCachesNotFound(t *testing.T) {
 		}
 		for range 2 {
 			recorder := httptest.NewRecorder()
-			st.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/apis/example/v1/namespaces/stacks-123/widgets", nil))
+			st.ServeHTTP(recorder, newFallbackRequest(http.MethodGet, "/apis/example/v1/namespaces/stacks-123/widgets", nil))
 			require.Equal(t, http.StatusNotFound, recorder.Code)
 		}
 		require.EqualValues(t, 1, calls.Load())
@@ -281,7 +307,7 @@ func TestSingleTenantFallbackDoesNotCacheLookupErrors(t *testing.T) {
 	lookupErr := errors.New("lookup failed")
 	st.resolveHost = func(context.Context, int64) (string, error) { return "", lookupErr }
 	recorder := httptest.NewRecorder()
-	st.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/apis/example/v1/namespaces/stacks-123/widgets", nil))
+	st.ServeHTTP(recorder, newFallbackRequest(http.MethodGet, "/apis/example/v1/namespaces/stacks-123/widgets", nil))
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 	require.Zero(t, st.cache.Len())
 	st.resolveHost = func(context.Context, int64) (string, error) { return "https://recovered.example.com/", nil }
@@ -338,7 +364,7 @@ func TestSingleTenantFallbackForwardRequest(t *testing.T) {
 	st.resolveHost = func(context.Context, int64) (string, error) { return "https://tenant.example.com/base?target=1", nil }
 	st.discoveryHost = testFallbackURL(t, "https://discovery.example.com")
 	var calls int
-	st.transport = testFallbackTransport(func(req *http.Request) (*http.Response, error) {
+	setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
 		calls++
 		require.Equal(t, "https://tenant.example.com/base/apis/example/v1/namespaces/stacks-123/widgets/a%2Fb?target=1&limit=10", req.URL.String())
 		require.Empty(t, req.Host)
@@ -350,7 +376,7 @@ func TestSingleTenantFallbackForwardRequest(t *testing.T) {
 		require.Equal(t, "payload", string(body))
 		return &http.Response{StatusCode: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"created":true}`))}, nil
 	})
-	req := httptest.NewRequest(http.MethodPost, "/apis/example/v1/namespaces/stacks-123/widgets/a%2Fb?limit=10", strings.NewReader("payload"))
+	req := newFallbackRequest(http.MethodPost, "/apis/example/v1/namespaces/stacks-123/widgets/a%2Fb?limit=10", strings.NewReader("payload"))
 	req.Header.Set("Authorization", "Bearer test-token")
 	req.Header.Set("Connection", "X-Hop")
 	req.Header.Set("X-Hop", "remove")
@@ -368,14 +394,14 @@ func TestSingleTenantFallbackDiscovery(t *testing.T) {
 			st := newTestSingleTenantFallback(t)
 			st.discoveryHost = testFallbackURL(t, "https://discovery.example.com")
 			var calls int
-			st.transport = testFallbackTransport(func(req *http.Request) (*http.Response, error) {
+			setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
 				calls++
 				require.Equal(t, "discovery.example.com", req.URL.Host)
 				require.Equal(t, path, req.URL.Path)
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("discovery"))}, nil
 			})
 			recorder := httptest.NewRecorder()
-			st.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+			st.ServeHTTP(recorder, newFallbackRequest(http.MethodGet, path, nil))
 			require.Equal(t, 1, calls)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			require.Equal(t, "discovery", recorder.Body.String())
@@ -383,18 +409,163 @@ func TestSingleTenantFallbackDiscovery(t *testing.T) {
 	}
 }
 
+func TestSingleTenantFallbackRequiresAuthorizedCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, token string
+		configured        bool
+		status            int
+	}{
+		{name: "stack without token", path: "/apis/example/v1/namespaces/stacks-123/widgets", configured: true, status: http.StatusUnauthorized},
+		{name: "stack with invalid token", path: "/apis/example/v1/namespaces/stacks-123/widgets", token: "invalid", configured: true, status: http.StatusUnauthorized},
+		{name: "stack with other stack token", path: "/apis/example/v1/namespaces/stacks-123/widgets", token: "stacks-456", configured: true, status: http.StatusForbidden},
+		{name: "stack with org token", path: "/apis/example/v1/namespaces/stacks-123/widgets", token: "default", configured: true, status: http.StatusForbidden},
+		{name: "stack without verifier", path: "/apis/example/v1/namespaces/stacks-123/widgets", token: "*", status: http.StatusUnauthorized},
+		{name: "discovery without token", path: "/apis/example/v1", configured: true, status: http.StatusUnauthorized},
+		{name: "openapi without token", path: "/openapi/v3/apis/example/v1", configured: true, status: http.StatusUnauthorized},
+		{name: "discovery without verifier", path: "/apis/example/v1", token: "*", status: http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newTestSingleTenantFallback(t)
+			if !tc.configured {
+				st.authn = nil
+			}
+			st.discoveryHost = testFallbackURL(t, "https://discovery.example.com")
+			st.resolveHost = func(context.Context, int64) (string, error) {
+				t.Error("unauthorized request must not look up the stack")
+				return "https://tenant.example.com", nil
+			}
+			setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
+				t.Errorf("unauthorized request forwarded to %s", req.URL)
+				return nil, errors.New("unexpected forwarding")
+			})
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				req := httptest.NewRequest(method, tc.path, nil)
+				if tc.token != "" {
+					req.Header.Set("X-Access-Token", tc.token)
+				}
+				recorder := httptest.NewRecorder()
+				st.ServeHTTP(recorder, req)
+				require.Equal(t, tc.status, recorder.Code)
+			}
+			require.Zero(t, st.cache.Len())
+		})
+	}
+}
+
+func TestSingleTenantFallbackForwardsStackScopedToken(t *testing.T) {
+	for _, tc := range []struct{ namespace, token string }{
+		{"stacks-123", "stacks-123"},
+		{"stacks-0123", "stacks-123"},
+		{"stacks-123", "*"},
+	} {
+		t.Run(tc.namespace+"/"+tc.token, func(t *testing.T) {
+			st := newTestSingleTenantFallback(t)
+			st.resolveHost = func(_ context.Context, stackID int64) (string, error) {
+				require.EqualValues(t, 123, stackID)
+				return "https://tenant.example.com", nil
+			}
+			var forwarded int
+			setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
+				forwarded++
+				require.Equal(t, "tenant.example.com", req.URL.Host)
+				return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: http.NoBody}, nil
+			})
+			req := httptest.NewRequest(http.MethodGet, "/apis/example/v1/namespaces/"+tc.namespace+"/widgets", nil)
+			req.Header.Set("X-Access-Token", tc.token)
+			recorder := httptest.NewRecorder()
+			st.ServeHTTP(recorder, req)
+			require.Equal(t, http.StatusNoContent, recorder.Code)
+			require.Equal(t, 1, forwarded)
+		})
+	}
+}
+
+func TestSingleTenantFallbackRejectsNonPublicStackHosts(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:3000",
+		"http://localhost:3000",
+		"http://grafana.localhost",
+		"http://10.0.0.1",
+		"http://192.168.1.10",
+		"http://172.16.0.1",
+		"http://100.64.0.1",
+		"http://169.254.169.254/latest/meta-data",
+		"http://0.0.0.0",
+		"http://[::1]:3000",
+		"http://[fd00::1]",
+		"http://[fe80::1]",
+		"http://[::ffff:127.0.0.1]",
+		"https://user:pass@tenant.example.com",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			st := newTestSingleTenantFallback(t)
+			st.resolveHost = func(context.Context, int64) (string, error) { return raw, nil }
+			setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
+				t.Errorf("non-public stack host forwarded to %s", req.URL)
+				return nil, errors.New("unexpected forwarding")
+			})
+			recorder := httptest.NewRecorder()
+			st.ServeHTTP(recorder, newFallbackRequest(http.MethodGet, "/apis/example/v1/namespaces/stacks-123/widgets", nil))
+			require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+			require.Zero(t, st.cache.Len())
+		})
+	}
+}
+
+func TestSingleTenantStackTransportRefusesNonPublicAddresses(t *testing.T) {
+	var hits atomic.Int32
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "internal")
+	}))
+	t.Cleanup(internal.Close)
+
+	st, err := newSingleTenantFallback(singleTenantFallbackOptions{cacheSize: 1, resolveHost: func(context.Context, int64) (string, error) { return "", nil }})
+	require.NoError(t, err)
+	client := &http.Client{Transport: st.stackTransport}
+	resp, err := client.Get(internal.URL)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	require.ErrorContains(t, err, "is not a public address")
+	require.Zero(t, hits.Load())
+
+	resp, err = (&http.Client{Transport: st.transport}).Get(internal.URL)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.EqualValues(t, 1, hits.Load())
+}
+
+func TestIsPublicAddr(t *testing.T) {
+	for raw, public := range map[string]bool{
+		"8.8.8.8":         true,
+		"2001:4860::8888": true,
+		"127.0.0.1":       false,
+		"10.1.2.3":        false,
+		"100.100.0.1":     false,
+		"169.254.169.254": false,
+		"::":              false,
+		"fe80::1":         false,
+		"fc00::1":         false,
+		"::ffff:10.0.0.1": false,
+		"224.0.0.1":       false,
+	} {
+		require.Equal(t, public, isPublicAddr(netip.MustParseAddr(raw)), raw)
+	}
+}
+
 func TestSingleTenantFallbackProxyFailure(t *testing.T) {
 	for _, redirect := range []bool{false, true} {
 		st := newTestSingleTenantFallback(t)
 		st.resolveHost = func(context.Context, int64) (string, error) { return "https://tenant.example.com", nil }
-		st.transport = testFallbackTransport(func(*http.Request) (*http.Response, error) {
+		setFallbackTransport(st, func(*http.Request) (*http.Response, error) {
 			if redirect {
 				return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://other.example.com"}}, Body: io.NopCloser(strings.NewReader("redirect"))}, nil
 			}
 			return nil, errors.New("transport unavailable")
 		})
 		recorder := httptest.NewRecorder()
-		st.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/apis/example/v1/namespaces/stacks-123/widgets", nil))
+		st.ServeHTTP(recorder, newFallbackRequest(http.MethodGet, "/apis/example/v1/namespaces/stacks-123/widgets", nil))
 		require.Equal(t, http.StatusBadGateway, recorder.Code)
 		require.Empty(t, recorder.Header().Get("Location"))
 	}
@@ -410,7 +581,7 @@ func TestSingleTenantFallbackLoadWithoutDiscovery(t *testing.T) {
 func TestSingleTenantFallbackLoadError(t *testing.T) {
 	st := newTestSingleTenantFallback(t)
 	st.discoveryHost = testFallbackURL(t, "https://discovery.example.com")
-	st.transport = testFallbackTransport(func(*http.Request) (*http.Response, error) {
+	setFallbackTransport(st, func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("discovery unavailable")
 	})
 	backends, err := st.Load(t.Context())
@@ -427,7 +598,7 @@ func TestSingleTenantFallbackDiscoveryVersionsChangeKey(t *testing.T) {
 	st := newTestSingleTenantFallback(t)
 	st.discoveryHost = testFallbackURL(t, "https://discovery.example.com")
 	version := "v1"
-	st.transport = testFallbackTransport(func(req *http.Request) (*http.Response, error) {
+	setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
 		require.Equal(t, "/apis", req.URL.Path)
 		body := `{"groups":[{"name":"example","versions":[{"version":"` + version + `","groupVersion":"example/` + version + `"}]}]}`
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -472,13 +643,13 @@ func TestSingleTenantFallbackRefreshAfterStackChanges(t *testing.T) {
 					return tc.host, tc.err
 				}
 				var destinations []string
-				st.transport = testFallbackTransport(func(req *http.Request) (*http.Response, error) {
+				setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
 					destinations = append(destinations, req.URL.Scheme+"://"+req.URL.Host)
 					return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: http.NoBody}, nil
 				})
 				request := func() int {
 					recorder := httptest.NewRecorder()
-					st.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/apis/example/v1/namespaces/stacks-123/widgets", nil))
+					st.ServeHTTP(recorder, newFallbackRequest(http.MethodGet, "/apis/example/v1/namespaces/stacks-123/widgets", nil))
 					return recorder.Code
 				}
 				require.Equal(t, http.StatusNoContent, request())

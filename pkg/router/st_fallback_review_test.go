@@ -32,7 +32,7 @@ func TestSingleTenantDiscoveryRefreshesWithoutOtherSources(t *testing.T) {
 				fail := true
 				body := `{"groups":[{"name":"first"}]}`
 				calls := 0
-				st.transport = testFallbackTransport(func(*http.Request) (*http.Response, error) {
+				setFallbackTransport(st, func(*http.Request) (*http.Response, error) {
 					mu.Lock()
 					defer mu.Unlock()
 					calls++
@@ -106,7 +106,7 @@ func TestSingleTenantBreakersIsolateDestinations(t *testing.T) {
 			}
 			discoveryFailed := false
 			tenantFailed := false
-			st.transport = testFallbackTransport(func(req *http.Request) (*http.Response, error) {
+			setFallbackTransport(st, func(req *http.Request) (*http.Response, error) {
 				if req.URL.Host == "discovery.example.com" {
 					if discoveryFailed {
 						return nil, errors.New("discovery unavailable")
@@ -123,7 +123,7 @@ func TestSingleTenantBreakersIsolateDestinations(t *testing.T) {
 			discoveryFailed = true
 			request := func(path string) int {
 				recorder := httptest.NewRecorder()
-				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req := newFallbackRequest(http.MethodGet, path, nil)
 				if path == "/apis" {
 					req.Header.Set("Accept", aggregatedDiscoveryJSON)
 				}
@@ -147,7 +147,7 @@ func TestSingleTenantBreakersIsolateDestinations(t *testing.T) {
 func TestSingleTenantDiscoveryDoesNotHandleResources(t *testing.T) {
 	st := newTestSingleTenantFallback(t)
 	st.discoveryHost = testFallbackURL(t, "https://discovery.example.com")
-	st.transport = testFallbackTransport(func(*http.Request) (*http.Response, error) {
+	setFallbackTransport(st, func(*http.Request) (*http.Response, error) {
 		t.Error("request must not reach discovery host")
 		return nil, errors.New("unexpected forwarding")
 	})
@@ -163,14 +163,14 @@ func TestSingleTenantDiscoveryDoesNotHandleResources(t *testing.T) {
 	} {
 		t.Run(path, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			st.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+			st.ServeHTTP(recorder, newFallbackRequest(http.MethodGet, path, nil))
 			require.Equal(t, http.StatusNotFound, recorder.Code)
 		})
 	}
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		for _, path := range []string{"/apis", "/apis/example/v1", "/openapi/v3/apis/example/v1"} {
 			recorder := httptest.NewRecorder()
-			st.ServeHTTP(recorder, httptest.NewRequest(method, path, nil))
+			st.ServeHTTP(recorder, newFallbackRequest(method, path, nil))
 			require.Equal(t, http.StatusNotFound, recorder.Code)
 		}
 	}
