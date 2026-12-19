@@ -277,21 +277,34 @@ func (p *LocalFile) Stat() (fs.FileInfo, error) {
 // The file is not closed at the end of the read operation. If a non-nil error is returned, it
 // must be manually closed by the caller by calling Close().
 func (p *LocalFile) Read(b []byte) (int, error) {
-	if p.f != nil {
-		// File is already open, Read() can be called more than once.
-		// io.EOF is returned if the file has been read entirely.
-		return p.f.Read(b)
-	}
-
-	var err error
-	p.f, err = os.Open(p.path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return 0, ErrFileNotExist
-		}
-		return 0, ErrPluginFileRead
+	if err := p.open(); err != nil {
+		return 0, err
 	}
 	return p.f.Read(b)
+}
+
+// Seek sets the offset for the next Read, opening the file first if needed.
+// It allows the file to be served with http.ServeContent without buffering it in memory.
+func (p *LocalFile) Seek(offset int64, whence int) (int64, error) {
+	if err := p.open(); err != nil {
+		return 0, err
+	}
+	return p.f.Seek(offset, whence)
+}
+
+func (p *LocalFile) open() error {
+	if p.f != nil {
+		return nil
+	}
+	f, err := os.Open(p.path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return ErrFileNotExist
+		}
+		return ErrPluginFileRead
+	}
+	p.f = f
+	return nil
 }
 
 // Close closes the file.
