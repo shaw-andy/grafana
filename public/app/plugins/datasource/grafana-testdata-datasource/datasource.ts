@@ -28,7 +28,7 @@ import {
   type TemplateSrv,
 } from '@grafana/runtime';
 
-import { DATAPLANE_LABEL_TYPES_NAME } from './constants';
+import { clampAnnotationCount, DATAPLANE_LABEL_TYPES_NAME } from './constants';
 import { type Scenario, type TestDataDataQuery, TestDataQueryType } from './dataquery';
 import { queryMetricTree } from './metricTree';
 import { generateRandomEdges, generateRandomNodes, generateShowcaseData, savedNodesResponse } from './nodeGraphUtils';
@@ -213,7 +213,8 @@ export class TestDataDataSource
     return of({ key: target.refId, data: [dataFrame] }).pipe(delay(100));
   }
 
-  buildFakeAnnotationEvents(range: TimeRange, count: number): AnnotationEvent[] {
+  buildFakeAnnotationEvents(range: TimeRange, requestedCount: number): AnnotationEvent[] {
+    const count = clampAnnotationCount(requestedCount);
     let timeWalker = range.from.valueOf();
     const to = range.to.valueOf();
     const events = [];
