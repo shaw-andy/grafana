@@ -177,6 +177,36 @@ func TestValidate(t *testing.T) {
 			expectedError: true,
 			errorContains: []string{"disabled", "cannot be true when spec.webhook.baseUrl is set"},
 		},
+		{
+			name: "connection with github.com URL is valid",
+			obj: &provisioning.Repository{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-repo"},
+				Spec: provisioning.RepositorySpec{
+					Type: provisioning.GitHubRepositoryType,
+					GitHub: &provisioning.GitHubRepositoryConfig{
+						URL:    "https://github.com/grafana/grafana",
+						Branch: "main",
+					},
+					Connection: &provisioning.ConnectionInfo{Name: "github-app"},
+				},
+			},
+		},
+		{
+			name: "connection with non-GitHub URL is invalid",
+			obj: &provisioning.Repository{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-repo"},
+				Spec: provisioning.RepositorySpec{
+					Type: provisioning.GitHubRepositoryType,
+					GitHub: &provisioning.GitHubRepositoryConfig{
+						URL:    "https://git.example.com/grafana/grafana",
+						Branch: "main",
+					},
+					Connection: &provisioning.ConnectionInfo{Name: "github-app"},
+				},
+			},
+			expectedError: true,
+			errorContains: []string{"spec.github.url", "must be hosted on https://github.com"},
+		},
 	}
 
 	for _, tt := range tests {

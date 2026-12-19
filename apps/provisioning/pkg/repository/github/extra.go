@@ -51,6 +51,14 @@ func (e *extra) Build(ctx context.Context, r *provisioning.Repository) (reposito
 	logger := logging.FromContext(ctx).With("url", r.Spec.GitHub.URL, "branch", r.Spec.GitHub.Branch, "path", r.Spec.GitHub.Path)
 	logger.Info("Instantiating Github repository")
 
+	// A token minted from a connection is a github.com credential. Check the URL on every
+	// build, since a stored token is reused after the URL changes until it is refreshed.
+	if r.Spec.Connection != nil && r.Spec.Connection.Name != "" {
+		if err := ValidateServerHost(r.Spec.GitHub.URL, ""); err != nil {
+			return nil, fmt.Errorf("%w: %w", repository.ErrPermissionDenied, err)
+		}
+	}
+
 	secure := e.decrypter(r)
 	token, err := secure.Token(ctx)
 	if err != nil {
