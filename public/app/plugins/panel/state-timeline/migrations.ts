@@ -35,15 +35,17 @@ export const timelinePanelChangedHandler = (
     fieldConfig.defaults.custom = custom;
     options.mergeValues = true;
 
-    // Convert mappings
-    const valuemap: ValueMap = { type: MappingType.ValueToText, options: {} };
+    // Convert mappings. Keys come from saved dashboard JSON, so use a null-prototype
+    // object and skip names that would reach shared prototypes.
+    const valuemap: ValueMap = { type: MappingType.ValueToText, options: Object.create(null) };
     fieldConfig.defaults.mappings = [valuemap];
 
     if (isArray(oldOptions.colorMaps)) {
       for (const p of oldOptions.colorMaps) {
         const color: string = p.color;
-        if (color) {
-          valuemap.options[p.text] = { color };
+        const key = String(p.text);
+        if (color && !isUnsafeKey(key)) {
+          valuemap.options[key] = { color };
         }
       }
     }
@@ -51,9 +53,11 @@ export const timelinePanelChangedHandler = (
     if (isArray(oldOptions.valueMaps)) {
       for (const p of oldOptions.valueMaps) {
         const text: string = p.text;
-        const value: string = p.value;
-        if (text && value) {
-          let old = valuemap.options[value];
+        const value = String(p.value);
+        if (text && p.value && !isUnsafeKey(value)) {
+          const old = Object.prototype.hasOwnProperty.call(valuemap.options, value)
+            ? valuemap.options[value]
+            : undefined;
           if (old) {
             old.text = text;
           } else {
@@ -92,8 +96,14 @@ export const timelinePanelChangedHandler = (
   return options;
 };
 
+const unsafeKeys = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isUnsafeKey(key: string): boolean {
+  return unsafeKeys.has(key);
+}
+
 function expandColorMappings(mappings: ValueMapping[]): ValueMapping[] {
-  let keyToColor: Record<string, string> = {};
+  const keyToColor: Record<string, string> = Object.create(null);
   for (const m of mappings) {
     if (isValueToText(m)) {
       for (const key in m.options) {
