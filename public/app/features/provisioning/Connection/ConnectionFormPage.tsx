@@ -12,27 +12,30 @@ import { Page } from 'app/core/components/Page/Page';
 import { CONNECTIONS_URL, PROVISIONING_URL } from '../constants';
 import { useConnectionStatus } from '../hooks/useConnectionStatus';
 import { type ExternalRepository } from '../types';
+import { isValidResourceName } from '../utils/validators';
 
 import { ConnectionForm } from './ConnectionForm';
 
 export default function ConnectionFormPage() {
   const { name = '' } = useParams();
   const isCreate = !name;
+  const invalidName = !isCreate && !isValidResourceName(name);
+  const skipQueries = isCreate || invalidName;
   const [availableReposOpen, setAvailableReposOpen] = useState(false);
 
-  const { connection, isLoading, isError, error } = useConnectionStatus(isCreate ? undefined : name);
+  const { connection, isLoading, isError, error } = useConnectionStatus(skipQueries ? undefined : name);
 
   // Grafana repositories that use this connection
   const connectedReposQuery = useListRepositoryQuery(
-    isCreate ? skipToken : { fieldSelector: `spec.connection.name=${name}` }
+    skipQueries ? skipToken : { fieldSelector: `spec.connection.name=${name}` }
   );
   const connectedRepos = connectedReposQuery.data?.items ?? [];
 
   // Available external repositories from the provider
-  const availableReposQuery = useGetConnectionRepositoriesQuery(isCreate ? skipToken : { name });
+  const availableReposQuery = useGetConnectionRepositoriesQuery(skipQueries ? skipToken : { name });
   const availableRepos = availableReposQuery.data?.items ?? [];
 
-  const notFound = !isCreate && isError && isFetchError(error) && error.status === 404;
+  const notFound = invalidName || (!isCreate && isError && isFetchError(error) && error.status === 404);
 
   const pageTitle = isCreate
     ? t('provisioning.connection-form.page-title-create', 'Create connection')
