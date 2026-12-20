@@ -306,12 +306,16 @@ export const QueryAndExpressionsStep = ({ editingExistingRule, onDataChange, mod
   }, []);
 
   // update the condition if it's been removed
+  // This must not run the preview: the queries can come from a URL (the "defaults" parameter), and evaluating them
+  // without an explicit user action would let a crafted link run arbitrary queries with the user's permissions.
   useEffect(() => {
     if (!refIdExists(queries, condition)) {
-      const lastRefId = queries.at(-1)?.refId ?? null;
-      handleSetCondition(lastRefId);
+      const lastRefId = queries.at(-1)?.refId;
+      if (lastRefId) {
+        setValue('condition', lastRefId);
+      }
     }
-  }, [condition, queries, handleSetCondition]);
+  }, [condition, queries, setValue]);
 
   const onClickType = useCallback(
     (type: ExpressionQueryType) => {
