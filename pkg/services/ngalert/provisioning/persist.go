@@ -58,6 +58,8 @@ type RuleStore interface {
 	GetAlertRulesGroupByRuleUID(ctx context.Context, query *models.GetAlertRulesGroupByRuleUIDQuery) ([]*models.AlertRule, error)
 	GetAlertRuleVersions(ctx context.Context, orgID int64, guid string) ([]*models.AlertRuleVersion, error)
 	ListDeletedRules(ctx context.Context, orgID int64) ([]*models.AlertRule, error)
+	// LockOrgAlertRules serializes alert rule writes of the organization until the current transaction ends.
+	LockOrgAlertRules(ctx context.Context, orgID int64) error
 }
 
 // QuotaChecker represents the ability to evaluate whether quotas are met.

@@ -525,6 +525,9 @@ func (service *AlertRuleService) CreateAlertRule(ctx context.Context, user ident
 		}
 	}
 	err = service.xact.InTransaction(ctx, func(ctx context.Context) error {
+		if err := service.lockOrgAlertRules(ctx, user); err != nil {
+			return err
+		}
 		ids, err := service.ruleStore.InsertAlertRules(ctx, userUidOrFallback(user), []models.InsertRule{
 			{
 				AlertRule: rule,
@@ -754,6 +757,9 @@ func (service *AlertRuleService) ReplaceRuleGroup(ctx context.Context, user iden
 
 func (service *AlertRuleService) ReplaceRuleGroups(ctx context.Context, user identity.Requester, groups []*models.AlertRuleGroup, manager utils.ManagerProperties, versionMessage string) error {
 	err := service.xact.InTransaction(ctx, func(ctx context.Context) error {
+		if err := service.lockOrgAlertRules(ctx, user); err != nil {
+			return err
+		}
 		for _, group := range groups {
 			err := service.ReplaceRuleGroup(ctx, user, *group, manager, versionMessage)
 			if err != nil {
@@ -864,6 +870,9 @@ func (service *AlertRuleService) persistDelta(ctx context.Context, user identity
 	}
 
 	return service.xact.InTransaction(ctx, func(ctx context.Context) error {
+		if err := service.lockOrgAlertRules(ctx, user); err != nil {
+			return err
+		}
 		// Delete first as this could prevent future unique constraint violations.
 		if len(delta.Delete) > 0 {
 			for _, del := range delta.Delete {
@@ -1093,6 +1102,15 @@ func (service *AlertRuleService) DeleteAlertRule(ctx context.Context, user ident
 	return service.xact.InTransaction(ctx, func(ctx context.Context) error {
 		return service.deleteRules(ctx, user, rule)
 	})
+}
+
+// lockOrgAlertRules must be the first statement of a transaction that inserts rules, so that
+// checkLimitsTransactionCtx counts rules inserted by concurrent saves in the same organization.
+func (service *AlertRuleService) lockOrgAlertRules(ctx context.Context, user identity.Requester) error {
+	if err := service.ruleStore.LockOrgAlertRules(ctx, user.GetOrgID()); err != nil {
+		return fmt.Errorf("failed to lock alert rules: %w", err)
+	}
+	return nil
 }
 
 // checkLimitsTransactionCtx checks whether the current transaction (as identified by the ctx) breaches configured alert rule limits.
