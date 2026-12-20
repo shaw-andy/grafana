@@ -9,7 +9,6 @@ import (
 	"github.com/grafana/grafana/pkg/api/response"
 	"github.com/grafana/grafana/pkg/middleware/cookies"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
-	"github.com/grafana/grafana/pkg/services/login"
 	"github.com/grafana/grafana/pkg/services/user"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -38,8 +37,11 @@ func (hs *HTTPServer) errOnExternalUser(ctx context.Context, userID int64) respo
 	return nil
 }
 
+// isExternalUser reports whether any provider the user has ever signed in with is still enabled.
+// Checking only the most recent login is not enough: a newer login through a since-disabled
+// provider would otherwise hide an older provider that still owns the account.
 func (hs *HTTPServer) isExternalUser(ctx context.Context, userID int64) (bool, error) {
-	info, err := hs.authInfoService.GetAuthInfo(ctx, &login.GetAuthInfoQuery{UserId: userID})
+	modules, err := hs.authInfoService.GetUserAuthModules(ctx, userID)
 
 	if errors.Is(err, user.ErrUserNotFound) {
 		return false, nil
@@ -49,7 +51,13 @@ func (hs *HTTPServer) isExternalUser(ctx context.Context, userID int64) (bool, e
 		return true, err
 	}
 
-	return hs.isProviderEnabled(ctx, hs.Cfg, info.AuthModule), nil
+	for _, module := range modules {
+		if hs.isProviderEnabled(ctx, hs.Cfg, module) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 func ValidateAndNormalizeEmail(email string) (string, error) {

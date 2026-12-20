@@ -14,6 +14,7 @@ type FakeService struct {
 	ExpectedError             error
 	ExpectedRecentlyUsedLabel map[int64]string
 	ExpectedAuthModuleLabels  []string
+	ExpectedAuthModules       []string
 
 	SetAuthInfoFn        func(ctx context.Context, cmd *login.SetAuthInfoCommand) error
 	UpdateAuthInfoFn     func(ctx context.Context, cmd *login.UpdateAuthInfoCommand) error
@@ -31,6 +32,17 @@ func (a *FakeService) GetUsersRecentlyUsedLabel(ctx context.Context, query login
 
 func (a *FakeService) GetUserAuthModuleLabels(ctx context.Context, userID int64) ([]string, error) {
 	return a.ExpectedAuthModuleLabels, a.ExpectedError
+}
+
+func (a *FakeService) GetUserAuthModules(ctx context.Context, userID int64) ([]string, error) {
+	a.LatestUserID = userID
+	if a.ExpectedAuthModules != nil || a.ExpectedError != nil {
+		return a.ExpectedAuthModules, a.ExpectedError
+	}
+	if a.ExpectedUserAuth != nil {
+		return []string{a.ExpectedUserAuth.AuthModule}, nil
+	}
+	return []string{}, nil
 }
 
 func (a *FakeService) SetAuthInfo(ctx context.Context, cmd *login.SetAuthInfoCommand) error {
