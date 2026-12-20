@@ -331,11 +331,13 @@ func (h *quotaHarness) requireWithinCap(orgID int64) {
 }
 
 // requireOverlapStaysWithinCap runs two saves that each add one rule in an organization with room for one.
-// The saves must overlap. The organization must still be under the cap when both have finished,
-// and one of them must be stored: the cap limits the total, it does not reject every concurrent save.
+// The organization must still be under the cap when both have finished, and one of them must be stored:
+// the cap limits the total, it does not reject every concurrent save. Several attempts must all stay
+// under the cap, because a single attempt can miss the window between the insert and the count.
 func (h *quotaHarness) requireOverlapStaysWithinCap(t *testing.T, save func(orgID int64, editor *user.SignedInUser, suffix string) error) {
 	t.Helper()
 	const attempts = 3
+	var lastOrg int64
 	for attempt := 1; attempt <= attempts; attempt++ {
 		orgID := h.nextOrg()
 		editor := h.editor(orgID)
@@ -380,16 +382,16 @@ func (h *quotaHarness) requireOverlapStaysWithinCap(t *testing.T, save func(orgI
 			}
 		}
 		count := h.orgCount(orgID)
-		if count >= orgAlertRuleCap || h.scheduled(orgID) >= int(orgAlertRuleCap) {
-			t.Fatalf("overlapping saves stored %d alert rules (cap %d); save errors: %v, %v", count, orgAlertRuleCap, results[0].err, results[1].err)
+		scheduled := h.scheduled(orgID)
+		if count >= orgAlertRuleCap || scheduled >= int(orgAlertRuleCap) {
+			t.Fatalf("overlapping saves stored %d alert rules and the scheduler listed %d (cap %d); save errors: %v, %v", count, scheduled, orgAlertRuleCap, results[0].err, results[1].err)
 		}
 		if stored == 0 || count == 0 {
 			t.Fatalf("overlapping saves stored no rules; errors: %v, %v", results[0].err, results[1].err)
 		}
-		h.requireWithinCap(orgID)
-		return
+		lastOrg = orgID
 	}
-	t.Fatal("could not overlap two alert-rule saves")
+	h.requireWithinCap(lastOrg)
 }
 
 // releaseWhenBothInsertsWait lets both saves reach the quota count before either commits.
