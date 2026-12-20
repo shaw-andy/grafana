@@ -69,7 +69,7 @@ const injectedRtkApi = api
       }),
       getConnection: build.query<GetConnectionApiResponse, GetConnectionApiArg>({
         query: (queryArg) => ({
-          url: `/connections/${queryArg.name}`,
+          url: `/connections/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -78,7 +78,7 @@ const injectedRtkApi = api
       }),
       replaceConnection: build.mutation<ReplaceConnectionApiResponse, ReplaceConnectionApiArg>({
         query: (queryArg) => ({
-          url: `/connections/${queryArg.name}`,
+          url: `/connections/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.connection,
           params: {
@@ -92,7 +92,7 @@ const injectedRtkApi = api
       }),
       deleteConnection: build.mutation<DeleteConnectionApiResponse, DeleteConnectionApiArg>({
         query: (queryArg) => ({
-          url: `/connections/${queryArg.name}`,
+          url: `/connections/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -107,7 +107,7 @@ const injectedRtkApi = api
       }),
       updateConnection: build.mutation<UpdateConnectionApiResponse, UpdateConnectionApiArg>({
         query: (queryArg) => ({
-          url: `/connections/${queryArg.name}`,
+          url: `/connections/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -121,16 +121,20 @@ const injectedRtkApi = api
         invalidatesTags: ['Connection'],
       }),
       createConnectionAuthorize: build.mutation<CreateConnectionAuthorizeApiResponse, CreateConnectionAuthorizeApiArg>({
-        query: (queryArg) => ({ url: `/connections/${queryArg.name}/authorize`, method: 'POST', body: queryArg.body }),
+        query: (queryArg) => ({
+          url: `/connections/${encodeURIComponent(String(queryArg.name))}/authorize`,
+          method: 'POST',
+          body: queryArg.body,
+        }),
         invalidatesTags: ['Connection'],
       }),
       getConnectionRepositories: build.query<GetConnectionRepositoriesApiResponse, GetConnectionRepositoriesApiArg>({
-        query: (queryArg) => ({ url: `/connections/${queryArg.name}/repositories` }),
+        query: (queryArg) => ({ url: `/connections/${encodeURIComponent(String(queryArg.name))}/repositories` }),
         providesTags: ['Connection'],
       }),
       getConnectionStatus: build.query<GetConnectionStatusApiResponse, GetConnectionStatusApiArg>({
         query: (queryArg) => ({
-          url: `/connections/${queryArg.name}/status`,
+          url: `/connections/${encodeURIComponent(String(queryArg.name))}/status`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -139,7 +143,7 @@ const injectedRtkApi = api
       }),
       replaceConnectionStatus: build.mutation<ReplaceConnectionStatusApiResponse, ReplaceConnectionStatusApiArg>({
         query: (queryArg) => ({
-          url: `/connections/${queryArg.name}/status`,
+          url: `/connections/${encodeURIComponent(String(queryArg.name))}/status`,
           method: 'PUT',
           body: queryArg.connection,
           params: {
@@ -153,7 +157,7 @@ const injectedRtkApi = api
       }),
       updateConnectionStatus: build.mutation<UpdateConnectionStatusApiResponse, UpdateConnectionStatusApiArg>({
         query: (queryArg) => ({
-          url: `/connections/${queryArg.name}/status`,
+          url: `/connections/${encodeURIComponent(String(queryArg.name))}/status`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -222,7 +226,7 @@ const injectedRtkApi = api
       }),
       getJob: build.query<GetJobApiResponse, GetJobApiArg>({
         query: (queryArg) => ({
-          url: `/jobs/${queryArg.name}`,
+          url: `/jobs/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -231,7 +235,7 @@ const injectedRtkApi = api
       }),
       replaceJob: build.mutation<ReplaceJobApiResponse, ReplaceJobApiArg>({
         query: (queryArg) => ({
-          url: `/jobs/${queryArg.name}`,
+          url: `/jobs/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.job,
           params: {
@@ -245,7 +249,7 @@ const injectedRtkApi = api
       }),
       deleteJob: build.mutation<DeleteJobApiResponse, DeleteJobApiArg>({
         query: (queryArg) => ({
-          url: `/jobs/${queryArg.name}`,
+          url: `/jobs/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -260,7 +264,7 @@ const injectedRtkApi = api
       }),
       updateJob: build.mutation<UpdateJobApiResponse, UpdateJobApiArg>({
         query: (queryArg) => ({
-          url: `/jobs/${queryArg.name}`,
+          url: `/jobs/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -332,7 +336,7 @@ const injectedRtkApi = api
       }),
       getRepository: build.query<GetRepositoryApiResponse, GetRepositoryApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -341,7 +345,7 @@ const injectedRtkApi = api
       }),
       replaceRepository: build.mutation<ReplaceRepositoryApiResponse, ReplaceRepositoryApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.repository,
           params: {
@@ -355,7 +359,7 @@ const injectedRtkApi = api
       }),
       deleteRepository: build.mutation<DeleteRepositoryApiResponse, DeleteRepositoryApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -370,7 +374,7 @@ const injectedRtkApi = api
       }),
       updateRepository: build.mutation<UpdateRepositoryApiResponse, UpdateRepositoryApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -385,7 +389,7 @@ const injectedRtkApi = api
       }),
       getRepositoryFiles: build.query<GetRepositoryFilesApiResponse, GetRepositoryFilesApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/files/`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/files/`,
           params: {
             ref: queryArg.ref,
           },
@@ -394,7 +398,7 @@ const injectedRtkApi = api
       }),
       getRepositoryFilesWithPath: build.query<GetRepositoryFilesWithPathApiResponse, GetRepositoryFilesWithPathApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/files/${queryArg.path}`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/files/${queryArg.path}`,
           params: {
             ref: queryArg.ref,
           },
@@ -406,7 +410,7 @@ const injectedRtkApi = api
         ReplaceRepositoryFilesWithPathApiArg
       >({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/files/${queryArg.path}`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/files/${queryArg.path}`,
           method: 'PUT',
           body: queryArg.body,
           params: {
@@ -423,7 +427,7 @@ const injectedRtkApi = api
         CreateRepositoryFilesWithPathApiArg
       >({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/files/${queryArg.path}`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/files/${queryArg.path}`,
           method: 'POST',
           body: queryArg.body,
           params: {
@@ -440,7 +444,7 @@ const injectedRtkApi = api
         DeleteRepositoryFilesWithPathApiArg
       >({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/files/${queryArg.path}`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/files/${queryArg.path}`,
           method: 'DELETE',
           params: {
             ref: queryArg.ref,
@@ -453,7 +457,7 @@ const injectedRtkApi = api
       }),
       getRepositoryHistory: build.query<GetRepositoryHistoryApiResponse, GetRepositoryHistoryApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/history`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/history`,
           params: {
             ref: queryArg.ref,
           },
@@ -465,7 +469,7 @@ const injectedRtkApi = api
         GetRepositoryHistoryWithPathApiArg
       >({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/history/${queryArg.path}`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/history/${queryArg.path}`,
           params: {
             ref: queryArg.ref,
           },
@@ -473,35 +477,43 @@ const injectedRtkApi = api
         providesTags: ['Repository'],
       }),
       getRepositoryJobs: build.query<GetRepositoryJobsApiResponse, GetRepositoryJobsApiArg>({
-        query: (queryArg) => ({ url: `/repositories/${queryArg.name}/jobs` }),
+        query: (queryArg) => ({ url: `/repositories/${encodeURIComponent(String(queryArg.name))}/jobs` }),
         providesTags: ['Repository'],
       }),
       createRepositoryJobs: build.mutation<CreateRepositoryJobsApiResponse, CreateRepositoryJobsApiArg>({
-        query: (queryArg) => ({ url: `/repositories/${queryArg.name}/jobs`, method: 'POST', body: queryArg.jobSpec }),
+        query: (queryArg) => ({
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/jobs`,
+          method: 'POST',
+          body: queryArg.jobSpec,
+        }),
         invalidatesTags: ['Repository'],
       }),
       getRepositoryJobsWithPath: build.query<GetRepositoryJobsWithPathApiResponse, GetRepositoryJobsWithPathApiArg>({
-        query: (queryArg) => ({ url: `/repositories/${queryArg.name}/jobs/${queryArg.uid}` }),
+        query: (queryArg) => ({
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/jobs/${encodeURIComponent(String(queryArg.uid))}`,
+        }),
         providesTags: ['Repository'],
       }),
       getRepositoryRefs: build.query<GetRepositoryRefsApiResponse, GetRepositoryRefsApiArg>({
-        query: (queryArg) => ({ url: `/repositories/${queryArg.name}/refs` }),
+        query: (queryArg) => ({ url: `/repositories/${encodeURIComponent(String(queryArg.name))}/refs` }),
         providesTags: ['Repository'],
       }),
       getRepositoryRenderWithPath: build.query<
         GetRepositoryRenderWithPathApiResponse,
         GetRepositoryRenderWithPathApiArg
       >({
-        query: (queryArg) => ({ url: `/repositories/${queryArg.name}/render/${queryArg.guid}` }),
+        query: (queryArg) => ({
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/render/${encodeURIComponent(String(queryArg.guid))}`,
+        }),
         providesTags: ['Repository'],
       }),
       getRepositoryResources: build.query<GetRepositoryResourcesApiResponse, GetRepositoryResourcesApiArg>({
-        query: (queryArg) => ({ url: `/repositories/${queryArg.name}/resources` }),
+        query: (queryArg) => ({ url: `/repositories/${encodeURIComponent(String(queryArg.name))}/resources` }),
         providesTags: ['Repository'],
       }),
       getRepositoryStatus: build.query<GetRepositoryStatusApiResponse, GetRepositoryStatusApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/status`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/status`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -510,7 +522,7 @@ const injectedRtkApi = api
       }),
       replaceRepositoryStatus: build.mutation<ReplaceRepositoryStatusApiResponse, ReplaceRepositoryStatusApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/status`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/status`,
           method: 'PUT',
           body: queryArg.repository,
           params: {
@@ -524,7 +536,7 @@ const injectedRtkApi = api
       }),
       updateRepositoryStatus: build.mutation<UpdateRepositoryStatusApiResponse, UpdateRepositoryStatusApiArg>({
         query: (queryArg) => ({
-          url: `/repositories/${queryArg.name}/status`,
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/status`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -538,11 +550,18 @@ const injectedRtkApi = api
         invalidatesTags: ['Repository'],
       }),
       createRepositoryTest: build.mutation<CreateRepositoryTestApiResponse, CreateRepositoryTestApiArg>({
-        query: (queryArg) => ({ url: `/repositories/${queryArg.name}/test`, method: 'POST', body: queryArg.body }),
+        query: (queryArg) => ({
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/test`,
+          method: 'POST',
+          body: queryArg.body,
+        }),
         invalidatesTags: ['Repository'],
       }),
       createRepositoryWebhook: build.mutation<CreateRepositoryWebhookApiResponse, CreateRepositoryWebhookApiArg>({
-        query: (queryArg) => ({ url: `/repositories/${queryArg.name}/webhook`, method: 'POST' }),
+        query: (queryArg) => ({
+          url: `/repositories/${encodeURIComponent(String(queryArg.name))}/webhook`,
+          method: 'POST',
+        }),
         invalidatesTags: ['Repository'],
       }),
       getFrontendSettings: build.query<GetFrontendSettingsApiResponse, GetFrontendSettingsApiArg>({
