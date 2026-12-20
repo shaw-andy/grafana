@@ -756,6 +756,10 @@ func (f *RuleStore) ListDeletedRules(_ context.Context, orgID int64) ([]*models.
 	return f.Deleted[orgID], nil
 }
 
+func (f *RuleStore) LockOrgAlertRules(_ context.Context, _ int64) error {
+	return nil
+}
+
 // applyPluginOriginFilter filters rules based on the presence of the __grafana_origin label.
 func applyPluginOriginFilter(rules []*models.AlertRule, filter models.PluginOriginFilter) []*models.AlertRule {
 	if filter == models.PluginOriginFilterNone {

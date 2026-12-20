@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"math"
 	"slices"
@@ -1592,6 +1593,36 @@ func (st DBstore) Count(ctx context.Context, orgID int64) (int64, error) {
 		return nil
 	})
 	return r.Count, err
+}
+
+// LockOrgAlertRules blocks until no other transaction holds the alert rule write lock of the organization,
+// and then holds it until the current transaction ends. It must be called inside a transaction, before the
+// transaction reads alert rules: the quota check counts rows after inserting them, and without this lock two
+// overlapping saves cannot see each other's uncommitted rows, so both can pass the check and exceed the quota.
+// Taking it first also means that on MySQL's default REPEATABLE READ the count runs on a snapshot taken
+// after the previous holder committed.
+func (st DBstore) LockOrgAlertRules(ctx context.Context, orgID int64) error {
+	return st.SQLStore.WithTransactionalDbSession(ctx, func(sess *db.Session) error {
+		switch st.SQLStore.GetDialect().DriverName() {
+		case migrator.Postgres:
+			_, err := sess.Exec("SELECT pg_advisory_xact_lock(?)", orgAlertRulesLockKey(orgID))
+			return err
+		case migrator.MySQL:
+			// GET_LOCK is held by the connection rather than the transaction, so lock the organization row instead.
+			var id int64
+			_, err := sess.SQL("SELECT id FROM org WHERE id = ? FOR UPDATE", orgID).Get(&id)
+			return err
+		default:
+			// SQLite allows a single writer at a time.
+			return nil
+		}
+	})
+}
+
+func orgAlertRulesLockKey(orgID int64) int64 {
+	h := fnv.New64a()
+	_, _ = fmt.Fprintf(h, "grafana.ngalert.alert_rule.org.%d", orgID)
+	return int64(h.Sum64()) //nolint:gosec
 }
 
 func (st DBstore) GetRuleGroupInterval(ctx context.Context, orgID int64, namespaceUID string, ruleGroup string) (int64, error) {

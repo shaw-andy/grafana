@@ -504,6 +504,11 @@ func (srv RulerSrv) performUpdateAlertRules(ctx context.Context, c *contextmodel
 	var finalChanges *store.GroupDelta
 	var dbConfig *ngmodels.AlertConfiguration
 	err := srv.xactManager.InTransaction(ctx, func(tranCtx context.Context) error {
+		// Taken before anything else in the transaction so that the quota check below sees rules inserted by concurrent saves.
+		if err := srv.store.LockOrgAlertRules(tranCtx, c.GetOrgID()); err != nil {
+			return fmt.Errorf("failed to lock alert rules: %w", err)
+		}
+
 		id, _ := c.GetInternalID()
 		userNamespace := c.GetIdentityType()
 
