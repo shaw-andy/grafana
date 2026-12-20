@@ -42,6 +42,9 @@ export function createBaseQuery(options: CreateBaseQueryOptions): BaseQueryFn<Re
           // Default to GET so backend_srv correctly skips success alerts for queries
           method: requestOptions.method ?? 'GET',
           showErrorAlert: requestOptions.showErrorAlert ?? false,
+          // Path params often come from the page address; backend_srv drops the leading slash, so
+          // `..` segments would resolve against the document base and escape the API prefix.
+          validatePath: requestOptions.validatePath ?? true,
           data: requestOptions.body,
           headers,
         })
