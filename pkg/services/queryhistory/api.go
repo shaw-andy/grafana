@@ -1,6 +1,7 @@
 package queryhistory
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend/gtime"
@@ -56,6 +57,9 @@ func (s *QueryHistoryService) createHandler(c *contextmodel.ReqContext) response
 
 	query, err := s.CreateQueryInQueryHistory(c.Req.Context(), c.SignedInUser, cmd)
 	if err != nil {
+		if errors.Is(err, ErrTooManyQueries) {
+			return response.Error(http.StatusBadRequest, err.Error(), err)
+		}
 		return response.Error(http.StatusInternalServerError, "Failed to create query history", err)
 	}
 

@@ -2,6 +2,7 @@ package queryhistory
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/grafana/grafana/pkg/components/simplejson"
 )
@@ -10,6 +11,7 @@ var (
 	ErrQueryNotFound        = errors.New("query in query history not found")
 	ErrStarredQueryNotFound = errors.New("starred query not found")
 	ErrQueryAlreadyStarred  = errors.New("query was already starred")
+	ErrTooManyQueries       = fmt.Errorf("query history entry cannot contain more than %d queries", maxQueriesPerEntry)
 )
 
 // QueryHistory is the model for query history definitions

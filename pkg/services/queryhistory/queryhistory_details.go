@@ -2,10 +2,12 @@ package queryhistory
 
 import (
 	"encoding/json"
-	"slices"
 
 	"github.com/grafana/grafana/pkg/components/simplejson"
 )
+
+// maxQueriesPerEntry bounds the work and the number of query_history_details rows a single create can produce.
+const maxQueriesPerEntry = 100
 
 type DataQuery struct {
 	Datasource Datasource `json:"datasource"`
@@ -26,10 +28,17 @@ func FindDataSourceUIDs(queriesJSON *simplejson.Json) ([]string, error) {
 		return uids, err
 	}
 
+	if len(queries) > maxQueriesPerEntry {
+		return nil, ErrTooManyQueries
+	}
+
+	seen := make(map[string]struct{}, len(queries))
 	for _, query := range queries {
-		if !slices.Contains(uids, query.Datasource.UID) {
-			uids = append(uids, query.Datasource.UID)
+		if _, ok := seen[query.Datasource.UID]; ok {
+			continue
 		}
+		seen[query.Datasource.UID] = struct{}{}
+		uids = append(uids, query.Datasource.UID)
 	}
 
 	return uids, nil
