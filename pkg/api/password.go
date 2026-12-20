@@ -8,7 +8,6 @@ import (
 	"github.com/grafana/grafana/pkg/api/dtos"
 	"github.com/grafana/grafana/pkg/api/response"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
-	"github.com/grafana/grafana/pkg/services/login"
 	"github.com/grafana/grafana/pkg/services/notifications"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/web"
@@ -39,12 +38,14 @@ func (hs *HTTPServer) SendResetPasswordEmail(c *contextmodel.ReqContext) respons
 		return response.Error(http.StatusOK, "Email sent", nil)
 	}
 
-	getAuthQuery := login.GetAuthInfoQuery{UserId: usr.ID}
-	if authInfo, err := hs.authInfoService.GetAuthInfo(c.Req.Context(), &getAuthQuery); err == nil {
-		if hs.isProviderEnabled(c.Req.Context(), hs.Cfg, authInfo.AuthModule) {
-			c.Logger.Info("Requested password reset for external user", nil)
-			return response.Error(http.StatusOK, "Email sent", nil)
-		}
+	isExternal, err := hs.isExternalUser(c.Req.Context(), usr.ID)
+	if err != nil {
+		c.Logger.Error("Failed to check whether user is external before password reset", "error", err)
+		return response.Error(http.StatusOK, "Email sent", nil)
+	}
+	if isExternal {
+		c.Logger.Info("Requested password reset for external user", nil)
+		return response.Error(http.StatusOK, "Email sent", nil)
 	}
 
 	emailCmd := notifications.SendResetPasswordEmailCommand{User: usr}

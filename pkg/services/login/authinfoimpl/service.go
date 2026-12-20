@@ -87,6 +87,11 @@ func (s *Service) GetUserAuthModuleLabels(ctx context.Context, userID int64) ([]
 	return result, nil
 }
 
+// GetUserAuthModules returns every distinct auth module a user has used, most recent first.
+func (s *Service) GetUserAuthModules(ctx context.Context, userID int64) ([]string, error) {
+	return s.authInfoStore.GetUserAuthModules(ctx, userID)
+}
+
 func (s *Service) GetUsersRecentlyUsedLabel(ctx context.Context, query login.GetUserLabelsQuery) (map[int64]string, error) {
 	if len(query.UserIDs) == 0 {
 		return map[int64]string{}, nil
