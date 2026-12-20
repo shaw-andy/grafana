@@ -813,6 +813,13 @@ func TestIsExternallySynced(t *testing.T) {
 			provider: loginservice.JWTModule,
 			expected: false,
 		},
+		// auth proxy
+		{
+			name:     "Auth proxy user should return that it is not externally synced",
+			cfg:      &setting.Cfg{AuthProxy: setting.AuthProxySettings{Enabled: true}},
+			provider: loginservice.AuthProxyAuthModule,
+			expected: false,
+		},
 		// IsProvider test
 		{
 			name:     "If no provider enabled should return false",
@@ -841,6 +848,7 @@ func TestIsProviderEnabled(t *testing.T) {
 		name                string
 		provider            string
 		enabledAuthnClients []string
+		authProxyEnabled    bool
 		expected            bool
 	}{
 		{
@@ -868,6 +876,18 @@ func TestIsProviderEnabled(t *testing.T) {
 			enabledAuthnClients: []string{},
 			expected:            false,
 		},
+		// auth proxy
+		{
+			name:             "Auth proxy should return true if enabled",
+			provider:         loginservice.AuthProxyAuthModule,
+			authProxyEnabled: true,
+			expected:         true,
+		},
+		{
+			name:     "Auth proxy should return false if not enabled",
+			provider: loginservice.AuthProxyAuthModule,
+			expected: false,
+		},
 	}
 
 	for _, tc := range testcases {
@@ -877,7 +897,9 @@ func TestIsProviderEnabled(t *testing.T) {
 					EnabledClients: tc.enabledAuthnClients,
 				},
 			}
-			assert.Equal(t, tc.expected, hs.isProviderEnabled(t.Context(), setting.NewCfg(), tc.provider))
+			cfg := setting.NewCfg()
+			cfg.AuthProxy.Enabled = tc.authProxyEnabled
+			assert.Equal(t, tc.expected, hs.isProviderEnabled(t.Context(), cfg, tc.provider))
 		})
 	}
 }

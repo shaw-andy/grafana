@@ -465,6 +465,9 @@ func (hs *HTTPServer) isExternallySynced(ctx context.Context, cfg *setting.Cfg, 
 		return !cfg.LDAPSkipOrgRoleSync
 	case loginservice.JWTModule:
 		return !cfg.JWTAuth.SkipOrgRoleSync
+	case loginservice.AuthProxyAuthModule:
+		// Auth proxy only sets org roles when a Role header is configured, so roles stay editable in Grafana.
+		return false
 	}
 	switch authModule {
 	case loginservice.GoogleAuthModule, loginservice.OktaAuthModule, loginservice.AzureADAuthModule, loginservice.GitLabAuthModule, loginservice.GithubAuthModule, loginservice.GrafanaComAuthModule, loginservice.GenericOAuthModule:
@@ -509,6 +512,8 @@ func (hs *HTTPServer) isProviderEnabled(ctx context.Context, cfg *setting.Cfg, a
 		return cfg.LDAPAuthEnabled
 	case loginservice.JWTModule:
 		return cfg.JWTAuth.Enabled
+	case loginservice.AuthProxyAuthModule:
+		return cfg.AuthProxy.Enabled
 	case loginservice.GoogleAuthModule, loginservice.OktaAuthModule, loginservice.AzureADAuthModule, loginservice.GitLabAuthModule, loginservice.GithubAuthModule, loginservice.GrafanaComAuthModule, loginservice.GenericOAuthModule:
 		return hs.authnService.IsClientEnabled(ctx, oauthModuleToAuthnClient(authModule))
 	}
