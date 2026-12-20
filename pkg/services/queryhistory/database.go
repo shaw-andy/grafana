@@ -2,6 +2,7 @@ package queryhistory
 
 import (
 	"context"
+	"errors"
 
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/services/user"
@@ -30,31 +31,31 @@ func (s QueryHistoryService) createQuery(ctx context.Context, user *user.SignedI
 		Comment:       "",
 	}
 
-	err := s.store.WithDbSession(ctx, func(session *db.Session) error {
-		_, err := session.Insert(&queryHistory)
-		return err
+	// Queries that cannot be parsed are still stored, just without datasource details.
+	dsUids, err := FindDataSourceUIDs(cmd.Queries)
+	if errors.Is(err, ErrTooManyQueries) {
+		return QueryHistoryDTO{}, err
+	}
+	if err != nil {
+		dsUids = nil
+	}
+
+	err = s.store.WithTransactionalDbSession(ctx, func(session *db.Session) error {
+		if _, err := session.Insert(&queryHistory); err != nil {
+			return err
+		}
+		for _, uid := range dsUids {
+			if _, err := session.Insert(&QueryHistoryDetails{
+				QueryHistoryItemUID: queryHistory.UID,
+				DatasourceUID:       uid,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return QueryHistoryDTO{}, err
-	}
-
-	dsUids, err := FindDataSourceUIDs(cmd.Queries)
-
-	if err == nil {
-		var queryHistoryDetailsItems []QueryHistoryDetails
-		for _, uid := range dsUids {
-			queryHistoryDetailsItems = append(queryHistoryDetailsItems, QueryHistoryDetails{
-				QueryHistoryItemUID: queryHistory.UID,
-				DatasourceUID:       uid,
-			})
-		}
-
-		err = s.store.WithDbSession(ctx, func(session *db.Session) error {
-			for _, queryHistoryDetailsItem := range queryHistoryDetailsItems {
-				_, err = session.Insert(queryHistoryDetailsItem)
-			}
-			return nil
-		})
 	}
 
 	dto := QueryHistoryDTO{
@@ -355,7 +356,7 @@ func (s QueryHistoryService) deleteStaleQueries(ctx context.Context, olderThan i
 func (s QueryHistoryService) enforceQueryHistoryRowLimit(ctx context.Context, limit int, starredQueries bool) (int, error) {
 	var deletedRowsCount int64
 
-	err := s.store.WithDbSession(ctx, func(session *db.Session) error {
+	err := s.store.WithTransactionalDbSession(ctx, func(session *db.Session) error {
 		var rowsCount int64
 		var err error
 		if starredQueries {
@@ -370,6 +371,8 @@ func (s QueryHistoryService) enforceQueryHistoryRowLimit(ctx context.Context, li
 
 		countRowsToDelete := rowsCount - int64(limit)
 		if countRowsToDelete > 0 {
+			sqlLimit := min(countRowsToDelete, 10000)
+
 			var sql string
 			if starredQueries {
 				sql = `DELETE FROM query_history_star
@@ -381,21 +384,26 @@ func (s QueryHistoryService) enforceQueryHistoryRowLimit(ctx context.Context, li
 						) AS q
 					)`
 			} else {
+				uidsSQL := `SELECT uid FROM (
+						SELECT uid FROM query_history
+						LEFT JOIN query_history_star
+						ON query_history_star.query_uid = query_history.uid
+						WHERE query_history_star.query_uid IS NULL
+						ORDER BY query_history.id ASC
+						LIMIT ?
+					) AS q`
+
+				detailsSQL := `DELETE
+					FROM query_history_details
+					WHERE query_history_item_uid IN (` + uidsSQL + `)`
+				if _, err := session.Exec(detailsSQL, sqlLimit); err != nil {
+					return err
+				}
+
 				sql = `DELETE
 					FROM query_history
-					WHERE uid IN (
-						SELECT uid FROM (
-							SELECT uid FROM query_history
-							LEFT JOIN query_history_star
-							ON query_history_star.query_uid = query_history.uid
-							WHERE query_history_star.query_uid IS NULL
-							ORDER BY query_history.id ASC
-							LIMIT ?
-						) AS q
-					)`
+					WHERE uid IN (` + uidsSQL + `)`
 			}
-
-			sqlLimit := min(countRowsToDelete, 10000)
 
 			res, err := session.Exec(sql, sqlLimit)
 			if err != nil {
