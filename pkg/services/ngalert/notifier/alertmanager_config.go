@@ -687,6 +687,14 @@ func (moa *MultiOrgAlertmanager) saveAndApplyConfig(ctx context.Context, orgID i
 	moa.alertmanagersMtx.RLock()
 	defer moa.alertmanagersMtx.RUnlock()
 
+	// Receivers can carry plaintext secrets in settings, e.g. when promoted from an imported Alertmanager
+	// configuration or restored from an older history entry. They must be encrypted before they are persisted.
+	if err := EncryptReceiverConfigSettings(cfg.GetReceivers(), func(ctx context.Context, payload []byte) ([]byte, error) {
+		return moa.Crypto.Encrypt(ctx, payload, secrets.WithoutScope())
+	}); err != nil {
+		return fmt.Errorf("failed to encrypt receivers: %w", err)
+	}
+
 	cfgToSave, err := legacy_storage.SerializeAlertmanagerConfig(*cfg)
 	if err != nil {
 		return fmt.Errorf("failed to serialize to the Alertmanager configuration: %w", err)

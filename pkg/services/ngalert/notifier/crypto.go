@@ -107,14 +107,11 @@ func encryptReceiverConfigs(c []*v1.PostableApiReceiver, encrypt definitions.Enc
 				settingsChanged := false
 				secureSettingsChanged := false
 				for _, secretPath := range secretPaths {
-					schemaKey := secretPath.String()
-					secretKey, settingsValue, ok := models.MapGetCaseInsensitive(settings, schemaKey)
+					// Secrets should not be stored in settings regardless.
+					secretKey, settingsValue, ok := removeSecretFromSettings(settings, secretPath)
 					if !ok {
 						continue
 					}
-
-					// Secrets should not be stored in settings regardless.
-					delete(settings, secretKey)
 					settingsChanged = true
 
 					// If the secret is already encrypted, we don't need to encrypt it again.
@@ -149,6 +146,41 @@ func encryptReceiverConfigs(c []*v1.PostableApiReceiver, encrypt definitions.Enc
 		}
 	}
 	return nil
+}
+
+// removeSecretFromSettings removes the value at secretPath from settings and returns the key it must be stored under
+// in SecureSettings. Nested secrets (e.g. http_config.basic_auth.password) live in nested objects of settings and are
+// keyed by their dotted path in SecureSettings, which is how integrations look them up when decrypting.
+func removeSecretFromSettings(settings map[string]any, secretPath schema.IntegrationFieldPath) (string, any, bool) {
+	// A top-level key equal to the full path is checked first to keep supporting flat legacy settings.
+	if key, val, ok := models.MapGetCaseInsensitive(settings, secretPath.String()); ok {
+		delete(settings, key)
+		return key, val, true
+	}
+	if secretPath.IsLeaf() {
+		return "", nil, false
+	}
+	val, ok := removeNestedSettingCaseInsensitive(settings, secretPath)
+	if !ok {
+		return "", nil, false
+	}
+	return secretPath.String(), val, true
+}
+
+func removeNestedSettingCaseInsensitive(settings map[string]any, path schema.IntegrationFieldPath) (any, bool) {
+	key, val, ok := models.MapGetCaseInsensitive(settings, path.Head())
+	if !ok {
+		return nil, false
+	}
+	if path.IsLeaf() {
+		delete(settings, key)
+		return val, true
+	}
+	sub, ok := val.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	return removeNestedSettingCaseInsensitive(sub, path.Tail())
 }
 
 func (c *alertmanagerCrypto) getDecryptedSecret(r *v1.PostableGrafanaReceiver, key string) (string, error) {
