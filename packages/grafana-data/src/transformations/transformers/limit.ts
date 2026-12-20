@@ -30,28 +30,36 @@ export const limitTransformer: DataTransformerInfo<LimitTransformerOptions> = {
           }
         }
 
+        if (!Number.isFinite(limit)) {
+          return data;
+        }
+
         return data.map((frame) => {
-          if (frame.length > limit) {
-            return {
-              ...frame,
-              fields: frame.fields.map((f) => {
-                return {
-                  ...f,
-                  // Clear cached field calculations since applying a limit changes the dataset
-                  // and previously computed stats (min, max, mean, etc.) are no longer valid
-                  state: {
-                    ...f.state,
-                    calcs: undefined,
-                  },
-                  values:
-                    limit >= 0 ? f.values.slice(0, limit) : f.values.slice(f.values.length + limit, f.values.length),
-                };
-              }),
-              length: Math.abs(limit),
-            };
+          const keep = Math.min(Math.trunc(Math.abs(limit)), frame.length);
+          if (keep >= frame.length) {
+            return frame;
           }
 
-          return frame;
+          const fields = frame.fields.map((f) => {
+            const end = f.values.length;
+            return {
+              ...f,
+              // Clear cached field calculations since applying a limit changes the dataset
+              // and previously computed stats (min, max, mean, etc.) are no longer valid
+              state: {
+                ...f.state,
+                calcs: undefined,
+              },
+              values: limit >= 0 ? f.values.slice(0, keep) : f.values.slice(Math.max(end - keep, 0), end),
+            };
+          });
+
+          return {
+            ...frame,
+            fields,
+            // Downstream steps iterate and allocate by frame length, so it must match the kept values
+            length: fields.length ? fields[0].values.length : keep,
+          };
         });
       })
     ),
