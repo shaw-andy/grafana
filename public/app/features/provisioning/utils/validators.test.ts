@@ -1,4 +1,5 @@
 import {
+  isValidResourceName,
   validateHttpUrl,
   validateNoHiddenCharacters,
   validateNoUserInfoInUrl,
@@ -6,6 +7,30 @@ import {
   validateSigningKey,
   validateSmimeCertificate,
 } from './validators';
+
+describe('isValidResourceName', () => {
+  it.each(['github-prod', 'a', 'conn.example-1', '0abc'])('accepts %s', (name) => {
+    expect(isValidResourceName(name)).toBe(true);
+  });
+
+  it.each([
+    '',
+    undefined,
+    '/../../logout?',
+    '..',
+    'a..b',
+    'a/b',
+    'a?b',
+    'a%2Fb',
+    'a\\b',
+    'Github',
+    '-abc',
+    'abc-',
+    'a'.repeat(254),
+  ])('rejects %s', (name) => {
+    expect(isValidResourceName(name)).toBe(false);
+  });
+});
 
 describe('validateNoHiddenCharacters', () => {
   // Should pass for valid inputs

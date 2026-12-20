@@ -12,6 +12,17 @@ import { t } from '@grafana/i18n';
 const HIDDEN_CHARS_REGEX =
   /[\u00AD\u034F\u061C\u180E\u2000-\u200F\u2028\u2029\u202A-\u202F\u205F\u2060-\u2064\u2066-\u2069\u3000\uFEFF\uFFF9-\uFFFB]/;
 
+// Kubernetes object names (RFC 1123 subdomain): lowercase alphanumerics, '-' and '.', at most 253 characters.
+const RESOURCE_NAME_REGEX = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
+
+/**
+ * Names read from the page URL end up in API paths, so anything that is not a single
+ * Kubernetes resource name (e.g. contains '/', '..' or '?') must be rejected before use.
+ */
+export function isValidResourceName(name: string | undefined): name is string {
+  return !!name && name.length <= 253 && RESOURCE_NAME_REGEX.test(name);
+}
+
 /**
  * react-hook-form `validate` function.
  * Returns `true` when valid, or an error message string when hidden characters are detected.

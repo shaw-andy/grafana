@@ -11,6 +11,8 @@ export const api = createApi({
   reducerPath: 'provisioningAPIv0alpha1',
   baseQuery: createBaseQuery({
     baseURL: BASE_URL,
+    // Resource names and file paths from the page URL are interpolated into request paths.
+    validatePath: true,
   }),
   endpoints: () => ({}),
 });

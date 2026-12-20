@@ -95,6 +95,9 @@ export const provisioningAPIv0alpha1 = generatedAPI.enhanceEndpoints({
         },
       }),
     },
+    getConnectionRepositories: {
+      query: ({ name }) => ({ url: `/connections/${encodeURIComponent(name)}/repositories` }),
+    },
     listConnection: {
       query: ({ watch, ...queryArg }) => ({
         url: `/connections`,
