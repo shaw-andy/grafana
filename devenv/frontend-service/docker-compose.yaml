@@ -160,8 +160,10 @@ services:
 
   maildev:
     image: maildev/maildev:2.2.1@sha256:180ef51f65eefebb0e7122d8308813c1fd7bff164bc440ce5a3c2feee167a810
+    # The inbox has no authentication and holds invite and password reset links,
+    # so only publish it on loopback.
     ports:
-      - '1080:1080'
+      - '127.0.0.1:1080:1080'
 
 configs:
   goff_config:
