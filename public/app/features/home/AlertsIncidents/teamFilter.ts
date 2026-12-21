@@ -1,3 +1,4 @@
+import { store } from '@grafana/data';
 import { ALL_VARIABLE_VALUE } from 'app/features/variables/constants';
 
 /**
@@ -12,8 +13,30 @@ export type TeamSelection = string;
 /** Sentinel for an explicit "All teams" pick; never a real team name. */
 export const ALL_TEAMS = ALL_VARIABLE_VALUE;
 
-export const ALERTS_TEAM_FILTER_STORAGE_KEY = 'grafana.home.alerts.teamFilter';
-export const INCIDENTS_TEAM_FILTER_STORAGE_KEY = 'grafana.home.incidents.teamFilter';
+const ALERTS_TEAM_FILTER_STORAGE_PREFIX = 'grafana.home.alerts.teamFilter';
+const INCIDENTS_TEAM_FILTER_STORAGE_PREFIX = 'grafana.home.incidents.teamFilter';
+
+interface StorageScope {
+  orgId: number;
+  userId: number;
+}
+
+// Browser storage outlives sign-out and org switches, so a selection is only ever read back
+// by the same user in the same org: team names are org data, and a foreign pick would also
+// silently hide the current org's alerts and incidents.
+export const alertsTeamFilterStorageKey = ({ orgId, userId }: StorageScope) =>
+  `${ALERTS_TEAM_FILTER_STORAGE_PREFIX}.${orgId}.${userId}`;
+export const incidentsTeamFilterStorageKey = ({ orgId, userId }: StorageScope) =>
+  `${INCIDENTS_TEAM_FILTER_STORAGE_PREFIX}.${orgId}.${userId}`;
+
+/** Drops every stored homepage team filter in this browser, including pre-scoping (unscoped) keys. */
+export function clearTeamFilterStorage() {
+  for (const prefix of [ALERTS_TEAM_FILTER_STORAGE_PREFIX, INCIDENTS_TEAM_FILTER_STORAGE_PREFIX]) {
+    for (const suffix of Object.keys(store.all(prefix))) {
+      store.delete(prefix + suffix);
+    }
+  }
+}
 
 export type TeamScope = { kind: 'default' } | { kind: 'all' } | { kind: 'team'; team: string };
 

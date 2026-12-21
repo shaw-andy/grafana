@@ -17,7 +17,7 @@ import { AlertIncidentTabs, type AlertIncidentSwitchHandle } from './AlertsIncid
 import { FiringAlertsCard } from './AlertsIncidents/FiringAlertsCard';
 import { IncidentsCard } from './AlertsIncidents/IncidentsCard';
 import { NewsCard } from './AlertsIncidents/NewsCard';
-import { ALERTS_TEAM_FILTER_STORAGE_KEY, INCIDENTS_TEAM_FILTER_STORAGE_KEY } from './AlertsIncidents/teamFilter';
+import { alertsTeamFilterStorageKey, incidentsTeamFilterStorageKey } from './AlertsIncidents/teamFilter';
 import { useFiringAlerts } from './AlertsIncidents/useFiringAlerts';
 import { useIncidents } from './AlertsIncidents/useIncidents';
 import { DashboardTabs } from './DashboardTabs/DashboardTabs';
@@ -90,8 +90,9 @@ export default function HomePage() {
   });
 
   // Persisted team scopes, one per view; each also drives that view's header pill.
-  const [alertsTeam, setAlertsTeam] = useStoredString(ALERTS_TEAM_FILTER_STORAGE_KEY, '');
-  const [incidentsTeam, setIncidentsTeam] = useStoredString(INCIDENTS_TEAM_FILTER_STORAGE_KEY, '');
+  const storageScope = { orgId: contextSrv.user.orgId, userId: contextSrv.user.id };
+  const [alertsTeam, setAlertsTeam] = useStoredString(alertsTeamFilterStorageKey(storageScope), '');
+  const [incidentsTeam, setIncidentsTeam] = useStoredString(incidentsTeamFilterStorageKey(storageScope), '');
   const alertsData = useFiringAlerts(alertsTeam);
   const incidentsData = useIncidents(incidentsTeam);
   const alertIncidentRef = useRef<AlertIncidentSwitchHandle | null>(null);

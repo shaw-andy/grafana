@@ -3,6 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { render } from 'test/test-utils';
 
 import { config } from '@grafana/runtime';
+import {
+  alertsTeamFilterStorageKey,
+  incidentsTeamFilterStorageKey,
+} from 'app/features/home/AlertsIncidents/teamFilter';
 import { createComponentWithMeta, usePluginComponents } from 'app/features/plugins/extensions/usePluginComponents';
 
 import { ProfileButton } from './ProfileButton';
@@ -81,6 +85,24 @@ describe('ProfileButton', () => {
     expect(screen.queryByRole('menuitem', { name: /sign out/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('menuitem')).toHaveLength(3);
     expect(Array.from(menu.children)).toHaveLength(4);
+  });
+
+  it('should clear the stored homepage team filters when signing out', async () => {
+    const storedKeys = [
+      alertsTeamFilterStorageKey({ orgId: 1, userId: 2 }),
+      incidentsTeamFilterStorageKey({ orgId: 1, userId: 2 }),
+    ];
+    storedKeys.forEach((key) => window.localStorage.setItem(key, 'platform'));
+
+    render(<ProfileButton {...defaultProps} />);
+
+    await user.click(screen.getByRole('button', { name: /profile/i }));
+    const signOut = await screen.findByRole('menuitem', { name: /sign out/i });
+    // jsdom can't navigate; the cleanup runs in the click handler before the browser follows the link.
+    signOut.addEventListener('click', (event) => event.preventDefault());
+    await user.click(signOut);
+
+    storedKeys.forEach((key) => expect(window.localStorage.getItem(key)).toBeNull());
   });
 
   it('should return focus to the profile button when the news feed drawer is closed', async () => {
