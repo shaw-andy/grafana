@@ -375,20 +375,24 @@ export class JsonExplorer {
     }
 
     if (animated) {
+      const keys = this.keys;
       let index = 0;
-      const addAChild = () => {
-        const key = this.keys[index];
+      const appendChild = () => {
+        const key = keys[index];
         const formatter = new JsonExplorer(this.json[key], this.open - 1, this.config, key);
         children.appendChild(formatter.render());
-
         index += 1;
+      };
+      const addAChild = () => {
+        appendChild();
 
-        if (index < this.keys.length) {
-          if (index > MAX_ANIMATED_TOGGLE_ITEMS) {
-            addAChild();
-          } else {
-            requestAnimationFrame(addAChild);
+        if (index > MAX_ANIMATED_TOGGLE_ITEMS) {
+          // Must stay a loop: recursing once per child overflows the stack on wide objects.
+          while (index < keys.length) {
+            appendChild();
           }
+        } else if (index < keys.length) {
+          requestAnimationFrame(addAChild);
         }
       };
 
@@ -415,7 +419,7 @@ export class JsonExplorer {
           childrenElement.removeChild(childrenElement.children[0]);
           childrenRemoved += 1;
           if (childrenRemoved > MAX_ANIMATED_TOGGLE_ITEMS) {
-            removeAChild();
+            childrenElement.innerHTML = '';
           } else {
             requestAnimationFrame(removeAChild);
           }
