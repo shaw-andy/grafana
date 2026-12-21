@@ -7,10 +7,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	requestcontext "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 
@@ -147,6 +149,103 @@ func TestLibraryPanelAccessStorageValidatesDestinationFolder(t *testing.T) {
 	require.ErrorIs(t, err, folderErr)
 	require.Equal(t, 2, validated)
 	require.False(t, backend.updateCalled)
+}
+
+func TestLibraryPanelAccessStorageFiltersUnreadablePanels(t *testing.T) {
+	readable := testLibraryPanel("readable", "general")
+	unreadable := testLibraryPanel("unreadable", "private")
+	backend := &unfilteredLibraryPanelStorage{panels: []*unstructured.Unstructured{readable, unreadable}}
+	denied := apierrors.NewForbidden(
+		schema.GroupResource{Group: "dashboard.grafana.app", Resource: "librarypanels"},
+		unreadable.GetName(),
+		errors.New("access denied"),
+	)
+	storage := newLibraryPanelAccessStorage(
+		backend,
+		func(_ context.Context, obj runtime.Object, verb, namespace string) error {
+			require.Equal(t, utils.VerbGet, verb)
+			require.Equal(t, "stacks-1", namespace)
+			_, folder, err := libraryPanelAuthorizationTarget(obj)
+			require.NoError(t, err)
+			if folder == "private" {
+				return denied
+			}
+			return nil
+		},
+		func(context.Context, runtime.Object, runtime.Object, string) error { return nil },
+		func(context.Context, string, string) error { return nil },
+		func(context.Context, runtime.Object) error { return nil },
+	)
+	ctx := requestcontext.WithNamespace(context.Background(), "stacks-1")
+
+	t.Run("get", func(t *testing.T) {
+		obj, err := storage.Get(ctx, readable.GetName(), &metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, readable.GetName(), obj.(*unstructured.Unstructured).GetName())
+
+		obj, err = storage.Get(ctx, unreadable.GetName(), &metav1.GetOptions{})
+		require.ErrorIs(t, err, denied)
+		require.Nil(t, obj)
+	})
+
+	t.Run("list", func(t *testing.T) {
+		list, err := storage.List(ctx, &metainternalversion.ListOptions{})
+		require.NoError(t, err)
+		items := list.(*unstructured.UnstructuredList).Items
+		require.Len(t, items, 1)
+		require.Equal(t, readable.GetName(), items[0].GetName())
+	})
+
+	t.Run("watch", func(t *testing.T) {
+		w, err := storage.Watch(ctx, &metainternalversion.ListOptions{})
+		require.NoError(t, err)
+		defer w.Stop()
+		var names []string
+		var sawBookmark bool
+		for ev := range w.ResultChan() {
+			if ev.Type == watch.Bookmark {
+				sawBookmark = true
+				continue
+			}
+			names = append(names, ev.Object.(*unstructured.Unstructured).GetName())
+		}
+		require.Equal(t, []string{readable.GetName(), readable.GetName(), readable.GetName()}, names)
+		require.True(t, sawBookmark)
+	})
+}
+
+type unfilteredLibraryPanelStorage struct {
+	rest.StandardStorage
+	panels []*unstructured.Unstructured
+}
+
+func (s *unfilteredLibraryPanelStorage) Get(_ context.Context, name string, _ *metav1.GetOptions) (runtime.Object, error) {
+	for _, panel := range s.panels {
+		if panel.GetName() == name {
+			return panel.DeepCopy(), nil
+		}
+	}
+	return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dashboard.grafana.app", Resource: "librarypanels"}, name)
+}
+
+func (s *unfilteredLibraryPanelStorage) List(context.Context, *metainternalversion.ListOptions) (runtime.Object, error) {
+	list := &unstructured.UnstructuredList{}
+	for _, panel := range s.panels {
+		list.Items = append(list.Items, *panel.DeepCopy())
+	}
+	return list, nil
+}
+
+func (s *unfilteredLibraryPanelStorage) Watch(context.Context, *metainternalversion.ListOptions) (watch.Interface, error) {
+	ch := make(chan watch.Event, 3*len(s.panels)+1)
+	for _, eventType := range []watch.EventType{watch.Added, watch.Modified, watch.Deleted} {
+		for _, panel := range s.panels {
+			ch <- watch.Event{Type: eventType, Object: panel.DeepCopy()}
+		}
+	}
+	ch <- watch.Event{Type: watch.Bookmark, Object: &unstructured.Unstructured{}}
+	close(ch)
+	return watch.NewProxyWatcher(ch), nil
 }
 
 type recordingLibraryPanelStorage struct {
