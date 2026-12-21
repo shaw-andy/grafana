@@ -23,10 +23,10 @@ import (
 type testdataResponse struct {
 	Message string `json:"message"`
 	Request struct {
-		Method  string              `json:"method"`
-		URL     url.URL             `json:"url"`
-		Headers map[string][]string `json:"headers"`
-		Body    map[string]any      `json:"body"`
+		Method  string         `json:"method"`
+		URL     url.URL        `json:"url"`
+		Headers []string       `json:"headers"`
+		Body    map[string]any `json:"body"`
 	} `json:"request"`
 }
 
@@ -135,14 +135,12 @@ func TestIntegrationDatasourceResourceHeaders(t *testing.T) {
 		require.NotNil(t, raw.Result)
 
 		// ClearAuthHeaders middleware should strip auth headers before request is sent to plugin
-		authHeaders := raw.Result.Request.Headers["Authorization"]
-		require.Empty(t, authHeaders, "Authorization header should be stripped before request reaches plugin")
-		deviceIDHeaders := raw.Result.Request.Headers["X-Grafana-Device-Id"]
-		require.Empty(t, deviceIDHeaders, "X-Grafana-Device-Id header should be stripped before request reaches plugin")
+		require.NotContains(t, raw.Result.Request.Headers, "Authorization", "Authorization header should be stripped before request reaches plugin")
+		require.NotContains(t, raw.Result.Request.Headers, "X-Grafana-Device-Id", "X-Grafana-Device-Id header should be stripped before request reaches plugin")
 		// Non-auth headers must still be forwarded
-		customHeaders := raw.Result.Request.Headers["X-Custom-Header"]
-		require.NotEmpty(t, customHeaders)
-		require.Equal(t, "custom-value", customHeaders[0])
+		require.Contains(t, raw.Result.Request.Headers, "X-Custom-Header")
+		// Header values are not echoed back
+		require.NotContains(t, string(raw.Body), "custom-value")
 	})
 
 	t.Run("query parameters are forwarded to plugin", func(t *testing.T) {
