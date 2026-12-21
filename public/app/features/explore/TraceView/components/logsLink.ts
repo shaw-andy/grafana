@@ -107,7 +107,11 @@ export function getTraceToLogsQuery(
   traceID: string,
   spanID?: string,
   serviceNames: string[] = []
-) {
+): { query: DataQuery | DataQuery[] | undefined; tags: string } {
+  if (!isSafeTraceOrSpanId(traceID) || !isSafeTraceOrSpanId(spanID)) {
+    return { query: undefined, tags: '' };
+  }
+
   const customQuery = traceToLogsOptions.customQuery ? traceToLogsOptions.query : undefined;
   const tagsToUse =
     traceToLogsOptions.tags && traceToLogsOptions.tags.length > 0 ? traceToLogsOptions.tags : getDefaultLogsTags();
@@ -154,6 +158,18 @@ export function getTraceToLogsQuery(
   }
 
   return { query, tags };
+}
+
+/**
+ * Trace and span ids come from the trace data and are copied into quoted literals of several log query
+ * languages (and into `${__trace.traceId}` / `${__span.spanId}` for custom queries). Only characters that
+ * are inert inside every one of those literals and in template interpolation are accepted, so an id can
+ * never close its literal or add query syntax.
+ */
+const SAFE_TRACE_OR_SPAN_ID = /^[A-Za-z0-9._:|+/=-]*$/;
+
+function isSafeTraceOrSpanId(id: string | undefined): boolean {
+  return id == null || SAFE_TRACE_OR_SPAN_ID.test(String(id));
 }
 
 function getServiceNames(allTags: TraceToLogsTag[], processServiceName?: string): string[] {
