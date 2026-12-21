@@ -26,6 +26,7 @@ var (
 	ErrPluginFileRead            = errors.New("file could not be read")
 	ErrUninstallInvalidPluginDir = errors.New("cannot recognize as plugin folder")
 	ErrInvalidPluginJSON         = errors.New("did not find valid type or id properties in plugin.json")
+	ErrInvalidPluginVersion      = errors.New("plugin.json info.version must be a single URL path segment")
 )
 
 type Plugin struct {
@@ -202,7 +203,32 @@ func validatePluginJSON(data JSONData) error {
 	if data.ID == "" || !data.Type.IsValid() {
 		return ErrInvalidPluginJSON
 	}
+	if !isValidPluginVersion(data.Info.Version) {
+		return ErrInvalidPluginVersion
+	}
 	return nil
+}
+
+// isValidPluginVersion rejects versions that could change the meaning of a URL
+// when placed in a request path, such as the catalog's /versions/{version}.
+func isValidPluginVersion(version string) bool {
+	// Placeholder allowed by the plugin schema; cleared later during bootstrap.
+	if version == "%VERSION%" {
+		return true
+	}
+	if version == "." || version == ".." {
+		return false
+	}
+	for _, r := range version {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+		switch r {
+		case '/', '\\', '?', '#', '%':
+			return false
+		}
+	}
+	return true
 }
 
 func (d JSONData) DashboardIncludes() []*Includes {
