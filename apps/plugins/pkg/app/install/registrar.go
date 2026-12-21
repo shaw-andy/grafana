@@ -16,6 +16,7 @@ import (
 
 	pluginsv0alpha1 "github.com/grafana/grafana/apps/plugins/pkg/apis/plugins/v0alpha1"
 	"github.com/grafana/grafana/apps/plugins/pkg/app/metrics"
+	"github.com/grafana/grafana/pkg/apimachinery/validation"
 )
 
 const (
@@ -76,8 +77,8 @@ func (p *PluginInstall) ToPluginInstallV0Alpha1(namespace string) *pluginsv0alph
 	annotations := map[string]string{
 		PluginInstallSourceAnnotation: p.Source,
 	}
-	if len(p.Dependencies) > 0 {
-		annotations[AppliedDependenciesAnnotation] = strings.Join(p.Dependencies, ",")
+	if dependencies := ValidPluginIDs(p.Dependencies); len(dependencies) > 0 {
+		annotations[AppliedDependenciesAnnotation] = strings.Join(dependencies, ",")
 	}
 	return &pluginsv0alpha1.Plugin{
 		ObjectMeta: metav1.ObjectMeta{
@@ -116,8 +117,8 @@ func (p *PluginInstall) applyTo(existing *pluginsv0alpha1.Plugin) *pluginsv0alph
 	// Only stamp dependencies when the install declares some: the storage
 	// hooks own the annotation, and an empty client-side view must not wipe
 	// what they stamped.
-	if len(p.Dependencies) > 0 {
-		updated.Annotations[AppliedDependenciesAnnotation] = strings.Join(p.Dependencies, ",")
+	if dependencies := ValidPluginIDs(p.Dependencies); len(dependencies) > 0 {
+		updated.Annotations[AppliedDependenciesAnnotation] = strings.Join(dependencies, ",")
 	}
 	return updated
 }
@@ -139,7 +140,7 @@ func (p *PluginInstall) ShouldUpdate(existing *pluginsv0alpha1.Plugin) bool {
 	// Dependency drift also warrants an update even when the spec is
 	// unchanged: the update run lets the storage hooks re-stamp the
 	// applied-dependencies annotation and re-reconcile dependency records.
-	if !equalStringSets(p.Dependencies, parseCSVAnnotation(existing.Annotations, AppliedDependenciesAnnotation)) {
+	if !equalStringSets(ValidPluginIDs(p.Dependencies), parseCSVAnnotation(existing.Annotations, AppliedDependenciesAnnotation)) {
 		return true
 	}
 	return false
@@ -167,6 +168,25 @@ func equalStringSets(a, b []string) bool {
 	return maps.Equal(setA, setB)
 }
 
+// IsValidPluginID reports whether id can name exactly one plugin record.
+// Relation annotations store plugin ids joined by commas, so an id that is not
+// a valid record name (for example one containing a comma) would address other
+// plugins' records once the annotation is split.
+func IsValidPluginID(id string) bool {
+	return len(validation.IsValidGrafanaName(id)) == 0
+}
+
+// ValidPluginIDs returns the ids that pass IsValidPluginID, in order.
+func ValidPluginIDs(ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if IsValidPluginID(id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func parseCSVAnnotation(annotations map[string]string, key string) []string {
 	raw := annotations[key]
 	if raw == "" {
@@ -174,7 +194,7 @@ func parseCSVAnnotation(annotations map[string]string, key string) []string {
 	}
 	var out []string
 	for _, part := range strings.Split(raw, ",") {
-		if part = strings.TrimSpace(part); part != "" {
+		if part = strings.TrimSpace(part); IsValidPluginID(part) {
 			out = append(out, part)
 		}
 	}

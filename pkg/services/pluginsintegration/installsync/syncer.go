@@ -316,7 +316,7 @@ func pluginDependencyIDs(p pluginstore.Plugin) []string {
 	ids := make([]string, 0, len(dependencies))
 	for _, dependency := range dependencies {
 		id := strings.TrimSpace(dependency.ID)
-		if id != "" && !slices.Contains(ids, id) {
+		if install.IsValidPluginID(id) && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
