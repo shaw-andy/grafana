@@ -4,6 +4,7 @@ import (
 	"context"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -21,7 +22,8 @@ type libraryPanelUpdateAuthorizer func(ctx context.Context, oldObj, newObj runti
 type libraryPanelDeleteValidator func(ctx context.Context, name, namespace string) error
 type libraryPanelFolderValidator func(ctx context.Context, obj runtime.Object) error
 
-// libraryPanelAccessStorage enforces writes at the standalone storage boundary.
+// libraryPanelAccessStorage enforces reads and writes at the standalone storage
+// boundary, because the API authorizer only checks the calling service.
 // Standalone app-platform API servers do not reliably populate old objects for
 // update/delete admission, so admission alone can otherwise allow those writes.
 // Materializing UpdatedObjectInfo here also gives PATCH the existing object it
@@ -76,15 +78,71 @@ func (s *libraryPanelAccessStorage) ConvertToTable(ctx context.Context, object r
 }
 
 func (s *libraryPanelAccessStorage) Get(ctx context.Context, name string, options *metav1.GetOptions) (runtime.Object, error) {
-	return s.store.Get(ctx, name, options)
+	obj, err := s.store.Get(ctx, name, options)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeRead(ctx, obj); err != nil {
+		return nil, err
+	}
+	return obj, nil
 }
 
 func (s *libraryPanelAccessStorage) List(ctx context.Context, options *metainternalversion.ListOptions) (runtime.Object, error) {
-	return s.store.List(ctx, options)
+	list, err := s.store.List(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	items, err := meta.ExtractList(list)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make([]runtime.Object, 0, len(items))
+	for _, item := range items {
+		err := s.authorizeRead(ctx, item)
+		if apierrors.IsForbidden(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		allowed = append(allowed, item)
+	}
+	if err := meta.SetList(list, allowed); err != nil {
+		return nil, err
+	}
+	return list, nil
 }
 
 func (s *libraryPanelAccessStorage) Watch(ctx context.Context, options *metainternalversion.ListOptions) (watch.Interface, error) {
-	return s.store.Watch(ctx, options)
+	w, err := s.store.Watch(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return watch.Filter(w, func(ev watch.Event) (watch.Event, bool) {
+		switch ev.Type {
+		case watch.Added, watch.Modified, watch.Deleted:
+			// Any failure drops the event: a watch has no way to surface a
+			// per-object error without ending the stream.
+			return ev, s.authorizeRead(ctx, ev.Object) == nil
+		default:
+			return ev, true
+		}
+	}), nil
+}
+
+// authorizeRead checks the object that is about to be returned, so the folder
+// that is authorized is the folder of the object the caller receives.
+func (s *libraryPanelAccessStorage) authorizeRead(ctx context.Context, obj runtime.Object) error {
+	accessor, err := utils.MetaAccessor(obj)
+	if err != nil {
+		return err
+	}
+	namespace := accessor.GetNamespace()
+	if namespace == "" {
+		namespace = requestcontext.NamespaceValue(ctx)
+	}
+	return s.authorize(ctx, obj, utils.VerbGet, namespace)
 }
 
 func (s *libraryPanelAccessStorage) Create(ctx context.Context, obj runtime.Object, createValidation rest.ValidateObjectFunc, options *metav1.CreateOptions) (runtime.Object, error) {
