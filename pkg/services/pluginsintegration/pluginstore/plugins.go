@@ -3,6 +3,7 @@ package pluginstore
 import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 
+	"github.com/grafana/grafana/pkg/apimachinery/validation"
 	"github.com/grafana/grafana/pkg/plugins"
 	"github.com/grafana/grafana/pkg/plugins/auth"
 )
@@ -91,7 +92,7 @@ func ToGrafanaDTO(p *plugins.Plugin) Plugin {
 	if len(p.Children) > 0 {
 		children := make([]string, 0, len(p.Children))
 		for _, child := range p.Children {
-			if child != nil {
+			if child != nil && len(validation.IsValidGrafanaName(child.ID)) == 0 {
 				children = append(children, child.ID)
 			}
 		}

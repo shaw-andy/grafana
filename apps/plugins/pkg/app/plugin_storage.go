@@ -225,7 +225,9 @@ func registerPluginStorageHooks(store *genericregistry.Store, logger logging.Log
 func (h *pluginStorageHookProvider) BeginCreate(ctx context.Context, plugin *pluginsv0alpha1.Plugin, _ *metav1.CreateOptions) (genericregistry.FinishFunc, error) {
 	if !IsChildPlugin(plugin) {
 		normalizePluginID(plugin)
-		h.stampDesiredRelations(ctx, plugin, nil)
+		if install.IsValidPluginID(plugin.Spec.Id) {
+			h.stampDesiredRelations(ctx, plugin, nil)
+		}
 	}
 
 	return finishNoOp, nil
@@ -239,6 +241,9 @@ func (h *pluginStorageHookProvider) AfterCreate(ctx context.Context, plugin *plu
 		return nil
 	}
 	normalizePluginID(plugin)
+	if !install.IsValidPluginID(plugin.Spec.Id) {
+		return nil
+	}
 	if isAppPlugin(plugin) {
 		if err := h.applyChildren(ctx, plugin); err != nil {
 			return err
@@ -250,7 +255,9 @@ func (h *pluginStorageHookProvider) AfterCreate(ctx context.Context, plugin *plu
 func (h *pluginStorageHookProvider) BeginUpdate(ctx context.Context, plugin, oldPlugin *pluginsv0alpha1.Plugin, _ *metav1.UpdateOptions) (genericregistry.FinishFunc, error) {
 	if !IsChildPlugin(plugin) {
 		normalizePluginID(plugin)
-		h.stampDesiredRelations(ctx, plugin, oldPlugin)
+		if install.IsValidPluginID(plugin.Spec.Id) {
+			h.stampDesiredRelations(ctx, plugin, oldPlugin)
+		}
 	}
 
 	return finishNoOp, nil
@@ -264,6 +271,9 @@ func (h *pluginStorageHookProvider) AfterUpdate(ctx context.Context, plugin *plu
 		return nil
 	}
 	normalizePluginID(plugin)
+	if !install.IsValidPluginID(plugin.Spec.Id) {
+		return nil
+	}
 	if isAppPlugin(plugin) {
 		if err := h.applyChildren(ctx, plugin); err != nil {
 			return err
@@ -279,8 +289,12 @@ func (h *pluginStorageHookProvider) AfterDelete(ctx context.Context, plugin *plu
 	if IsChildPlugin(plugin) {
 		return nil
 	}
+	normalizePluginID(plugin)
+	if !install.IsValidPluginID(plugin.Spec.Id) {
+		return nil
+	}
 	if isAppPlugin(plugin) {
-		if err := h.deleteChildren(ctx, plugin.Annotations); err != nil {
+		if err := h.deleteChildren(ctx, plugin); err != nil {
 			return fmt.Errorf("delete child plugins for %q: %w", plugin.Spec.Id, err)
 		}
 	}
@@ -308,8 +322,20 @@ func (h *pluginStorageHookProvider) applyChildren(ctx context.Context, plugin *p
 	return nil
 }
 
-func (h *pluginStorageHookProvider) deleteChildren(ctx context.Context, annotations map[string]string) error {
-	for _, childID := range parseAppliedChildren(annotations) {
+func (h *pluginStorageHookProvider) deleteChildren(ctx context.Context, parent *pluginsv0alpha1.Plugin) error {
+	for _, childID := range parseAppliedChildren(parent.Annotations) {
+		existing, err := h.getPlugin(ctx, childID)
+		if errorsK8s.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("get child plugin %q: %w", childID, err)
+		}
+		// The annotation is only a list of names; never delete a record that
+		// this parent does not own.
+		if !isChildOf(existing, parent.Spec.Id) {
+			continue
+		}
 		if _, _, err := h.storage.Delete(ctx, childID, nil, &metav1.DeleteOptions{}); err != nil && !errorsK8s.IsNotFound(err) {
 			return fmt.Errorf("delete child plugin %q: %w", childID, err)
 		}
@@ -342,7 +368,7 @@ func (h *pluginStorageHookProvider) stampDesiredRelations(ctx context.Context, p
 	})
 	if err == nil {
 		if isAppPlugin(plugin) {
-			setAnnotation(plugin, appliedChildrenAnnotation, strings.Join(result.Meta.Children, ","))
+			setAnnotation(plugin, appliedChildrenAnnotation, strings.Join(install.ValidPluginIDs(result.Meta.Children), ","))
 		}
 		stampAppliedDependencies(plugin, previous, pluginDependencyIDs(result.Meta))
 		return
@@ -477,6 +503,12 @@ func (h *pluginStorageHookProvider) upsertChildPlugin(ctx context.Context, paren
 			return nil
 		}
 		return err
+	}
+	// Only refresh records this parent already owns, so a nested plugin id
+	// that names another installed plugin cannot take over its record.
+	if !isChildOf(existing, parent.Spec.Id) {
+		h.logger.WithContext(ctx).Warn("Skipping child plugin whose record is not owned by this parent", "pluginId", parent.Spec.Id, "childId", childID)
+		return nil
 	}
 
 	updated := existing.DeepCopy()
@@ -670,7 +702,7 @@ func pluginDependencyIDs(metaSpec pluginsv0alpha1.MetaSpec) []string {
 	ids := make([]string, 0, len(dependencies))
 	for _, dependency := range dependencies {
 		id := strings.TrimSpace(dependency.Id)
-		if id != "" && !slices.Contains(ids, id) {
+		if install.IsValidPluginID(id) && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
@@ -678,7 +710,7 @@ func pluginDependencyIDs(metaSpec pluginsv0alpha1.MetaSpec) []string {
 }
 
 func addDependencyParent(plugin *pluginsv0alpha1.Plugin, parentID string) {
-	if parentID == "" {
+	if !install.IsValidPluginID(parentID) {
 		return
 	}
 	if plugin.Labels == nil {
@@ -749,7 +781,7 @@ func parseCSVAnnotation(annotations map[string]string, key string) []string {
 	parts := strings.Split(raw, ",")
 	out := parts[:0]
 	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
+		if p = strings.TrimSpace(p); install.IsValidPluginID(p) {
 			out = append(out, p)
 		}
 	}
@@ -761,6 +793,10 @@ func parseCSVAnnotation(annotations map[string]string, key string) []string {
 // definition of "child".
 func IsChildPlugin(plugin *pluginsv0alpha1.Plugin) bool {
 	return plugin.Spec.ParentId != nil && *plugin.Spec.ParentId != ""
+}
+
+func isChildOf(plugin *pluginsv0alpha1.Plugin, parentID string) bool {
+	return parentID != "" && plugin.Spec.ParentId != nil && *plugin.Spec.ParentId == parentID
 }
 
 // IsDependencyPlugin reports whether the plugin is installed as a dependency

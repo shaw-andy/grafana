@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
+	"github.com/grafana/grafana/pkg/apimachinery/validation"
 	"github.com/grafana/grafana/pkg/plugins/auth"
 	"github.com/grafana/grafana/pkg/plugins/backendplugin"
 	v3 "github.com/grafana/grafana/pkg/plugins/backendplugin/v3"
@@ -200,6 +201,11 @@ func ReadPluginJSON(reader io.Reader) (JSONData, error) {
 
 func validatePluginJSON(data JSONData) error {
 	if data.ID == "" || !data.Type.IsValid() {
+		return ErrInvalidPluginJSON
+	}
+	// Plugin ids name plugin install records and are stored in comma-separated
+	// relation annotations, so they must be a single valid resource name.
+	if len(validation.IsValidGrafanaName(data.ID)) > 0 {
 		return ErrInvalidPluginJSON
 	}
 	return nil
