@@ -23,14 +23,16 @@ func TestAuthzLimitedClient_BatchCheck(t *testing.T) {
 			Checks: []authlib.BatchCheckItem{
 				{CorrelationID: "check1", Group: "dashboard.grafana.app", Resource: "dashboards", Verb: utils.VerbGet, Name: "dash1"},
 				{CorrelationID: "check2", Group: "folder.grafana.app", Resource: "folders", Verb: utils.VerbGet, Name: "folder1"},
+				{CorrelationID: "check3", Group: "dashboard.grafana.app", Resource: "librarypanels", Verb: utils.VerbGet, Name: "panel1"},
 			},
 		}
 
 		resp, err := client.BatchCheck(context.Background(), &identity.StaticRequester{Namespace: "stacks-1"}, req)
 		require.NoError(t, err)
-		assert.Len(t, resp.Results, 2)
+		assert.Len(t, resp.Results, 3)
 		assert.False(t, resp.Results["check1"].Allowed)
 		assert.False(t, resp.Results["check2"].Allowed)
+		assert.False(t, resp.Results["check3"].Allowed)
 	})
 
 	t.Run("non-RBAC compatible resources should be allowed", func(t *testing.T) {
@@ -105,6 +107,7 @@ func TestAuthzLimitedClient_Check(t *testing.T) {
 	}{
 		{"dashboard.grafana.app", "dashboards", false},
 		{"dashboard.grafana.app", "variables", false},
+		{"dashboard.grafana.app", "librarypanels", false},
 		{"folder.grafana.app", "folders", false},
 		{"unknown.group", "unknown.resource", true},
 	}
@@ -133,6 +136,7 @@ func TestAuthzLimitedClient_Compile(t *testing.T) {
 	}{
 		{"dashboard.grafana.app", "dashboards", false},
 		{"dashboard.grafana.app", "variables", false},
+		{"dashboard.grafana.app", "librarypanels", false},
 		{"folder.grafana.app", "folders", false},
 		{"unknown.group", "unknown.resource", true},
 	}
