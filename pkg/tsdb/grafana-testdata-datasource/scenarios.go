@@ -598,10 +598,25 @@ func flakyQueryDelay(base time.Duration, variability float64) time.Duration {
 // or failing series query - use the flaky query scenario for that.
 func (s *Service) handleExemplarsScenario(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	resp := backend.NewQueryDataResponse()
+	labelChars := 0
 
 	for _, q := range req.Queries {
 		model, err := GetJSONModel(q.JSON)
 		if err != nil {
+			continue
+		}
+
+		// Label values dominate the frame size, so both limits are enforced
+		// before any of them are generated.
+		if len(model.ExemplarLabels) > maxExemplarLabels {
+			resp.Responses[q.RefID] = backend.ErrDataResponseWithSource(backend.StatusBadRequest, backend.ErrorSourceDownstream,
+				fmt.Sprintf("exemplars scenario supports at most %d labels, got %d", maxExemplarLabels, len(model.ExemplarLabels)))
+			continue
+		}
+		labelChars += exemplarLabelChars(model)
+		if labelChars > maxExemplarLabelCharsPerRequest {
+			resp.Responses[q.RefID] = backend.ErrDataResponseWithSource(backend.StatusBadRequest, backend.ErrorSourceDownstream,
+				"exemplars scenario label values exceed the per-request limit; reduce the exemplar count, label count or label length")
 			continue
 		}
 
@@ -1080,9 +1095,40 @@ const (
 
 	defaultExemplarLabelLength = 16
 	maxExemplarLabelLength     = 128
+	// Each label is a full string column, so the label count multiplies the
+	// row and value-length ceilings above.
+	maxExemplarLabels = 10
+	// One query at every ceiling; repeating queries in a request cannot exceed it.
+	maxExemplarLabelCharsPerRequest = maxExemplarCount * maxExemplarLabels * maxExemplarLabelLength
 
 	exemplarLabelAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 )
+
+func exemplarCount(model kinds.TestDataQuery) int {
+	count := model.ExemplarCount
+	if count <= 0 {
+		count = defaultExemplarCount
+	}
+	return min(count, maxExemplarCount)
+}
+
+func exemplarLabelLength(label kinds.ExemplarLabel) int {
+	length := label.Length
+	if length <= 0 {
+		length = defaultExemplarLabelLength
+	}
+	return min(length, maxExemplarLabelLength)
+}
+
+// exemplarLabelChars is an upper bound on the label characters a query
+// generates: entries the frame later drops still count.
+func exemplarLabelChars(model kinds.TestDataQuery) int {
+	chars := 0
+	for _, label := range model.ExemplarLabels[:min(len(model.ExemplarLabels), maxExemplarLabels)] {
+		chars += exemplarLabelLength(label)
+	}
+	return exemplarCount(model) * chars
+}
 
 // Exemplars returns a frame of synthetic exemplars - the diamond markers a
 // panel draws on top of a series - and no series of its own.
@@ -1095,13 +1141,7 @@ const (
 func Exemplars(query backend.DataQuery, model kinds.TestDataQuery) *data.Frame {
 	r := rand.New(rand.NewSource(query.TimeRange.From.UnixNano() + query.TimeRange.To.UnixNano()))
 
-	count := model.ExemplarCount
-	if count <= 0 {
-		count = defaultExemplarCount
-	}
-	if count > maxExemplarCount {
-		count = maxExemplarCount
-	}
+	count := exemplarCount(model)
 
 	fromMs := query.TimeRange.From.UnixMilli()
 	toMs := query.TimeRange.To.UnixMilli()
@@ -1204,8 +1244,9 @@ func exemplarValueRange(query backend.DataQuery, model kinds.TestDataQuery, r *r
 // long format Prometheus returns: time, value, then a field per label. Entries
 // without a name, with a duplicate name, or reusing the reserved Time and Value
 // names are dropped - each leaves the frame ambiguous for both the tooltip and
-// legend-based marker filtering.
+// legend-based marker filtering. Entries past maxExemplarLabels are ignored.
 func exemplarLabelFields(labels []kinds.ExemplarLabel, rows int, r *rand.Rand) data.Fields {
+	labels = labels[:min(len(labels), maxExemplarLabels)]
 	fields := make(data.Fields, 0, len(labels))
 	seen := map[string]bool{
 		data.TimeSeriesTimeFieldName:  true,
@@ -1218,13 +1259,7 @@ func exemplarLabelFields(labels []kinds.ExemplarLabel, rows int, r *rand.Rand) d
 		}
 		seen[label.Name] = true
 
-		length := label.Length
-		if length <= 0 {
-			length = defaultExemplarLabelLength
-		}
-		if length > maxExemplarLabelLength {
-			length = maxExemplarLabelLength
-		}
+		length := exemplarLabelLength(label)
 
 		values := make([]string, rows)
 		for i := range values {
