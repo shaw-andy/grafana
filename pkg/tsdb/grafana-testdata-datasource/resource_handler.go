@@ -194,7 +194,7 @@ func createJSONHandler(logger log.Logger) http.Handler {
 			"request": map[string]any{
 				"method":  req.Method,
 				"url":     req.URL,
-				"headers": req.Header,
+				"headers": headerNames(req.Header),
 				"body":    reqData,
 			},
 		}
@@ -209,6 +209,18 @@ func createJSONHandler(logger log.Logger) http.Handler {
 			ctxLogger.Error("Failed to write response", "error", err)
 		}
 	})
+}
+
+// headerNames returns only the names of the request headers. Grafana adds
+// credentials to plugin requests (identity token, forwarded OAuth tokens,
+// cookies), so header values must never be echoed back to the caller.
+func headerNames(h http.Header) []string {
+	names := make([]string, 0, len(h))
+	for name := range h {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func (s *Service) testPanicHandler(rw http.ResponseWriter, req *http.Request) {
