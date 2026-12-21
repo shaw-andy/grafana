@@ -39,7 +39,18 @@ import (
 	"github.com/grafana/grafana/pkg/web"
 )
 
-var externalHTTPClient = &http.Client{Timeout: 5 * time.Second}
+// The external snapshot server must not be able to steer Grafana to another
+// address: following a redirect would replay the dashboard body (307/308) and
+// could present the snapshot token to a host the operator never configured.
+// A redirect response is returned as-is and treated as a failed request.
+func refuseExternalSnapshotRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+var externalHTTPClient = &http.Client{
+	Timeout:       5 * time.Second,
+	CheckRedirect: refuseExternalSnapshotRedirect,
+}
 
 // createExternalSnapshot sends a snapshot creation request to the external snapshot server's K8s API.
 func createExternalSnapshot(cmd *dashboardsnapshots.CreateDashboardSnapshotCommand, options dashv0.SnapshotSharingOptions) (*dashv0.DashboardCreateResponse, error) {
