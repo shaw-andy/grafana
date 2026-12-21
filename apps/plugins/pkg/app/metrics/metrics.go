@@ -78,13 +78,14 @@ var (
 	)
 
 	// Meta request metrics
-	MetaRequestsTotal = prometheus.NewCounterVec(
+	// Plugin ID and version come from API callers, so they must not be used as
+	// labels: every distinct value would be kept in memory for the process lifetime.
+	MetaRequestsTotal = prometheus.NewCounter(
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "meta_requests_total",
-			Help:      "Total number of metadata requests by plugin ID and version (useful for cache warming analysis)",
+			Help:      "Total number of metadata requests",
 		},
-		[]string{"plugin_id", "version"},
 	)
 )
 

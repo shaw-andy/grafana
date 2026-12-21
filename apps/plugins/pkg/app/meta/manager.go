@@ -64,7 +64,7 @@ func (pm *ProviderManager) Run(ctx context.Context) error {
 // Returns ErrMetaNotFound only if all providers return ErrMetaNotFound.
 // Otherwise, returns the last non-ErrMetaNotFound error if all providers fail.
 func (pm *ProviderManager) GetMeta(ctx context.Context, ref PluginRef) (*Result, error) {
-	metrics.MetaRequestsTotal.WithLabelValues(ref.ID, ref.Version).Inc()
+	metrics.MetaRequestsTotal.Inc()
 
 	cacheKey := pm.cacheKey(ref)
 
