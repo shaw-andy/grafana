@@ -17,7 +17,7 @@ import { useNewsFeed } from 'app/plugins/panel/news/useNewsFeed';
 import { AccessControlAction } from 'app/types/accessControl';
 
 import { ACTIVE_INCIDENTS_QUERY, mockIncidents } from './AlertsIncidents/mockIncidentsApi';
-import { ALERTS_TEAM_FILTER_STORAGE_KEY, INCIDENTS_TEAM_FILTER_STORAGE_KEY } from './AlertsIncidents/teamFilter';
+import { alertsTeamFilterStorageKey, incidentsTeamFilterStorageKey } from './AlertsIncidents/teamFilter';
 import { type HomepageTabExtensionProps } from './DashboardTabs/types';
 import HomePage from './HomePage';
 import { homepageViewed } from './analytics/main';
@@ -47,6 +47,7 @@ setBackendSrv(backendSrv);
 setupMockServer();
 
 const mockUsePluginBridge = jest.mocked(usePluginBridge);
+const currentStorageScope = () => ({ orgId: contextSrv.user.orgId, userId: contextSrv.user.id });
 const useNewsFeedMock = jest.mocked(useNewsFeed);
 
 beforeEach(() => {
@@ -128,7 +129,7 @@ describe('HomePage', () => {
     jest
       .spyOn(contextSrv, 'hasPermission')
       .mockImplementation((action) => action === AccessControlAction.AlertingInstanceRead);
-    window.localStorage.setItem(ALERTS_TEAM_FILTER_STORAGE_KEY, 'platform');
+    window.localStorage.setItem(alertsTeamFilterStorageKey(currentStorageScope()), 'platform');
     const filters: string[][] = [];
     server.use(
       http.get('/api/alertmanager/:datasourceUid/api/v2/alerts', ({ request }) => {
@@ -144,14 +145,52 @@ describe('HomePage', () => {
     expect(filters[0][0]).toContain('platform');
   });
 
+  it.each([
+    { description: 'another user', key: () => alertsTeamFilterStorageKey({ ...currentStorageScope(), userId: 999 }) },
+    { description: 'another org', key: () => alertsTeamFilterStorageKey({ ...currentStorageScope(), orgId: 999 }) },
+    { description: 'the legacy unscoped key', key: () => 'grafana.home.alerts.teamFilter' },
+  ])('ignores an alerts team stored for $description', async ({ key }) => {
+    jest
+      .spyOn(contextSrv, 'hasPermission')
+      .mockImplementation((action) => action === AccessControlAction.AlertingInstanceRead);
+    window.localStorage.setItem(key(), 'platform');
+    const filters: string[][] = [];
+    server.use(
+      http.get('/api/alertmanager/:datasourceUid/api/v2/alerts', ({ request }) => {
+        filters.push(new URL(request.url).searchParams.getAll('filter'));
+        return HttpResponse.json([]);
+      })
+    );
+
+    render(<HomePage />);
+
+    await waitFor(() => expect(filters.length).toBeGreaterThan(0));
+    expect(filters.flat().some((filter) => filter.includes('platform'))).toBe(false);
+  });
+
+  it('ignores an incidents team stored for another user', async () => {
+    mockUsePluginBridge.mockReturnValue({
+      installed: true,
+      loading: false,
+      settings: { ...pluginMeta[SupportedPlugin.Irm], includes: [] },
+    });
+    window.localStorage.setItem(incidentsTeamFilterStorageKey({ ...currentStorageScope(), userId: 999 }), 'platform');
+    const queries = mockIncidents([]);
+
+    render(<HomePage />);
+
+    await waitFor(() => expect(queries).toHaveLength(1));
+    expect(queries[0]).toBe(ACTIVE_INCIDENTS_QUERY);
+  });
+
   it('scopes active incidents to their own stored team, not the alerts one', async () => {
     mockUsePluginBridge.mockReturnValue({
       installed: true,
       loading: false,
       settings: { ...pluginMeta[SupportedPlugin.Irm], includes: [] },
     });
-    window.localStorage.setItem(ALERTS_TEAM_FILTER_STORAGE_KEY, 'backend');
-    window.localStorage.setItem(INCIDENTS_TEAM_FILTER_STORAGE_KEY, 'platform');
+    window.localStorage.setItem(alertsTeamFilterStorageKey(currentStorageScope()), 'backend');
+    window.localStorage.setItem(incidentsTeamFilterStorageKey(currentStorageScope()), 'platform');
     const queries = mockIncidents([]);
 
     render(<HomePage />);
