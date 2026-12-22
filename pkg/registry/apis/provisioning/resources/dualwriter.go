@@ -63,8 +63,16 @@ func (r *DualReadWriter) Read(ctx context.Context, path string, ref string) (*Pa
 		return nil, fmt.Errorf("folder read not supported")
 	}
 
+	// A missing file, a missing ref and a denied read all return the same error,
+	// so callers cannot probe which paths exist on which branches, nor learn
+	// anything about resources they cannot read.
+	notFound := repository.ErrFileNotFound
+
 	info, err := r.repo.Read(ctx, path, ref)
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, notFound
+		}
 		_, ok := utils.ExtractApiErrorStatus(err)
 		if ok {
 			return nil, err
@@ -74,16 +82,35 @@ func (r *DualReadWriter) Read(ctx context.Context, path string, ref string) (*Pa
 
 	parsed, err := r.parser.Parse(ctx, info)
 	if err != nil {
+		// Without a parsed resource there is nothing to authorize against, so
+		// parse errors (which can quote file content) are only shown to callers
+		// who may read the folder that holds the file.
+		if authErr := r.authorizer.AuthorizeReadRawFile(ctx, path); authErr != nil {
+			return nil, notFound
+		}
 		return nil, err
 	}
 
-	// Fail as we use the dry run for this response and it's not about updating the resource
-	if err := parsed.DryRun(ctx); err != nil {
-		return nil, fmt.Errorf("error running dryRun: %w", err)
+	// The dry run runs as the provisioning identity and its errors can name
+	// live resources, their managers and field values from the file, so it
+	// must only run once the caller is allowed to read this resource.
+	if err := r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbGet); err != nil {
+		return nil, notFound
 	}
 
-	if err = r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbGet); err != nil {
-		return nil, fmt.Errorf("authorize read resource: %w", err)
+	dryRunErr := parsed.DryRun(ctx)
+
+	// The dry run resolves the live object; if it lives in another folder the
+	// caller must be allowed to read it there too before seeing any result.
+	if parsed.Existing != nil {
+		if err := r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbGet); err != nil {
+			return nil, notFound
+		}
+	}
+
+	// Fail as we use the dry run for this response and it's not about updating the resource
+	if dryRunErr != nil {
+		return nil, fmt.Errorf("error running dryRun: %w", dryRunErr)
 	}
 
 	return parsed, nil
