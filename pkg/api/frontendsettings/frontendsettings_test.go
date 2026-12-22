@@ -1,6 +1,8 @@
 package frontendsettings
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -111,4 +113,28 @@ func TestGetBaseFrontendSettings(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, settings.PluginsCDNBaseURL)
 	})
+}
+
+func TestRestrictedAPIBlockListPatternsReachFrontendSettings(t *testing.T) {
+	custom := filepath.Join(t.TempDir(), "custom.ini")
+	// The defaults comment documents this shape: plugin ids or regex patterns, comma-separated.
+	err := os.WriteFile(custom, []byte(`
+[plugins.restricted_apis_blocklist]
+dashboardMutationAPI = "untrusted-.*, experimental-.*"
+`), 0o600)
+	require.NoError(t, err)
+
+	cfg := setting.NewCfg()
+	require.NoError(t, cfg.Load(setting.CommandLineArgs{
+		HomePath: "../../../",
+		Config:   custom,
+		// Empty command-line value clears the shipped allow-list entry. An empty custom.ini
+		// value is ignored and would leave grafana-assistant-app in place.
+		Args: []string{"cfg:plugins.restricted_apis_allowlist.dashboardMutationAPI="},
+	}))
+
+	settings, err := GetBaseFrontendSettings(newTestReqContext(), cfg, &licensing.OSSLicensingService{Cfg: cfg}, nil)
+	require.NoError(t, err)
+	require.Empty(t, settings.PluginRestrictedAPIsAllowList)
+	require.Equal(t, []string{"untrusted-.*", "experimental-.*"}, settings.PluginRestrictedAPIsBlockList["dashboardMutationAPI"])
 }
