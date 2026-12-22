@@ -34,7 +34,7 @@ type UIDLookup = func(ctx context.Context, orgID int64, id int64) (string, error
 // NewFolderIDScopeResolver provides an ScopeAttributeResolver that is able to convert a scope prefixed with "folders:id:" into an uid based scope.
 func NewFolderIDScopeResolver(lookup UIDLookup, folderSvc Service) (string, ac.ScopeAttributeResolver) {
 	prefix := ScopeFoldersProvider.GetResourceScope("")
-	return prefix, ac.ScopeAttributeResolverFunc(func(ctx context.Context, orgID int64, scope string) ([]string, error) {
+	return prefix, ac.WithoutResolverCache(ac.ScopeAttributeResolverFunc(func(ctx context.Context, orgID int64, scope string) ([]string, error) {
 		ctx, span := tracer.Start(ctx, "dashboards.NewFolderIDScopeResolver")
 		span.End()
 
@@ -64,14 +64,14 @@ func NewFolderIDScopeResolver(lookup UIDLookup, folderSvc Service) (string, ac.S
 
 			return append([]string{ScopeFoldersProvider.GetResourceScopeUID(uid)}, result...), nil
 		})
-	})
+	}))
 }
 
 // NewFolderUIDScopeResolver provides an ScopeAttributeResolver that is able to convert a scope prefixed with "folders:uid:"
 // into uid based scopes for folder and its parents
 func NewFolderUIDScopeResolver(folderSvc Service) (string, ac.ScopeAttributeResolver) {
 	prefix := ScopeFoldersProvider.GetResourceScopeUID("")
-	return prefix, ac.ScopeAttributeResolverFunc(func(ctx context.Context, orgID int64, scope string) ([]string, error) {
+	return prefix, ac.WithoutResolverCache(ac.ScopeAttributeResolverFunc(func(ctx context.Context, orgID int64, scope string) ([]string, error) {
 		ctx, span := tracer.Start(ctx, "dashboards.NewFolderUIDScopeResolver")
 		span.End()
 
@@ -91,7 +91,7 @@ func NewFolderUIDScopeResolver(folderSvc Service) (string, ac.ScopeAttributeReso
 			}
 			return append(inheritedScopes, ScopeFoldersProvider.GetResourceScopeUID(uid)), nil
 		})
-	})
+	}))
 }
 
 func GetInheritedScopes(ctx context.Context, orgID int64, folderUID string, folderSvc Service) ([]string, error) {

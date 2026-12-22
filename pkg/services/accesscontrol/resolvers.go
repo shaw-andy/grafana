@@ -36,6 +36,18 @@ func (f ScopeAttributeResolverFunc) Resolve(ctx context.Context, orgID int64, sc
 
 type ScopeAttributeMutator func(context.Context, string) ([]string, error)
 
+// WithoutResolverCache wraps a resolver so its results are never stored in the resolver cache.
+// Use it for resolvers whose output depends on state that can change without every Grafana
+// instance invalidating its local cache, such as a resource's parent folders. Serving a cached
+// result after such a change would authorize requests against scopes the resource no longer has.
+func WithoutResolverCache(resolver ScopeAttributeResolver) ScopeAttributeResolver {
+	return uncachedScopeAttributeResolver{resolver}
+}
+
+type uncachedScopeAttributeResolver struct {
+	ScopeAttributeResolver
+}
+
 const (
 	ttl           = 30 * time.Second
 	cleanInterval = 2 * time.Minute
@@ -65,26 +77,30 @@ func (s *Resolvers) GetScopeAttributeMutator(orgID int64) ScopeAttributeMutator 
 		ctx, span := tracer.Start(ctx, "accesscontrol.GetScopeAttributeMutator")
 		defer span.End()
 
-		key := getScopeCacheKey(orgID, scope)
-		// Check cache before computing the scope
-		if cachedScope, ok := s.cache.Get(key); ok {
-			scopes := cachedScope.([]string)
-			s.log.Debug("Used cache to resolve scope", "scope", scope, "resolved_scopes", scopes)
-			return scopes, nil
+		resolver, ok := s.attributeResolvers[ScopePrefix(scope)]
+		if !ok {
+			return nil, ErrResolverNotFound
 		}
 
-		prefix := ScopePrefix(scope)
-		if resolver, ok := s.attributeResolvers[prefix]; ok {
-			scopes, err := resolver.Resolve(ctx, orgID, scope)
-			if err != nil {
-				return nil, fmt.Errorf("could not resolve %v: %w", scope, err)
+		_, uncached := resolver.(uncachedScopeAttributeResolver)
+		key := getScopeCacheKey(orgID, scope)
+		if !uncached {
+			if cachedScope, ok := s.cache.Get(key); ok {
+				scopes := cachedScope.([]string)
+				s.log.Debug("Used cache to resolve scope", "scope", scope, "resolved_scopes", scopes)
+				return scopes, nil
 			}
-			// Cache result
-			s.cache.Set(key, scopes, ttl)
-			s.log.Debug("Resolved scope", "scope", scope, "resolved_scopes", scopes)
-			return scopes, nil
 		}
-		return nil, ErrResolverNotFound
+
+		scopes, err := resolver.Resolve(ctx, orgID, scope)
+		if err != nil {
+			return nil, fmt.Errorf("could not resolve %v: %w", scope, err)
+		}
+		if !uncached {
+			s.cache.Set(key, scopes, ttl)
+		}
+		s.log.Debug("Resolved scope", "scope", scope, "resolved_scopes", scopes)
+		return scopes, nil
 	}
 }
 
