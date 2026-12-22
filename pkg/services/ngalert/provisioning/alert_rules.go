@@ -116,6 +116,11 @@ type ListAlertRulesOptions struct {
 	TargetDatasourceUIDFilter ListRuleStringFilter
 	DatasourceUIDs            []string
 	SearchTitle               string
+	// SortByTitle orders rules by case-insensitive title instead of by folder
+	// and group. A page may then hold fewer than Limit rules while a continue
+	// token is still returned.
+	SortByTitle    bool
+	SortDescending bool
 }
 
 // extractSingleValue returns the single value from a ListRuleStringFilter's Include or Exclude slice,
@@ -246,9 +251,11 @@ func (service *AlertRuleService) ListAlertRules(ctx context.Context, user identi
 			DataSourceUIDs:                   opts.DatasourceUIDs,
 			SearchTitle:                      opts.SearchTitle,
 		},
-		RuleType:      opts.RuleType,
-		Limit:         opts.Limit,
-		ContinueToken: opts.ContinueToken,
+		RuleType:       opts.RuleType,
+		Limit:          opts.Limit,
+		ContinueToken:  opts.ContinueToken,
+		SortByTitle:    opts.SortByTitle,
+		SortDescending: opts.SortDescending,
 	}
 
 	can, err := service.authz.CanReadAllRules(ctx, user)

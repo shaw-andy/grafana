@@ -1154,6 +1154,11 @@ type ListAlertRulesExtendedQuery struct {
 	ContinueToken  string
 	Compact        bool
 	SortByFullpath bool
+	// SortByTitle orders rules by case-insensitive title, then by ID, instead of
+	// by folder and group. SortDescending reverses that order. Continue tokens
+	// of a title-ordered query are only valid for another title-ordered query.
+	SortByTitle    bool
+	SortDescending bool
 }
 
 // CountAlertRulesQuery is the query for counting alert rules

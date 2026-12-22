@@ -2,7 +2,6 @@ package search
 
 import (
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -63,23 +62,24 @@ func buildSearchRequest(body model.CreateSearchRulesRequestBody, namespace strin
 		limit = maxLimit
 	}
 
-	var offset int64
+	var cursor pageCursor
 	if body.Continue != nil {
-		n, err := decodeCursor(*body.Continue)
+		c, err := decodePageCursor(*body.Continue)
 		if err != nil {
 			return nil, 0, err
 		}
-		offset = n
+		cursor = c
 	}
 
 	req := &resourcepb.ResourceSearchRequest{
 		Options: &resourcepb.ListOptions{Key: resourceKey(namespace, primary)},
 		Limit:   limit,
-		Offset:  offset,
 		// HACK: this should be implicit but bleve doesn't populate all the columns for free text filters
 		// we can remove this once that behavior is fixed.
 		Fields: append([]string{}, resultColumns...),
 	}
+	applyCursor(req, cursor)
+	offset := cursor.offset
 	for _, gr := range federated {
 		req.Federated = append(req.Federated, resourceKey(namespace, gr))
 	}
@@ -662,24 +662,6 @@ func matchLabel(r *ngmodels.AlertRule, m labelMatcher) bool {
 // (see appendSourceUID in search/builders/alertingrules.go).
 func isQueryDatasource(uid string) bool {
 	return uid != "" && expr.NodeTypeFromDatasourceUID(uid) == expr.TypeDatasourceNode
-}
-
-func sortRules(rules []*ngmodels.AlertRule, field string, desc bool) {
-	// title is the only sortable field the contract exposes today; any other
-	// value falls through to the same stable title ordering.
-	_ = field
-	less := func(a, b *ngmodels.AlertRule) bool {
-		if a.Title != b.Title {
-			return a.Title < b.Title
-		}
-		return a.UID < b.UID
-	}
-	sort.SliceStable(rules, func(i, j int) bool {
-		if desc {
-			return less(rules[j], rules[i])
-		}
-		return less(rules[i], rules[j])
-	})
 }
 
 func includeFilter(values []string) provisioning.ListRuleStringFilter {

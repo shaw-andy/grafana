@@ -59,20 +59,6 @@ func TestMatchLabels(t *testing.T) {
 	assert.True(t, matchLabels(rule, nil))
 }
 
-func TestSortRules(t *testing.T) {
-	rules := []*ngmodels.AlertRule{
-		{Title: "b", UID: "u2"},
-		{Title: "a", UID: "u1"},
-		{Title: "c", UID: "u3"},
-	}
-
-	sortRules(rules, fieldTitle, false)
-	assert.Equal(t, []string{"a", "b", "c"}, titles(rules))
-
-	sortRules(rules, fieldTitle, true)
-	assert.Equal(t, []string{"c", "b", "a"}, titles(rules))
-}
-
 // filterLeaf and textLeaf build where nodes for the tests.
 func filterLeaf(field string, op model.CreateSearchRulesRequestSearchFilterLeafOperator, values ...string) model.CreateSearchRulesRequestSearchWhereNode {
 	return model.CreateSearchRulesRequestSearchWhereNode{

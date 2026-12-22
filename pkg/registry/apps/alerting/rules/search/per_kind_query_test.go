@@ -73,22 +73,6 @@ func TestPerKindMatchLabels(t *testing.T) {
 	assert.True(t, matchLabels(rule, nil))
 }
 
-func TestPerKindSortRules(t *testing.T) {
-	rules := []*ngmodels.AlertRule{
-		{Title: "Banana", UID: "u2"},
-		{Title: "apple", UID: "u1"},
-		{Title: "banana", UID: "u0"},
-	}
-
-	perKindSortRules(rules, fieldTitle, false)
-	assert.Equal(t, []string{"apple", "banana", "Banana"}, perKindTitles(rules))
-	assert.Equal(t, []string{"u1", "u0", "u2"}, []string{rules[0].UID, rules[1].UID, rules[2].UID})
-
-	perKindSortRules(rules, fieldTitle, true)
-	assert.Equal(t, []string{"banana", "Banana", "apple"}, perKindTitles(rules))
-	assert.Equal(t, []string{"u0", "u2", "u1"}, []string{rules[0].UID, rules[1].UID, rules[2].UID})
-}
-
 // TestTranslateQuery_targetsTheEndpointsKind asserts each endpoint searches only
 // its own kind. Federation is gone: the kind comes from the path, so a search
 // never reaches across to the other one.

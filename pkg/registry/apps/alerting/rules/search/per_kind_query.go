@@ -2,7 +2,6 @@ package search
 
 import (
 	"sort"
-	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -55,15 +54,16 @@ type perKindSearchRequest struct {
 }
 
 func buildPerKindSearchRequest(q *searchv0.SearchQuery, leaves []searchv0.WhereNode, namespace string, k perKind) perKindSearchRequest {
-	offset, _ := decodeCursor(q.Continue)
+	cursor, _ := decodePageCursor(q.Continue)
 	fields := resolvePerKindReturnFields(q.Fields)
 	req := &resourcepb.ResourceSearchRequest{
 		Options:      &resourcepb.ListOptions{Key: resourceKey(namespace, k.groupResource())},
 		Limit:        resolvePerKindLimit(q.Limit),
-		Offset:       offset,
 		Fields:       append([]string{}, fields...),
 		ResultFormat: resourcepb.ResourceSearchRequest_FIELD_VALUES,
 	}
+	applyCursor(req, cursor)
+	offset := cursor.offset
 
 	applyPerKindLeaves(req, leaves)
 	applyPerKindLabelSelector(req, q.LabelSelector)
@@ -154,19 +154,4 @@ func applyPerKindSort(req *resourcepb.ResourceSearchRequest, sorts []searchv0.So
 			Desc:  s.Direction == sortDescending,
 		})
 	}
-}
-
-func perKindSortRules(rules []*ngmodels.AlertRule, field string, desc bool) {
-	_ = field
-	sort.SliceStable(rules, func(i, j int) bool {
-		aTitle := strings.ToLower(rules[i].Title)
-		bTitle := strings.ToLower(rules[j].Title)
-		if aTitle != bTitle {
-			if desc {
-				return aTitle > bTitle
-			}
-			return aTitle < bTitle
-		}
-		return rules[i].UID < rules[j].UID
-	})
 }
