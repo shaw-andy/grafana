@@ -51,6 +51,40 @@ export type Props = {
   apiBlockList?: RestrictedGrafanaApisAllowList;
 };
 
+// Lists loaded from the server config arrive as strings, so string entries are treated as patterns too.
+// They are anchored so that an entry has to match the whole plugin ID (e.g. "grafana-assistant-app" must not
+// also match "evil-grafana-assistant-app-x").
+function compilePluginIdPattern(entry: string | RegExp): RegExp | undefined {
+  if (entry instanceof RegExp) {
+    return entry;
+  }
+
+  try {
+    return new RegExp(`^(?:${entry})$`);
+  } catch {
+    return undefined;
+  }
+}
+
+// `matchInvalidPatterns` decides how an entry that is not a valid regular expression is treated. The block list
+// passes `true` so that a broken pattern denies access instead of silently letting every plugin through.
+function matchesPluginId(entries: Array<string | RegExp>, pluginId: string, matchInvalidPatterns: boolean): boolean {
+  return entries.some((entry) => {
+    if (entry === pluginId) {
+      return true;
+    }
+
+    const pattern = compilePluginIdPattern(entry);
+    if (!pattern) {
+      return matchInvalidPatterns;
+    }
+
+    // Reset so a RegExp with the global or sticky flag does not carry state between checks.
+    pattern.lastIndex = 0;
+    return pattern.test(pluginId);
+  });
+}
+
 export function RestrictedGrafanaApisContextProvider(props: PropsWithChildren<Props>): ReactElement {
   const { children, pluginId, apis, apiAllowList, apiBlockList } = props;
   const allowedApis = useMemo(() => {
@@ -58,12 +92,7 @@ export function RestrictedGrafanaApisContextProvider(props: PropsWithChildren<Pr
 
     // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
     for (const api of Object.keys(apis) as Array<keyof RestrictedGrafanaApisContextType>) {
-      if (
-        apiAllowList &&
-        apiAllowList[api] &&
-        (apiAllowList[api].includes(pluginId) ||
-          apiAllowList[api].some((keyword) => keyword instanceof RegExp && keyword.test(pluginId)))
-      ) {
+      if (apiAllowList && apiAllowList[api] && matchesPluginId(apiAllowList[api], pluginId, false)) {
         // We use Object.assign below because direct assignment fails when the type has multiple optional properties
         // of different types (TS can't correlate the key-value pair through a dynamic index).
         Object.assign(allowedApis, { [api]: apis[api] });
@@ -75,10 +104,7 @@ export function RestrictedGrafanaApisContextProvider(props: PropsWithChildren<Pr
         (!apiAllowList || Object.keys(apiAllowList).length === 0) &&
         apiBlockList &&
         apiBlockList[api] &&
-        !(
-          apiBlockList[api].includes(pluginId) ||
-          apiBlockList[api].some((keyword) => keyword instanceof RegExp && keyword.test(pluginId))
-        )
+        !matchesPluginId(apiBlockList[api], pluginId, true)
       ) {
         // We use Object.assign below because direct assignment fails when the type has multiple optional properties
         // of different types (TS can't correlate the key-value pair through a dynamic index).
