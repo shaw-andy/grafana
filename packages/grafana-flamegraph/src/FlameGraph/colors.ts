@@ -108,33 +108,90 @@ export function getBarColorByDiff(
 
 // const getColors = memoizeOne((theme) => getFilteredColors(colors, theme));
 
-// Different regexes to get the package name and function name from the label. We may at some point get an info about
-// the language from the backend and use the right regex but right now we just try all of them from most to least
-// specific.
-const matchers = [
-  ['phpspy', /^(?<packageName>([^\/]*\/)*)(?<filename>.*\.php+)(?<line_info>.*)$/],
-  ['pyspy', /^(?<packageName>([^\/]*\/)*)(?<filename>.*\.py+)(?<line_info>.*)$/],
-  ['rbspy', /^(?<packageName>([^\/]*\/)*)(?<filename>.*\.rb+)(?<line_info>.*)$/],
-  [
-    'nodespy',
-    /^(\.\/node_modules\/)?(?<packageName>[^/]*)(?<filename>.*\.?(jsx?|tsx?)?):(?<functionName>.*):(?<line_info>.*)$/,
-  ],
-  ['gospy', /^(?<packageName>.*?\/.*?\.|.*?\.|.+)(?<functionName>.*)$/], // also 'scrape'
-  ['javaspy', /^(?<packageName>.+\/)(?<filename>.+\.)(?<functionName>.+)$/],
-  ['dotnetspy', /^(?<packageName>.+)\.(.+)\.(.+)\(.*\)$/],
-  ['tracing', /^(?<packageName>.+?):.*$/],
-  ['pyroscope-rs', /^(?<packageName>[^::]+)/],
-  ['ebpfspy', /^(?<packageName>.+)$/],
-  ['unknown', /^(?<packageName>.+)$/],
-];
-
-// Get the package name from the symbol. Try matchers from the list and return first one that matches.
+// Get the package name from the label. We may at some point get an info about the language from the backend and use
+// the right format, but right now we try the profiler label formats from most to least specific.
+//
+// Labels come straight from query results, so this uses single-pass string scans instead of regular expressions:
+// backtracking patterns took quadratic time on crafted labels (e.g. a long run of '/') and froze the browser tab.
+// The scans return the same package names the previous patterns did, including treating line terminators the way
+// the regex `.` did (it does not match them).
 function getPackageName(name: string): string | undefined {
-  for (const [_, matcher] of matchers) {
-    const match = name.match(matcher);
-    if (match) {
-      return match.groups?.packageName || '';
+  const lastLineTerminator = lastLineTerminatorIndex(name);
+  return (
+    scriptPackageName(name, '.php', lastLineTerminator) ?? // phpspy
+    scriptPackageName(name, '.py', lastLineTerminator) ?? // pyspy
+    scriptPackageName(name, '.rb', lastLineTerminator) ?? // rbspy
+    nodePackageName(name, lastLineTerminator) ?? // nodespy
+    // gospy (also 'scrape'). It matches every non-empty single-line label, so the javaspy, dotnetspy, tracing,
+    // ebpfspy and unknown formats, which also require a single line, never apply after it.
+    goPackageName(name, lastLineTerminator) ??
+    rustPackageName(name) // pyroscope-rs
+  );
+}
+
+function lastLineTerminatorIndex(name: string): number {
+  for (let i = name.length - 1; i >= 0; i--) {
+    const c = name.charCodeAt(i);
+    if (c === 0x0a || c === 0x0d || c === 0x2028 || c === 0x2029) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+// `<dir>/<dir>/<file><ext><line info>`: the package is everything up to the last '/' before the extension.
+function scriptPackageName(name: string, extension: string, lastLineTerminator: number): string | undefined {
+  const extensionIndex = name.lastIndexOf(extension);
+  if (extensionIndex <= lastLineTerminator) {
+    return undefined;
+  }
+  const slashIndex = extensionIndex > 0 ? name.lastIndexOf('/', extensionIndex - 1) : -1;
+  if (slashIndex > lastLineTerminator) {
+    return name.slice(0, slashIndex + 1);
+  }
+  return lastLineTerminator === -1 ? '' : undefined;
+}
+
+const NODE_MODULES_PREFIX = './node_modules/';
+
+// `[./node_modules/]<package>/<file>:<function>:<line info>`
+function nodePackageName(name: string, lastLineTerminator: number): string | undefined {
+  const lastColon = name.lastIndexOf(':');
+  if (lastColon <= 0) {
+    return undefined;
+  }
+  const secondLastColon = name.lastIndexOf(':', lastColon - 1);
+  if (secondLastColon === -1) {
+    return undefined;
+  }
+  const starts = name.startsWith(NODE_MODULES_PREFIX) ? [NODE_MODULES_PREFIX.length, 0] : [0];
+  for (const start of starts) {
+    const slashIndex = name.indexOf('/', start);
+    const end = Math.min(slashIndex === -1 ? name.length : slashIndex, secondLastColon);
+    if (end >= start && end > lastLineTerminator) {
+      return name.slice(start, end);
     }
   }
   return undefined;
+}
+
+// `<package path>/<package>.<function>`, `<package>.<function>`, or a bare name.
+function goPackageName(name: string, lastLineTerminator: number): string | undefined {
+  if (name.length === 0 || lastLineTerminator !== -1) {
+    return undefined;
+  }
+  const slashIndex = name.indexOf('/');
+  const dotAfterSlash = slashIndex === -1 ? -1 : name.indexOf('.', slashIndex + 1);
+  if (dotAfterSlash !== -1) {
+    return name.slice(0, dotAfterSlash + 1);
+  }
+  const dotIndex = name.indexOf('.');
+  return dotIndex === -1 ? name : name.slice(0, dotIndex + 1);
+}
+
+// `<crate>::<path>`
+function rustPackageName(name: string): string | undefined {
+  const colonIndex = name.indexOf(':');
+  const end = colonIndex === -1 ? name.length : colonIndex;
+  return end > 0 ? name.slice(0, end) : undefined;
 }
