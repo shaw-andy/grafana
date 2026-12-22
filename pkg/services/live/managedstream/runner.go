@@ -3,6 +3,7 @@ package managedstream
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -183,6 +184,9 @@ func (s *Stream) Push(ctx context.Context, path string, frame *data.Frame) error
 	channel := live.Channel{Scope: s.scope, Namespace: s.stream, Path: path}.String()
 
 	isUpdated, err := s.frameCache.Update(ctx, s.ns, channel, jsonFrameCache)
+	if errors.Is(err, ErrTooManyChannels) {
+		return err
+	}
 	if err != nil {
 		logger.Error("Error updating managed stream schema", "error", err)
 		return err

@@ -12,6 +12,7 @@ import (
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
 	"github.com/grafana/grafana/pkg/services/live"
 	"github.com/grafana/grafana/pkg/services/live/convert"
+	"github.com/grafana/grafana/pkg/services/live/managedstream"
 	"github.com/grafana/grafana/pkg/services/live/pushurl"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/web"
@@ -89,6 +90,11 @@ func (g *Gateway) Handle(ctx *contextmodel.ReqContext) {
 
 	for _, mf := range metricFrames {
 		err := stream.Push(ctx.Req.Context(), mf.Key(), mf.Frame())
+		if errors.Is(err, managedstream.ErrTooManyChannels) {
+			logger.Warn("Rejected push to a new channel", "error", err, "streamId", streamID, "channelPath", mf.Key())
+			ctx.Resp.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if err != nil {
 			logger.Error("Error pushing frame", "error", err, "data", string(body))
 			ctx.Resp.WriteHeader(http.StatusInternalServerError)
