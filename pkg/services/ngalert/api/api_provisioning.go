@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/prometheus/alertmanager/pkg/labels"
+
 	"github.com/grafana/grafana/pkg/api/response"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
@@ -651,6 +653,8 @@ func escapeRouteExport(r *definitions.RouteExport) {
 		mutated := regexp.MustCompile(stringRepr)
 		r.MatchRE[k] = definitions.Regexp{Regexp: mutated}
 	}
+	r.Matchers = escapeMatchers(r.Matchers)
+	r.ObjectMatchers = escapeMatchers(r.ObjectMatchers)
 	if r.MuteTimeIntervals != nil {
 		muteTimeIntervals := make([]string, len(*r.MuteTimeIntervals))
 		for i, muteTimeInterval := range *r.MuteTimeIntervals {
@@ -668,6 +672,27 @@ func escapeRouteExport(r *definitions.RouteExport) {
 	for i := range r.Routes {
 		escapeRouteExport(r.Routes[i])
 	}
+}
+
+// escapeMatchers returns copies so the matchers shared with the source route are not mutated.
+func escapeMatchers[S ~[]*labels.Matcher](matchers S) S {
+	if matchers == nil {
+		return nil
+	}
+	escaped := make(S, 0, len(matchers))
+	for _, m := range matchers {
+		if m == nil {
+			escaped = append(escaped, nil)
+			continue
+		}
+		em, err := labels.NewMatcher(m.Type, addEscapeCharactersToString(m.Name), addEscapeCharactersToString(m.Value))
+		if err != nil {
+			// Doubling '$' keeps a valid regular expression valid, so this should never happen.
+			panic(fmt.Errorf("failed to escape matcher %s: %w", m.String(), err))
+		}
+		escaped = append(escaped, em)
+	}
+	return escaped
 }
 
 func escapeNotificationPolicy(np definitions.NotificationPolicyExport) definitions.NotificationPolicyExport {

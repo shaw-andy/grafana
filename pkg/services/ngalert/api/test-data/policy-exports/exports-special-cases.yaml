@@ -13,7 +13,7 @@ policies:
         - object_matchers:
             - - path
               - =~
-              - ^/api/v[0-9]+/\p{L}[\p{L}\p{N}_\-]*$
+              - ^/api/v[0-9]+/\p{L}[\p{L}\p{N}_\-]*$$
             - - special_regex_chars
               - =
               - .*+?^()|[]\
