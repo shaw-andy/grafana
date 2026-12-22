@@ -34,13 +34,15 @@ const (
 	FROM builtin_role AS br
 	INNER JOIN org_user AS ou ON ou.role = br.role AND (ou.org_id = br.org_id OR br.org_id = ?)`
 
-	// grafanaAdminAssignsSQL is a query to select all grafana admin users.
+	// grafanaAdminAssignsSQL is a query to select the grafana admin users that are members of an organization.
 	// it has to be formatted with the quoted user table.
 	grafanaAdminAssignsSQL = `SELECT sa.user_id, br.org_id, br.role_id
 	FROM builtin_role AS br
 	INNER JOIN (
 		SELECT u.id AS user_id
-	    FROM %s AS u WHERE u.is_admin
+	    FROM %s AS u
+	    INNER JOIN org_user AS ou ON ou.user_id = u.id AND ou.org_id = ?
+	    WHERE u.is_admin
 	) AS sa ON 1 = 1
 	WHERE br.role = ?`
 )
@@ -243,7 +245,7 @@ func (s *AccessControlStore) SearchUsersPermissions(ctx context.Context, orgID i
 		}
 
 		grafanaAdmin := fmt.Sprintf(grafanaAdminAssignsSQL, s.sql.Quote("user"))
-		params = append(params, accesscontrol.RoleGrafanaAdmin)
+		params = append(params, orgID, accesscontrol.RoleGrafanaAdmin)
 		if options.UserID > 0 {
 			grafanaAdmin += " AND sa.user_id = ?"
 			params = append(params, options.UserID)
@@ -337,16 +339,16 @@ func (s *AccessControlStore) GetUsersBasicRoles(ctx context.Context, userFilter 
 	}
 	dbRoles := make([]UserOrgRole, 0)
 	if err := s.sql.WithDbSession(ctx, func(sess *db.Session) error {
-		// Find roles
+		// Find roles. Only members of the organization are returned: server administrators
+		// who are not members must not be disclosed to org-scoped callers.
 		q := `
 		SELECT u.id, ou.role, u.is_admin
 		FROM ` + s.sql.GetDialect().Quote("user") + ` AS u
-		LEFT JOIN org_user AS ou ON u.id = ou.user_id
-		WHERE (u.is_admin OR ou.org_id = ?)
+		INNER JOIN org_user AS ou ON u.id = ou.user_id AND ou.org_id = ?
 		`
 		params := []any{orgID}
 		if len(userFilter) > 0 {
-			q += "AND u.id IN (?" + strings.Repeat(",?", len(userFilter)-1) + ")"
+			q += "WHERE u.id IN (?" + strings.Repeat(",?", len(userFilter)-1) + ")"
 			for _, u := range userFilter {
 				params = append(params, u)
 			}

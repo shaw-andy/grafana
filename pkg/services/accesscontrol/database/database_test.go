@@ -808,10 +808,17 @@ func TestIntegrationAccessControlStore_SearchUsersPermissions(t *testing.T) {
 			},
 		},
 		{
-			name: "include not org member server admin permissions by actionPrefix",
+			name: "exclude not org member server admin permissions by actionPrefix",
 			// Three users, one member, one not member but Server Admin, one not member and not server admin
 			users:    []testUser{{orgRole: org.RoleAdmin, isAdmin: false}, {isAdmin: true}, {}},
 			permCmds: []rs.SetResourcePermissionsCommand{{BuiltinRole: accesscontrol.RoleGrafanaAdmin, SetResourcePermissionCommand: readTeamPerm("1")}},
+			wantPerm: map[int64][]accesscontrol.Permission{},
+		},
+		{
+			name:     "include org member server admin permissions by actionPrefix",
+			users:    []testUser{{orgRole: org.RoleAdmin, isAdmin: false}, {orgRole: org.RoleViewer, isAdmin: true}, {isAdmin: true}},
+			permCmds: []rs.SetResourcePermissionsCommand{{BuiltinRole: accesscontrol.RoleGrafanaAdmin, SetResourcePermissionCommand: readTeamPerm("1")}},
+			options:  accesscontrol.SearchOptions{ActionPrefix: "teams:"},
 			wantPerm: map[int64][]accesscontrol.Permission{
 				2: {{Action: "teams:read", Scope: "teams:id:1"}},
 			},
@@ -952,8 +959,21 @@ func TestIntegrationAccessControlStore_GetUsersBasicRoles(t *testing.T) {
 			users: []testUser{{orgRole: org.RoleAdmin, isAdmin: false}, {isAdmin: true}, {}},
 			wantRoles: map[int64][]string{
 				1: {string(org.RoleAdmin)},
-				2: {accesscontrol.RoleGrafanaAdmin},
 			},
+		},
+		{
+			name:  "one org member, one org member Server Admin, one not member but Server Admin",
+			users: []testUser{{orgRole: org.RoleAdmin, isAdmin: false}, {orgRole: org.RoleViewer, isAdmin: true}, {isAdmin: true}},
+			wantRoles: map[int64][]string{
+				1: {string(org.RoleAdmin)},
+				2: {string(org.RoleViewer), accesscontrol.RoleGrafanaAdmin},
+			},
+		},
+		{
+			name:       "when filtered to a not member Server Admin, returns no results",
+			userFilter: []int64{2},
+			users:      []testUser{{orgRole: org.RoleAdmin, isAdmin: false}, {isAdmin: true}},
+			wantRoles:  map[int64][]string{},
 		},
 		{
 			name:       "when filtered to one user, returns results only for that user",
