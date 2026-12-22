@@ -40,7 +40,7 @@ var (
 // into uid based scopes for both dashboard and folder
 func NewDashboardIDScopeResolver(ds DashboardService, folderSvc folder.Service) (string, ac.ScopeAttributeResolver) {
 	prefix := ScopeDashboardsProvider.GetResourceScope("")
-	return prefix, ac.ScopeAttributeResolverFunc(func(ctx context.Context, orgID int64, scope string) ([]string, error) {
+	return prefix, ac.WithoutResolverCache(ac.ScopeAttributeResolverFunc(func(ctx context.Context, orgID int64, scope string) ([]string, error) {
 		ctx, span := tracer.Start(ctx, "dashboards.NewDashboardIDScopeResolver")
 		span.End()
 
@@ -61,14 +61,14 @@ func NewDashboardIDScopeResolver(ds DashboardService, folderSvc folder.Service) 
 
 			return resolveDashboardScope(ctx, orgID, dashboard, folderSvc)
 		})
-	})
+	}))
 }
 
 // NewDashboardUIDScopeResolver provides an ScopeAttributeResolver that is able to convert a scope prefixed with "dashboards:uid:"
 // into uid based scopes for both dashboard and folder
 func NewDashboardUIDScopeResolver(ds DashboardService, folderSvc folder.Service) (string, ac.ScopeAttributeResolver) {
 	prefix := ScopeDashboardsProvider.GetResourceScopeUID("")
-	return prefix, ac.ScopeAttributeResolverFunc(func(ctx context.Context, orgID int64, scope string) ([]string, error) {
+	return prefix, ac.WithoutResolverCache(ac.ScopeAttributeResolverFunc(func(ctx context.Context, orgID int64, scope string) ([]string, error) {
 		ctx, span := tracer.Start(ctx, "dashboards.NewDashboardUIDScopeResolver")
 		span.End()
 
@@ -89,7 +89,7 @@ func NewDashboardUIDScopeResolver(ds DashboardService, folderSvc folder.Service)
 
 			return resolveDashboardScope(ctx, orgID, dashboard, folderSvc)
 		})
-	})
+	}))
 }
 
 func resolveDashboardScope(ctx context.Context, orgID int64, dashboard *Dashboard, folderSvc folder.Service) ([]string, error) {

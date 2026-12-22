@@ -122,3 +122,26 @@ func TestResolvers_AttributeScope(t *testing.T) {
 		})
 	}
 }
+
+func TestResolvers_WithoutResolverCache(t *testing.T) {
+	parent := "folder-a"
+	calls := 0
+	resolver := accesscontrol.WithoutResolverCache(accesscontrol.ScopeAttributeResolverFunc(func(ctx context.Context, orgID int64, scope string) ([]string, error) {
+		calls++
+		return []string{scope, accesscontrol.Scope("folders", "uid", parent)}, nil
+	}))
+
+	resolvers := accesscontrol.NewResolvers(log.NewNopLogger())
+	resolvers.AddScopeAttributeResolver("dashboards:uid:", resolver)
+	mutate := resolvers.GetScopeAttributeMutator(1)
+
+	scopes, err := mutate(context.Background(), "dashboards:uid:dash-1")
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"dashboards:uid:dash-1", "folders:uid:folder-a"}, scopes)
+
+	parent = "folder-b"
+	scopes, err = mutate(context.Background(), "dashboards:uid:dash-1")
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"dashboards:uid:dash-1", "folders:uid:folder-b"}, scopes, "uncached resolver must reflect the current parent")
+	assert.Equal(t, 2, calls)
+}
