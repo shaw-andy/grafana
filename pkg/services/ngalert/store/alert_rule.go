@@ -1104,6 +1104,11 @@ func (st DBstore) ListAlertRulesPaginated(ctx context.Context, query *ngmodels.L
 			return err
 		}
 
+		if query.SortByTitle {
+			result, nextToken, err = st.listAlertRulesByTitle(q, query, groupsSet)
+			return err
+		}
+
 		if query.ContinueToken != "" {
 			cursor, err := decodeCursor(query.ContinueToken)
 			if err != nil {
@@ -1160,6 +1165,63 @@ func (st DBstore) ListAlertRulesPaginated(ctx context.Context, query *ngmodels.L
 		return nil
 	})
 	return result, nextToken, err
+}
+
+// listAlertRulesByTitle reads at most query.Limit rows in title order. Unlike the
+// folder-ordered path, the continue token marks the last row read from the
+// database rather than the last row returned, so rows dropped by the
+// post-query filters neither end pagination early nor force reading further.
+// A page can therefore hold fewer than query.Limit rules and still have a token.
+func (st DBstore) listAlertRulesByTitle(q *xorm.Session, query *ngmodels.ListAlertRulesExtendedQuery, groupsSet map[string]struct{}) (ngmodels.RulesGroup, string, error) {
+	if query.ContinueToken != "" {
+		cursor, err := decodeTitleCursor(query.ContinueToken)
+		if err != nil {
+			return nil, "", fmt.Errorf("invalid continue token: %w", err)
+		}
+		q = buildTitleCursorCondition(q, cursor, query.SortDescending)
+	}
+	if query.Limit > 0 {
+		lim := min(query.Limit, math.MaxInt-1)
+		// Read one extra row to determine if there are more results.
+		q = q.Limit(int(lim) + 1)
+	}
+
+	rows, err := q.Rows(new(alertRule))
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	result := make([]*ngmodels.AlertRule, 0)
+	var (
+		read int64
+		last *alertRule
+		more bool
+	)
+	for rows.Next() {
+		if query.Limit > 0 && read == query.Limit {
+			more = true
+			break
+		}
+		read++
+		rule := new(alertRule)
+		if err := rows.Scan(rule); err != nil {
+			st.Logger.Error("Invalid rule found in DB store, ignoring it", "func", "ListAlertRules", "error", err)
+			continue
+		}
+		last = rule
+		if converted, ok := st.convertAndFilterRule(*rule, query, groupsSet); ok {
+			result = append(result, converted)
+		}
+	}
+
+	nextToken := ""
+	if more && last != nil {
+		nextToken = encodeTitleCursor(titleCursor{Title: last.Title, ID: last.ID})
+	}
+	return result, nextToken, nil
 }
 
 func matchersMatchLabels(matchers labels.Matchers, lbls map[string]string) bool {
@@ -1436,7 +1498,9 @@ func (st DBstore) buildListAlertRulesQuery(sess *db.Session, query *ngmodels.Lis
 		return nil, groupsSet, fmt.Errorf("unknown rule type filter %v", query.RuleType)
 	}
 
-	if query.SortByFullpath {
+	if query.SortByTitle {
+		q = applyListAlertRulesOrderByTitle(q, query.SortDescending)
+	} else if query.SortByFullpath {
 		q = applyListAlertRulesOrderByFullpath(q)
 	} else {
 		q = applyListAlertRulesOrderByNamespace(q)
@@ -1476,6 +1540,13 @@ func applyListAlertRulesOrderByFullpath(q *xorm.Session) *xorm.Session {
 	return q.Asc("folder_fullpath", "namespace_uid", "rule_group", "rule_group_idx", "id")
 }
 
+func applyListAlertRulesOrderByTitle(q *xorm.Session, desc bool) *xorm.Session {
+	if desc {
+		return q.OrderBy("LOWER(title) DESC, id DESC")
+	}
+	return q.OrderBy("LOWER(title) ASC, id ASC")
+}
+
 func (st DBstore) handleRuleRow(rows *xorm.Rows, query *ngmodels.ListAlertRulesExtendedQuery, groupsSet map[string]struct{}) (*ngmodels.AlertRule, bool) {
 	rule := new(alertRule)
 	err := rows.Scan(rule)
@@ -1483,7 +1554,11 @@ func (st DBstore) handleRuleRow(rows *xorm.Rows, query *ngmodels.ListAlertRulesE
 		st.Logger.Error("Invalid rule found in DB store, ignoring it", "func", "ListAlertRules", "error", err)
 		return nil, false
 	}
-	converted, err := alertRuleToModelsAlertRule(*rule, st.Logger)
+	return st.convertAndFilterRule(*rule, query, groupsSet)
+}
+
+func (st DBstore) convertAndFilterRule(rule alertRule, query *ngmodels.ListAlertRulesExtendedQuery, groupsSet map[string]struct{}) (*ngmodels.AlertRule, bool) {
+	converted, err := alertRuleToModelsAlertRule(rule, st.Logger)
 	if err != nil {
 		st.Logger.Error("Invalid rule found in DB store, cannot convert, ignoring it", "func", "ListAlertRules", "error", err)
 		return nil, false
@@ -1568,6 +1643,42 @@ func buildCursorCondition(sess *xorm.Session, c continueCursor) *xorm.Session {
 		c.NamespaceUID, ruleGroup,
 		c.NamespaceUID, ruleGroup, c.RuleGroupIdx,
 		c.NamespaceUID, ruleGroup, c.RuleGroupIdx, c.ID,
+	)
+}
+
+type titleCursor struct {
+	Title string `json:"t"`
+	ID    int64  `json:"d"`
+}
+
+func encodeTitleCursor(c titleCursor) string {
+	data, _ := json.Marshal(c)
+	return base64.URLEncoding.EncodeToString(data)
+}
+
+func decodeTitleCursor(token string) (titleCursor, error) {
+	var c titleCursor
+	data, err := base64.URLEncoding.DecodeString(token)
+	if err != nil {
+		return c, fmt.Errorf("failed to decode token: %w", err)
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return c, fmt.Errorf("failed to unmarshal cursor: %w", err)
+	}
+	return c, nil
+}
+
+// buildTitleCursorCondition matches applyListAlertRulesOrderByTitle. The title is
+// lowered by the database on both sides so the comparison uses the same
+// collation as the ORDER BY.
+func buildTitleCursorCondition(sess *xorm.Session, c titleCursor, desc bool) *xorm.Session {
+	op := ">"
+	if desc {
+		op = "<"
+	}
+	return sess.And(
+		fmt.Sprintf("(LOWER(title) %[1]s LOWER(?) OR (LOWER(title) = LOWER(?) AND id %[1]s ?))", op),
+		c.Title, c.Title, c.ID,
 	)
 }
 

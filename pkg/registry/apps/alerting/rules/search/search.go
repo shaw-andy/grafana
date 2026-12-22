@@ -25,9 +25,9 @@ import (
 
 const (
 	defaultLimit = 100
-	// maxLimit caps the page size a client can request. The legacy backend loads
-	// and filters the full rule set in memory before paginating, so an unbounded
-	// limit would let a single request materialize an entire tenant's rules.
+	// maxLimit caps the page size a client can request. The legacy backend reads
+	// one more row than the page size from the database, so this also bounds the
+	// rules a single request materializes.
 	maxLimit = 1000
 	// maxBodyBytes bounds the search request body. The where tree is small; this
 	// guards against a client streaming an unbounded body into the decoder.
@@ -129,8 +129,9 @@ func (h *Handler) run(ctx context.Context, body model.CreateSearchRulesRequestBo
 	// because rows from the legacy backend carry no sort values. Correct only
 	// while each backend paginates one globally-ordered set: pages ordered
 	// differently would skip or duplicate rows.
-	next := ""
-	if rows := rowCount(resp); rows != 0 && offset+rows < resp.TotalHits {
+	rows := rowCount(resp)
+	next := backendCursor(resp, offset, rows)
+	if next == "" && rows != 0 && offset+rows < resp.TotalHits {
 		next = encodeCursor(offset + rows)
 	}
 	return resp, next, nil

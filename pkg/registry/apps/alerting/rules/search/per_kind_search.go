@@ -37,9 +37,9 @@ import (
 const (
 	// The page size bounds are taken from the generic search API rather than
 	// restated, so a client's limit is clamped to the same numbers here and there.
-	// The cap also matters on its own: the legacy backend loads and filters the
-	// full rule set in memory before paginating, so an unbounded limit would let
-	// one request materialize an entire tenant's rules.
+	// The cap also matters on its own: the legacy backend reads one more row than
+	// the page size from the database, so it bounds the rules one request
+	// materializes.
 	perKindDefaultLimit = searchapi.DefaultLimit
 	perKindMaxLimit     = searchapi.MaxLimit
 
@@ -216,6 +216,9 @@ func nextPageToken(resp *resourcepb.ResourceSearchResponse, offset int64) string
 		rows = int64(len(resp.GetResults().GetRows()))
 	case resourcepb.ResourceSearchRequest_FIELD_VALUES:
 		rows = int64(len(resp.GetRows()))
+	}
+	if next := backendCursor(resp, offset, rows); next != "" {
+		return next
 	}
 	if rows == 0 || (resp.GetTotalHitsExact() && offset+rows >= resp.GetTotalHits()) {
 		return ""

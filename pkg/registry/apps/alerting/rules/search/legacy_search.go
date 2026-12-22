@@ -7,6 +7,7 @@ import (
 
 	prom_model "github.com/prometheus/common/model"
 	"google.golang.org/grpc"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/grafana/grafana/apps/alerting/rules/pkg/searchencoding"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
@@ -55,7 +56,26 @@ func (c *legacyClient) Search(ctx context.Context, req *resourcepb.ResourceSearc
 	if perKindSearch && f.ruleType != "" && f.ruleType != ruleTypeForResource(req) {
 		return emptyResponse(), nil
 	}
-	rules, _, _, err := c.service.ListAlertRules(ctx, user, provisioning.ListAlertRulesOptions{
+	// Rules are paged in the database by the store's title cursor, which the
+	// handler carries in its continue token as SearchAfter. An offset without
+	// that cursor would mean reading and discarding every earlier rule.
+	if len(req.SearchAfter) > 1 || (req.Offset > 0 && len(req.SearchAfter) == 0) {
+		return nil, apierrors.NewBadRequest("continue token is not valid for this search; restart from the first page")
+	}
+	after := ""
+	if len(req.SearchAfter) == 1 {
+		after = req.SearchAfter[0]
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > maxLimit {
+		limit = maxLimit
+	}
+
+	rules, _, next, err := c.service.ListAlertRules(ctx, user, provisioning.ListAlertRulesOptions{
+		Limit:                     limit,
+		ContinueToken:             after,
+		SortByTitle:               true,
+		SortDescending:            f.sortDesc,
 		RuleType:                  ruleTypeForRequest(req),
 		RuleUIDs:                  f.names,
 		GroupFilter:               provisioning.ListRuleStringFilter{Include: f.groupsInclude, Exclude: f.groupsExclude},
@@ -75,7 +95,7 @@ func (c *legacyClient) Search(ctx context.Context, req *resourcepb.ResourceSearc
 		return nil, err
 	}
 
-	filtered := rules[:0]
+	page := rules[:0]
 	for _, r := range rules {
 		if perKindSearch && !matchTitle(r, f.title) {
 			continue
@@ -86,18 +106,10 @@ func (c *legacyClient) Search(ctx context.Context, req *resourcepb.ResourceSearc
 		if perKindSearch && !matchSourceDatasourceUIDs(r, f.datasourceUIDs) {
 			continue
 		}
-		filtered = append(filtered, r)
-	}
-	if perKindSearch {
-		perKindSortRules(filtered, f.sortField, f.sortDesc)
-	} else {
-		sortRules(filtered, f.sortField, f.sortDesc)
+		page = append(page, r)
 	}
 
-	total := len(filtered)
-	page := applyOffset(filtered, req.Offset, req.Limit)
-
-	table := &resourcepb.ResourceTable{Columns: resultColumnDefinitions()}
+	table := &resourcepb.ResourceTable{Columns: resultColumnDefinitions(), NextPageToken: next}
 	for _, r := range page {
 		values := ruleColumnValues(r)
 		if perKindSearch {
@@ -112,9 +124,15 @@ func (c *legacyClient) Search(ctx context.Context, req *resourcepb.ResourceSearc
 			Cells: cells,
 		})
 	}
-	// ListAlertRules restricts the query to folders the caller can read, so total
-	// counts authorized rules exactly rather than bounding them from above.
-	return &resourcepb.ResourceSearchResponse{Results: table, TotalHits: int64(total), TotalHitsExact: true}, nil
+	// ListAlertRules restricts the query to folders the caller can read, so once
+	// the last page is reached the total counts authorized rules exactly. Before
+	// that, counting the rest would mean reading them, so the total is only a
+	// lower bound.
+	total := req.Offset + int64(len(page))
+	if next != "" {
+		return &resourcepb.ResourceSearchResponse{Results: table, TotalHits: total + 1, TotalHitsExact: false}, nil
+	}
+	return &resourcepb.ResourceSearchResponse{Results: table, TotalHits: total, TotalHitsExact: true}, nil
 }
 
 func ruleKey(namespace string, r *ngmodels.AlertRule) *resourcepb.ResourceKey {
@@ -238,20 +256,6 @@ func ruleTypeForRequest(req *resourcepb.ResourceSearchRequest) ngmodels.RuleType
 		return ngmodels.RuleTypeFilterRecording
 	}
 	return ngmodels.RuleTypeFilterAlerting
-}
-
-func applyOffset(rules []*ngmodels.AlertRule, offset, limit int64) []*ngmodels.AlertRule {
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > int64(len(rules)) {
-		offset = int64(len(rules))
-	}
-	rules = rules[offset:]
-	if limit > 0 && int64(len(rules)) > limit {
-		rules = rules[:limit]
-	}
-	return rules
 }
 
 // sourceDatasourceUIDs returns the distinct source datasource UIDs referenced by
