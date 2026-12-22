@@ -200,4 +200,81 @@ describe('RestrictedGrafanaApis', () => {
     });
     expect(result.current.alertingAlertRuleFormSchema).not.toBeDefined();
   });
+
+  describe('string patterns (as loaded from the server config)', () => {
+    const renderForPlugin = (
+      pluginId: string,
+      lists: Pick<React.ComponentProps<typeof RestrictedGrafanaApisContextProvider>, 'apiAllowList' | 'apiBlockList'>
+    ) =>
+      renderHook(() => useRestrictedGrafanaApis(), {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <RestrictedGrafanaApisContextProvider apis={apis} pluginId={pluginId} {...lists}>
+            {children}
+          </RestrictedGrafanaApisContextProvider>
+        ),
+      }).result.current;
+
+    it.each(['untrusted-evil-app', 'experimental-widgets'])(
+      'does not share an API with %s when a block-list string pattern matches it',
+      (pluginId) => {
+        const result = renderForPlugin(pluginId, {
+          apiAllowList: {},
+          apiBlockList: { dashboardMutationAPI: ['untrusted-.*', 'experimental-.*'] },
+        });
+
+        expect(result.dashboardMutationAPI).not.toBeDefined();
+      }
+    );
+
+    it('shares an API with a plugin that no block-list string pattern matches', () => {
+      const result = renderForPlugin('kept-app', {
+        apiAllowList: {},
+        apiBlockList: { dashboardMutationAPI: ['untrusted-.*', 'experimental-.*'] },
+      });
+
+      expect(result.dashboardMutationAPI).toEqual(apis.dashboardMutationAPI);
+    });
+
+    it('matches block-list string patterns against the whole plugin ID', () => {
+      const result = renderForPlugin('my-untrusted-app', {
+        apiBlockList: { dashboardMutationAPI: ['untrusted-.*'] },
+      });
+
+      expect(result.dashboardMutationAPI).toEqual(apis.dashboardMutationAPI);
+    });
+
+    it('does not share an API with anyone when a block-list entry is not a valid pattern', () => {
+      const result = renderForPlugin('kept-app', {
+        apiBlockList: { dashboardMutationAPI: ['untrusted-(.*'] },
+      });
+
+      expect(result.dashboardMutationAPI).not.toBeDefined();
+    });
+
+    it('shares an API with a plugin that matches an allow-list string pattern', () => {
+      const result = renderForPlugin('grafana-test-app', {
+        apiAllowList: { alertingAlertRuleFormSchema: ['grafana-.*'] },
+      });
+
+      expect(result.alertingAlertRuleFormSchema).toEqual(apis.alertingAlertRuleFormSchema);
+    });
+
+    it.each(['evil-grafana-assistant-app', 'grafana-assistant-app-evil'])(
+      'does not treat an exact allow-list ID as a substring match for %s',
+      (pluginId) => {
+        const result = renderForPlugin(pluginId, {
+          apiAllowList: { dashboardMutationAPI: ['grafana-assistant-app'] },
+        });
+
+        expect(result.dashboardMutationAPI).not.toBeDefined();
+      }
+    );
+
+    it('blocks consistently with a global block-list RegExp', () => {
+      const blockList = { dashboardMutationAPI: [/^untrusted-/g] };
+
+      expect(renderForPlugin('untrusted-evil-app', { apiBlockList: blockList }).dashboardMutationAPI).not.toBeDefined();
+      expect(renderForPlugin('untrusted-evil-app', { apiBlockList: blockList }).dashboardMutationAPI).not.toBeDefined();
+    });
+  });
 });
