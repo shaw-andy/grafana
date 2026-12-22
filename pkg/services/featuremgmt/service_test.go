@@ -17,4 +17,7 @@ func TestFeatureService(t *testing.T) {
 	// Enterprise features do not fall though automatically
 	require.False(t, mgmt.IsEnabledGlobally("a.yes.default"))
 	require.False(t, mgmt.IsEnabledGlobally("a.yes")) // licensed, but not enabled
+
+	// Restricted plugin APIs are generally available and on unless config turns them off.
+	require.True(t, mgmt.IsEnabledGlobally("restrictedPluginApis"))
 }
