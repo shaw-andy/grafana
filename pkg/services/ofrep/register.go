@@ -142,13 +142,19 @@ func (b *APIBuilder) readEvalContext(ctx context.Context, w http.ResponseWriter,
 	return evalCtx, nil
 }
 
-// isAuthenticatedRequest returns true if the request is authenticated
+// isAuthenticatedRequest returns true if the request is authenticated.
+// Anonymous access attaches a TypeAnonymous identity to credential-less requests, so it
+// must be treated like an unauthenticated caller and kept to public flags only.
 func (b *APIBuilder) isAuthenticatedRequest(r *http.Request) bool {
 	user, ok := types.AuthInfoFrom(r.Context())
 	if !ok {
 		return false
 	}
-	return user.GetIdentityType() != types.TypeUnauthenticated
+	switch user.GetIdentityType() {
+	case types.TypeUnauthenticated, types.TypeAnonymous, types.TypeEmpty:
+		return false
+	}
+	return true
 }
 
 func getCARoot(caFile string) (*x509.CertPool, error) {
