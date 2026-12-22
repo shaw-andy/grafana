@@ -5,7 +5,7 @@ import { cloneDeep, isFunction } from 'lodash';
 import { type Monaco } from '@grafana/ui';
 
 import { loadScriptIntoSandbox } from './codeLoader';
-import { forbiddenElements } from './constants';
+import { forbiddenElements, nonInsertableElements } from './constants';
 import { recursivePatchObjectAsLiveTarget } from './documentSandbox';
 import { type SandboxEnvironment, type SandboxPluginMeta } from './types';
 import { logWarning, unboxRegexesFromMembraneProxy } from './utils';
@@ -262,82 +262,101 @@ function distortCreateElement(distortions: DistortionMap) {
   }
 }
 
+// Native accessors captured at load time so plugins cannot spoof them on the nodes they pass in.
+const nativeNodeNameGetter = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName')?.get;
+const nativeElementQuerySelector = Element.prototype.querySelector;
+const nativeDocumentQuerySelector = Document.prototype.querySelector;
+const nativeFragmentQuerySelector = DocumentFragment.prototype.querySelector;
+const nonInsertableSelector = nonInsertableElements.join(',');
+
+function getNativeNodeName(node: Node): string {
+  return String(nativeNodeNameGetter?.call(node) ?? '').toLowerCase();
+}
+
+/**
+ * Returns the name of the first element that must not be inserted by a plugin, looking at the node
+ * itself and its whole subtree (e.g. a fragment from Range.createContextualFragment or a div holding a script).
+ */
+function findNonInsertableElement(node: unknown): string | undefined {
+  if (!(node instanceof Node)) {
+    return undefined;
+  }
+  const nodeName = getNativeNodeName(node);
+  if (nonInsertableElements.includes(nodeName)) {
+    return nodeName;
+  }
+
+  let nested: Element | null = null;
+  if (node instanceof Element) {
+    nested = nativeElementQuerySelector.call(node, nonInsertableSelector);
+  } else if (node instanceof DocumentFragment) {
+    nested = nativeFragmentQuerySelector.call(node, nonInsertableSelector);
+  } else if (node instanceof Document) {
+    nested = nativeDocumentQuerySelector.call(node, nonInsertableSelector);
+  }
+  return nested ? getNativeNodeName(nested) : undefined;
+}
+
+function logForbiddenInsertion(pluginId: string, method: string, element: string, entity: string) {
+  logWarning(`Plugin ${pluginId} tried to insert ${element}`, {
+    pluginId,
+    attrOrMethod: method,
+    param: element,
+    entity,
+  });
+}
+
+// distortions for APIs that insert a single node passed at `nodeArgIndex`
 function distortInsert(distortions: DistortionMap) {
-  function getInsertDistortion(originalMethod: unknown, meta: SandboxPluginMeta) {
-    const pluginId = meta.id;
-    return function insertChildDistortion(this: HTMLElement, node?: Node, ref?: Node) {
-      const nodeType = node?.nodeName?.toLowerCase() || '';
-
-      if (node && forbiddenElements.includes(nodeType)) {
-        logWarning(`Plugin ${pluginId} tried to insert ${nodeType}`, {
-          pluginId,
-          attrOrMethod: 'insertChild',
-          param: nodeType,
-          entity: 'HTMLElement',
-        });
-        return document.createDocumentFragment();
-      }
-      if (isFunction(originalMethod)) {
-        return originalMethod.call(this, node, ref);
-      }
+  function getInsertDistortion(method: string, entity: string, nodeArgIndex: number) {
+    return function (originalMethod: unknown, meta: SandboxPluginMeta) {
+      const pluginId = meta.id;
+      return function insertNodeDistortion(this: unknown, ...args: unknown[]) {
+        const forbidden = findNonInsertableElement(args[nodeArgIndex]);
+        if (forbidden) {
+          logForbiddenInsertion(pluginId, method, forbidden, entity);
+          return document.createDocumentFragment();
+        }
+        if (isFunction(originalMethod)) {
+          return originalMethod.apply(this, args);
+        }
+      };
     };
   }
 
-  function getinsertAdjacentElementDistortion(originalMethod: unknown, meta: SandboxPluginMeta) {
-    const pluginId = meta.id;
-    return function insertAdjacentElementDistortion(this: HTMLElement, position?: string, node?: Node) {
-      const nodeType = node?.nodeName?.toLowerCase() || '';
-      if (node && forbiddenElements.includes(nodeType)) {
-        logWarning(`Plugin ${pluginId} tried to insert ${nodeType}`, {
-          pluginId,
-          attrOrMethod: 'insertAdjacentElement',
-          param: nodeType,
-          entity: 'HTMLElement',
-        });
-
-        return document.createDocumentFragment();
-      }
-      if (isFunction(originalMethod)) {
-        return originalMethod.call(this, position, node);
-      }
-    };
-  }
-
-  const descriptors = [
-    Object.getOwnPropertyDescriptor(Node.prototype, 'insertBefore'),
-    Object.getOwnPropertyDescriptor(Node.prototype, 'replaceChild'),
+  const singleNodeInserts: Array<[object, string, number, string]> = [
+    [Node.prototype, 'insertBefore', 0, 'HTMLElement'],
+    [Node.prototype, 'replaceChild', 0, 'HTMLElement'],
+    [Element.prototype, 'insertAdjacentElement', 1, 'HTMLElement'],
+    [Element.prototype, 'moveBefore', 0, 'HTMLElement'],
+    [Document.prototype, 'moveBefore', 0, 'document'],
+    [DocumentFragment.prototype, 'moveBefore', 0, 'DocumentFragment'],
+    [Range.prototype, 'insertNode', 0, 'Range'],
+    [Range.prototype, 'surroundContents', 0, 'Range'],
   ];
 
-  for (const descriptor of descriptors) {
+  for (const [proto, method, nodeArgIndex, entity] of singleNodeInserts) {
+    const descriptor = Object.getOwnPropertyDescriptor(proto, method);
     if (descriptor?.value) {
-      distortions.set(descriptor.set, getInsertDistortion);
+      distortions.set(descriptor.value, getInsertDistortion(method, entity, nodeArgIndex));
     }
-  }
-
-  const descriptorAdjacent = Object.getOwnPropertyDescriptor(Element.prototype, 'insertAdjacentElement');
-  if (descriptorAdjacent?.value) {
-    distortions.set(descriptorAdjacent.set, getinsertAdjacentElementDistortion);
   }
 }
 
 // set distortions to append elements to the document
 function distortAppend(distortions: DistortionMap) {
-  // append accepts an array of nodes to append https://developer.mozilla.org/en-US/docs/Web/API/Node/append
+  // append-like methods accept a list of nodes or strings https://developer.mozilla.org/en-US/docs/Web/API/Element/append
   function getAppendDistortion(originalMethod: unknown, meta: SandboxPluginMeta) {
     const pluginId = meta.id;
-    return function appendDistortion(this: HTMLElement, ...args: Node[]) {
-      let acceptedNodes = args;
-      const filteredAcceptedNodes = args?.filter((node) => !forbiddenElements.includes(node.nodeName.toLowerCase()));
-      acceptedNodes = filteredAcceptedNodes;
-
-      if (acceptedNodes.length !== filteredAcceptedNodes.length) {
-        logWarning(`Plugin ${pluginId} tried to append fobiddenElements`, {
-          pluginId,
-          attrOrMethod: 'append',
-          param: args?.filter((node) => forbiddenElements.includes(node.nodeName.toLowerCase()))?.join(',') || '',
-          entity: 'HTMLElement',
-        });
-      }
+    return function appendDistortion(this: unknown, ...args: unknown[]) {
+      const acceptedNodes = args.filter((node) => {
+        const forbidden = findNonInsertableElement(node);
+        if (forbidden) {
+          logForbiddenInsertion(pluginId, 'append', forbidden, 'HTMLElement');
+          return false;
+        }
+        return true;
+      });
 
       if (isFunction(originalMethod)) {
         originalMethod.apply(this, acceptedNodes);
@@ -351,21 +370,16 @@ function distortAppend(distortions: DistortionMap) {
   function getAppendChildDistortion(originalMethod: unknown, meta: SandboxPluginMeta, sandboxEnv?: SandboxEnvironment) {
     const pluginId = meta.id;
     return function appendChildDistortion(this: HTMLElement, arg?: Node) {
-      const nodeType = arg?.nodeName?.toLowerCase() || '';
-      if (arg && forbiddenElements.includes(nodeType)) {
-        logWarning(`Plugin ${pluginId} tried to append ${nodeType}`, {
-          pluginId,
-          attrOrMethod: 'appendChild',
-          param: nodeType,
-          entity: 'HTMLElement',
-        });
-
-        return document.createDocumentFragment();
-      }
-      // if the node is a script, load it into the sandbox
+      const forbidden = findNonInsertableElement(arg);
+      // if the node is a script, load it into the sandbox instead of the page
       // this allows webpack chunks to be loaded into the sandbox
       // loadScriptIntoSandbox has restrictions on what scripts can be loaded
-      if (sandboxEnv && arg && nodeType === 'script' && arg instanceof HTMLScriptElement) {
+      if (
+        sandboxEnv &&
+        forbidden === 'script' &&
+        arg instanceof HTMLScriptElement &&
+        getNativeNodeName(arg) === 'script'
+      ) {
         loadScriptIntoSandbox(arg.src, sandboxEnv)
           .then(() => {
             arg.onload?.call(arg, new Event('load'));
@@ -375,24 +389,30 @@ function distortAppend(distortions: DistortionMap) {
           });
         return undefined;
       }
+      if (forbidden) {
+        logForbiddenInsertion(pluginId, 'appendChild', forbidden, 'HTMLElement');
+        return document.createDocumentFragment();
+      }
       if (isFunction(originalMethod)) {
         return originalMethod.call(this, arg);
       }
     };
   }
 
-  const descriptors = [
-    Object.getOwnPropertyDescriptor(Element.prototype, 'append'),
-    Object.getOwnPropertyDescriptor(Element.prototype, 'prepend'),
-    Object.getOwnPropertyDescriptor(Element.prototype, 'after'),
-    Object.getOwnPropertyDescriptor(Element.prototype, 'before'),
-    Object.getOwnPropertyDescriptor(Document.prototype, 'append'),
-    Object.getOwnPropertyDescriptor(Document.prototype, 'prepend'),
+  const appendLikeMethods: Array<[object, string[]]> = [
+    [Element.prototype, ['append', 'prepend', 'after', 'before', 'replaceWith', 'replaceChildren']],
+    [Document.prototype, ['append', 'prepend', 'replaceChildren']],
+    [DocumentFragment.prototype, ['append', 'prepend', 'replaceChildren']],
+    [CharacterData.prototype, ['after', 'before', 'replaceWith']],
+    [DocumentType.prototype, ['after', 'before', 'replaceWith']],
   ];
 
-  for (const descriptor of descriptors) {
-    if (descriptor?.value) {
-      distortions.set(descriptor.value, getAppendDistortion);
+  for (const [proto, methods] of appendLikeMethods) {
+    for (const method of methods) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, method);
+      if (descriptor?.value) {
+        distortions.set(descriptor.value, getAppendDistortion);
+      }
     }
   }
 
