@@ -166,6 +166,12 @@ export function makeAMLink(path: string, alertManagerName?: string, options?: UR
   return `${path}?${search.toString()}`;
 }
 
+// Silence ids come from the alertmanager, which may be an external one, so they must be encoded
+// to stay a single path segment instead of adding path traversal, a query or a fragment to the link.
+export function makeSilenceLink(silenceId: string, action: 'view' | 'edit', alertManagerName?: string): string {
+  return makeAMLink(`/alerting/silence/${encodeURIComponent(silenceId)}/${action}`, alertManagerName);
+}
+
 export function makeLabelBasedSilenceLink(alertManagerSourceName: string, labels: Labels) {
   const silenceUrlParams = new URLSearchParams();
   silenceUrlParams.append('alertmanager', alertManagerSourceName);

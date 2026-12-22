@@ -27,7 +27,7 @@ import { useSilenceAbility } from '../../hooks/abilities/alertmanager/useSilence
 import { SilenceAction } from '../../hooks/abilities/types';
 import { useAlertmanager } from '../../state/AlertmanagerContext';
 import { parsePromQLStyleMatcherLooseSafe } from '../../utils/matchers';
-import { getSilenceFiltersFromUrlParams, makeAMLink, stringifyErrorLike } from '../../utils/misc';
+import { getSilenceFiltersFromUrlParams, makeAMLink, makeSilenceLink, stringifyErrorLike } from '../../utils/misc';
 import { withPageErrorBoundary } from '../../withPageErrorBoundary';
 import { AlertmanagerPageWrapper } from '../AlertingPageWrapper';
 import { DynamicTable, type DynamicTableColumnProps, type DynamicTableItemProps } from '../DynamicTable';
@@ -380,7 +380,7 @@ function useColumns(alertManagerSourceName: string) {
               size="sm"
               variant="secondary"
               icon="eye"
-              href={makeAMLink(`/alerting/silence/${silence.id}/view`, alertManagerSourceName)}
+              href={makeSilenceLink(silence.id, 'view', alertManagerSourceName)}
             >
               <Trans i18nKey="silences.table.view-button">View</Trans>
             </LinkButton>
@@ -390,7 +390,7 @@ function useColumns(alertManagerSourceName: string) {
                 size="sm"
                 variant="secondary"
                 icon="sync"
-                href={makeAMLink(`/alerting/silence/${silence.id}/edit`, alertManagerSourceName)}
+                href={makeSilenceLink(silence.id, 'edit', alertManagerSourceName)}
               >
                 <Trans i18nKey="silences.table.recreate-button">Recreate</Trans>
               </LinkButton>
@@ -411,7 +411,7 @@ function useColumns(alertManagerSourceName: string) {
                   size="sm"
                   variant="secondary"
                   icon="pen"
-                  href={makeAMLink(`/alerting/silence/${silence.id}/edit`, alertManagerSourceName)}
+                  href={makeSilenceLink(silence.id, 'edit', alertManagerSourceName)}
                 >
                   <Trans i18nKey="silences.table.edit-button">Edit</Trans>
                 </LinkButton>
