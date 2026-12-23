@@ -585,18 +585,36 @@ const getStyles = (theme: GrafanaTheme2) => ({
   }),
 });
 
-function isValidRunbookURL(url: string) {
-  const isRelative = url.startsWith('/');
-  let isAbsolute = false;
-
+// Runbook annotations are written by rule editors and clicked by anyone who can read the rule, so a link back to this
+// Grafana server (e.g. /logout or /profile/switch-org/:id) would let an editor act on a viewer's session.
+// Ports and schemes are ignored because session cookies are scoped to the hostname only.
+export function isValidRunbookURL(url: string) {
+  let parsed: URL;
   try {
-    new URL(url);
-    isAbsolute = true;
+    parsed = new URL(url);
   } catch (_) {
     return false;
   }
 
-  return isRelative || isAbsolute;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+
+  return !getGrafanaHostnames().has(normalizeHostname(parsed.hostname));
+}
+
+function getGrafanaHostnames(): Set<string> {
+  const hostnames = new Set([normalizeHostname(window.location.hostname)]);
+  try {
+    hostnames.add(normalizeHostname(new URL(config.appUrl).hostname));
+  } catch (_) {
+    // appUrl is optional; the browser location already covers the host Grafana is served from.
+  }
+  return hostnames;
+}
+
+function normalizeHostname(hostname: string) {
+  return hostname.toLowerCase().replace(/\.+$/, '');
 }
 
 function getNamespaceString(rule: CombinedRule): string {
