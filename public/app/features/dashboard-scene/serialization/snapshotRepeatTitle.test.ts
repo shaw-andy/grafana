@@ -87,7 +87,7 @@ describe('snapshot repeated panel transformations', () => {
   }
 
   // Returns an organize config that hides the field named pod-${pod}. organize holds field names in
-  // excludeByName keys, which is why baking has to reach keys and not only values.
+  // excludeByName keys.
   function hidePodField(): DataTransformerConfig<OrganizeFieldsTransformerOptions> {
     return {
       id: DataTransformerID.organize,
@@ -149,7 +149,7 @@ describe('snapshot repeated panel transformations', () => {
     );
   }
 
-  it('filters each copy on its own pod value, while the title shows the pod label', () => {
+  it('publishes no transformation for any repeated copy, while the title shows the pod label', () => {
     const scene = buildScene([filterOnPod()], 'pod');
 
     const result = transformSceneToSaveModelSchemaV2(scene, AS_SNAPSHOT);
@@ -159,18 +159,16 @@ describe('snapshot repeated panel transformations', () => {
         .map((panel) => panel.spec.title)
         .sort()
     ).toEqual(['pod = Bob', 'pod = Rob']);
-    expect(savedFilterValues(result).sort()).toEqual(['1', '2']);
+    expect(savedPanels(result).map((panel) => panel.spec.data.spec.transformations)).toEqual([[], []]);
   });
 
-  it('hides a field whose name comes from the repeat variable', () => {
+  it('publishes no hidden field name for any repeated copy', () => {
     const scene = buildScene([hidePodField()], 'pod');
 
-    const result = transformSceneToSaveModelSchemaV2(scene, AS_SNAPSHOT);
-    const hiddenFields = savedPanels(result).map(
-      (panel) => Object.keys(panel.spec.data.spec.transformations[0].spec.options.excludeByName)[0]
-    );
+    const published = JSON.stringify(transformSceneToSaveModelSchemaV2(scene, AS_SNAPSHOT));
 
-    expect(hiddenFields.sort()).toEqual(['pod-1', 'pod-2']);
+    expect(published).not.toContain('excludeByName');
+    expect(published).not.toContain('pod-');
   });
 
   it('keeps the variable when saving the dashboard instead of a snapshot', () => {
@@ -190,12 +188,12 @@ describe('snapshot repeated panel transformations', () => {
     expect(savedFilterValues(afterSnapshot)).toEqual(['${pod}']);
   });
 
-  it('keeps the variable in a panel that is not repeated', () => {
+  it('publishes no transformation for a panel that is not repeated', () => {
     const scene = buildScene([filterOnPod()]);
 
     const result = transformSceneToSaveModelSchemaV2(scene, AS_SNAPSHOT);
 
     expect(savedPanels(result)).toHaveLength(1);
-    expect(savedFilterValues(result)).toEqual(['${pod}']);
+    expect(savedPanels(result)[0].spec.data.spec.transformations).toEqual([]);
   });
 });
