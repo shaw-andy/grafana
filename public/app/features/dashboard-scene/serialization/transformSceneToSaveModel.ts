@@ -331,18 +331,16 @@ function vizPanelDataToPanel(
     }
   }
 
-  if (dataProvider instanceof SceneDataTransformer) {
+  if (dataProvider instanceof SceneDataTransformer && !isSnapshot) {
     panel.transformations = dataProvider.state.transformations as DataTransformerConfig[];
   }
 
   if (dataProvider && isSnapshot) {
     panel.datasource = GRAFANA_DATASOURCE_REF;
 
-    let data = getPanelDataFrames(dataProvider.state.data);
-    if (dataProvider instanceof SceneDataTransformer) {
-      // For transformations the non-transformed data is snapshoted
-      data = getPanelDataFrames(dataProvider.state.$data!.state.data);
-    }
+    // Snapshots are public and transformation options can hold filter values, expressions and field
+    // names, so they are never published. Freeze the transformed output the panel displays instead.
+    const data = getPanelDataFrames(dataProvider.state.data);
 
     panel.targets = [
       {
@@ -1019,12 +1017,19 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
     }
   }
 
-  // Remove links from all panels
-  result.panels?.forEach((panel) => {
+  // Remove links and transformations from all panels, including those nested in collapsed rows
+  const trimPanel = (panel: Panel | RowPanel) => {
     if ('links' in panel) {
       panel.links = [];
     }
-  });
+    if ('transformations' in panel) {
+      delete panel.transformations;
+    }
+    if ('panels' in panel) {
+      panel.panels?.forEach(trimPanel);
+    }
+  };
+  result.panels?.forEach(trimPanel);
 
   // Remove annotation queries, attach snapshotData: [] for backwards compatibility
   if (result.annotations) {

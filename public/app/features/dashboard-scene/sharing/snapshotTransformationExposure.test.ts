@@ -19,7 +19,7 @@ import {
   SceneVariableSet,
   VizPanel,
 } from '@grafana/scenes';
-import { type Dashboard, type Panel } from '@grafana/schema';
+import { type Dashboard, type Panel, type RowPanel } from '@grafana/schema';
 import {
   getDashboardSnapshotSrv,
   type DashboardSnapshotSrv,
@@ -250,6 +250,25 @@ describe('snapshot publication omits transformation options', () => {
 
       expectSnapshotKeepsVisibleSeriesOnly(trimmed);
     });
+
+    it('removes transformation lists from panels nested in a collapsed row', () => {
+      const scene = singlePanelScene();
+      const snapshot = transformSceneToSaveModel(scene, true);
+      const [panel] = snapshot.panels as Panel[];
+      const collapsedRow: RowPanel = {
+        id: 99,
+        type: 'row',
+        title: 'Collapsed',
+        collapsed: true,
+        gridPos: { x: 0, y: 8, w: 24, h: 1 },
+        panels: [{ ...panel, id: 100, transformations: hiddenTransformations() }],
+      };
+      snapshot.panels = [panel, collapsedRow];
+
+      const trimmed = trimDashboardForSnapshot('Shared load', scene.state.$timeRange!.state.value, snapshot);
+
+      expectSnapshotKeepsVisibleSeriesOnly(trimmed);
+    });
   });
 
   describe('schema v2 dashboard model', () => {
@@ -295,7 +314,9 @@ describe('snapshot publication omits transformation options', () => {
     let createSnapshot: jest.Mock<Promise<SnapshotCreateResponse>>;
 
     beforeEach(() => {
-      createSnapshot = jest.fn().mockResolvedValue({ key: 'snap-key', url: '/dashboard/snapshot/snap-key', deleteUrl: '' });
+      createSnapshot = jest
+        .fn()
+        .mockResolvedValue({ key: 'snap-key', url: '/dashboard/snapshot/snap-key', deleteUrl: '' });
       jest.mocked(getDashboardSnapshotSrv).mockReturnValue(snapshotService(createSnapshot));
     });
 
@@ -304,21 +325,27 @@ describe('snapshot publication omits transformation options', () => {
       { version: 'v1' as const, apiVersion: undefined, external: true },
       { version: 'v2' as const, apiVersion: 'dashboard.grafana.app/v2beta1', external: false },
       { version: 'v2' as const, apiVersion: 'dashboard.grafana.app/v2beta1', external: true },
-    ])('publishes a $version snapshot (external=$external) without transformation options', async ({ version, apiVersion, external }) => {
-      const scene = repeatedPanelScene(version);
-      if (apiVersion) {
-        scene.serializer.apiVersion = apiVersion;
+    ])(
+      'publishes a $version snapshot (external=$external) without transformation options',
+      async ({ version, apiVersion, external }) => {
+        const scene = repeatedPanelScene(version);
+        if (apiVersion) {
+          scene.serializer.apiVersion = apiVersion;
+        }
+        const tab = new ShareSnapshotTab({ dashboardRef: scene.getRef() });
+        scene.setState({ overlay: tab });
+
+        await tab.onSnapshotCreate(external);
+
+        expect(createSnapshot).toHaveBeenCalledTimes(1);
+        const command = createSnapshot.mock.calls[0][0] as {
+          dashboard: Dashboard | DashboardV2Spec;
+          external: boolean;
+        };
+        expect(command.external).toBe(external);
+        expectSnapshotKeepsVisibleSeriesOnly(command.dashboard);
       }
-      const tab = new ShareSnapshotTab({ dashboardRef: scene.getRef() });
-      scene.setState({ overlay: tab });
-
-      await tab.onSnapshotCreate(external);
-
-      expect(createSnapshot).toHaveBeenCalledTimes(1);
-      const command = createSnapshot.mock.calls[0][0] as { dashboard: Dashboard | DashboardV2Spec; external: boolean };
-      expect(command.external).toBe(external);
-      expectSnapshotKeepsVisibleSeriesOnly(command.dashboard);
-    });
+    );
   });
 });
 
@@ -333,7 +360,9 @@ function reinjectV2Transformations(snapshot: DashboardV2Spec) {
         group: DataTransformerID.filterByValue,
         spec: {
           options: {
-            filters: [{ fieldName: 'customer', config: { id: ValueMatcherID.regex, options: { value: FILTER_SECRET } } }],
+            filters: [
+              { fieldName: 'customer', config: { id: ValueMatcherID.regex, options: { value: FILTER_SECRET } } },
+            ],
           },
         },
       },

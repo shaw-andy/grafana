@@ -1214,28 +1214,42 @@ describe('getVizPanelQueries', () => {
       expect(result[0].spec.query.spec.snapshot[0].schema?.fields).toBeDefined();
     });
 
-    it('should create snapshot query from SceneDataTransformer data when isSnapshot is true', () => {
-      const mockDataFrame = toDataFrame({
-        name: 'transformed-series',
-        fields: [
-          { name: 'time', type: FieldType.time, values: [1000, 2000] },
-          { name: 'transformed', type: FieldType.number, values: [10, 20] },
+    it('should create snapshot query from the transformed SceneDataTransformer output when isSnapshot is true', () => {
+      const rawData: PanelData = {
+        series: [
+          toDataFrame({
+            name: 'raw-series',
+            fields: [
+              { name: 'time', type: FieldType.time, values: [1000, 2000] },
+              { name: 'raw', type: FieldType.number, values: [1, 2] },
+            ],
+          }),
         ],
-      });
-
-      const panelData: PanelData = {
-        series: [mockDataFrame],
         state: LoadingState.Done,
         timeRange: getDefaultTimeRange(),
       };
 
+      const transformedData: PanelData = {
+        ...rawData,
+        series: [
+          toDataFrame({
+            name: 'transformed-series',
+            fields: [
+              { name: 'time', type: FieldType.time, values: [1000, 2000] },
+              { name: 'transformed', type: FieldType.number, values: [10, 20] },
+            ],
+          }),
+        ],
+      };
+
       const dataNode = new SceneDataNode({
-        data: panelData,
+        data: rawData,
       });
 
       const dataTransformer = new SceneDataTransformer({
         $data: dataNode,
-        transformations: [],
+        transformations: [{ id: 'reduce', options: {} }],
+        data: transformedData,
       });
 
       const vizPanel = new VizPanel({
@@ -1252,8 +1266,12 @@ describe('getVizPanelQueries', () => {
       expect(result[0].spec.query.spec.queryType).toBe(GrafanaQueryType.Snapshot);
       expect(result[0].spec.query.spec.snapshot).toBeDefined();
       expect(result[0].spec.query.spec.snapshot).toHaveLength(1);
-      // Verify it gets data from the nested $data (SceneDataNode) not the transformer
-      expect(result[0].spec.query.spec.snapshot[0].schema?.fields).toBeDefined();
+      // Transformations are not published with a snapshot, so the frozen data is the transformer's output
+      expect(result[0].spec.query.spec.snapshot[0].schema?.name).toBe('transformed-series');
+      expect(result[0].spec.query.spec.snapshot[0].data?.values).toEqual([
+        [1000, 2000],
+        [10, 20],
+      ]);
     });
   });
 });

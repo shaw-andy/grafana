@@ -374,7 +374,9 @@ export function vizPanelToSchemaV2(
         kind: 'QueryGroup',
         spec: {
           queries: getVizPanelQueries(vizPanel, dsReferencesMapping, isSnapshot),
-          transformations: getVizPanelTransformations(vizPanel, bakeRepeatValues),
+          // Snapshots are public and transformation options can hold filter values, expressions and
+          // field names, so they are never published. The snapshot query holds the transformed output.
+          transformations: isSnapshot ? [] : getVizPanelTransformations(vizPanel),
           queryOptions: getVizPanelQueryOptions(vizPanel),
         },
       },
@@ -461,10 +463,7 @@ export function getVizPanelQueries(
       return queries;
     }
 
-    let snapshotData = getPanelDataFrames(dataProvider.state.data);
-    if (dataProvider instanceof SceneDataTransformer) {
-      snapshotData = getPanelDataFrames(dataProvider.state.$data!.state.data);
-    }
+    const snapshotData = getPanelDataFrames(dataProvider.state.data);
 
     const snapshotQuery: DataQueryKind = {
       kind: 'DataQuery',
@@ -567,8 +566,7 @@ export function getDataQueryKind(query: SceneDataQuery | string | undefined, que
   return defaultDS?.type || '';
 }
 
-// bakeRepeatValues is true only when saving a snapshot of a panel that sits inside a repeat.
-function getVizPanelTransformations(vizPanel: VizPanel, bakeRepeatValues = false): TransformationKind[] {
+function getVizPanelTransformations(vizPanel: VizPanel): TransformationKind[] {
   let transformations: TransformationKind[] = [];
   const dataProvider = vizPanel.state.$data;
   if (dataProvider instanceof SceneDataTransformer) {
@@ -586,9 +584,7 @@ function getVizPanelTransformations(vizPanel: VizPanel, bakeRepeatValues = false
           disabled: transformation.disabled,
           filter: transformation.filter,
           ...(transformation.topic && { topic: transformation.topic }),
-          options: bakeRepeatValues
-            ? interpolateRepeatValues(dataProvider, transformation.options)
-            : transformation.options,
+          options: transformation.options,
         };
 
         transformations.push({
@@ -602,33 +598,6 @@ function getVizPanelTransformations(vizPanel: VizPanel, bakeRepeatValues = false
     }
   }
   return transformations;
-}
-
-// A repeat gives each copy a private value for its variable. That value only exists while the
-// dashboard is running, so it is not part of what gets saved. Any transformation using $var has to be
-// handed the value at save time. Without this the snapshot interpolates against the dashboard
-// variable, and a multi-value one gives back the whole array instead of this copy's value.
-// Keys too, not just values: organize transformation keeps field names in excludeByName.
-// Copies rather than mutates, because the dashboard stays open after saving.
-function interpolateRepeatValues(sceneObject: SceneObject, value: unknown): unknown {
-  if (typeof value === 'string') {
-    return sceneGraph.interpolate(sceneObject, value);
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => interpolateRepeatValues(sceneObject, item));
-  }
-
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [
-        sceneGraph.interpolate(sceneObject, key),
-        interpolateRepeatValues(sceneObject, item),
-      ])
-    );
-  }
-
-  return value;
 }
 
 function getVizPanelQueryOptions(vizPanel: VizPanel): QueryOptionsSpec {
@@ -813,11 +782,14 @@ export function trimDashboardForSnapshot(title: string, time: TimeRange, dash: D
     }
   }
 
-  // Remove links from all panels
+  // Remove links and transformations from all panels
   spec.elements = Object.fromEntries(
     Object.entries(spec.elements).map(([key, element]) => {
       if ('links' in element) {
         element.links = [];
+      }
+      if (element.kind === 'Panel') {
+        element.spec.data.spec.transformations = [];
       }
       return [key, element];
     })

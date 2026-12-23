@@ -839,24 +839,16 @@ describe('transformSceneToSaveModel', () => {
         ],
       });
 
-      // Panel with transformations
+      // Panel with transformations: the reduced output is frozen and the transformations are dropped
       expect(snapshot.panels?.[1].datasource).toEqual(GRAFANA_DATASOURCE_REF);
       // @ts-expect-error
       expect(snapshot.panels?.[1].targets?.[0].datasource).toEqual(GRAFANA_DATASOURCE_REF);
       // @ts-expect-error
       expect(snapshot.panels?.[1].targets?.[0].snapshot[0].data).toEqual({
-        values: [
-          [100, 200, 300],
-          [10, 20, 30],
-        ],
+        values: [['values'], [30]],
       });
       // @ts-expect-error
-      expect(snapshot.panels?.[1].transformations).toEqual([
-        {
-          id: 'reduce',
-          options: {},
-        },
-      ]);
+      expect(snapshot.panels?.[1].transformations).toBeUndefined();
 
       // Panel with a shared query (dahsboard query)
       expect(snapshot.panels?.[2].datasource).toEqual(GRAFANA_DATASOURCE_REF);
