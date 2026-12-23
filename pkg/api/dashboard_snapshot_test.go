@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -508,4 +509,77 @@ func setUpSnapshotTest(t *testing.T, userId int64, deleteUrl string) dashboardsn
 	dashSnapSvc.On("GetDashboardSnapshot", mock.Anything, mock.AnythingOfType("*dashboardsnapshots.GetDashboardSnapshotQuery")).Return(res, nil).Maybe()
 	dashSnapSvc.On("DeleteDashboardSnapshot", mock.Anything, mock.AnythingOfType("*dashboardsnapshots.DeleteDashboardSnapshotCommand")).Return(nil).Maybe()
 	return dashSnapSvc
+}
+
+// A snapshot key is the credential. The public GET must not return visibility-rule
+// comparison values that were stored with the dashboard.
+func TestGetDashboardSnapshotAnonymousDoesNotReturnVisibilityRules(t *testing.T) {
+	const ruleValue = "row-visibility-account-77ab10"
+	const panelTitle = "Visible CPU"
+
+	dashboard := simplejson.NewFromAny(map[string]any{
+		"title": "Account dashboard",
+		"elements": map[string]any{
+			"panel-visible": map[string]any{
+				"kind": "Panel",
+				"spec": map[string]any{"title": panelTitle},
+			},
+		},
+		"layout": map[string]any{
+			"kind": "RowsLayout",
+			"spec": map[string]any{
+				"rows": []any{
+					map[string]any{
+						"kind": "RowsLayoutRow",
+						"spec": map[string]any{
+							"title": "Billing",
+							"conditionalRendering": map[string]any{
+								"kind": "ConditionalRenderingGroup",
+								"spec": map[string]any{
+									"items": []any{
+										map[string]any{
+											"kind": "ConditionalRenderingVariable",
+											"spec": map[string]any{
+												"variable": "account",
+												"operator": "equals",
+												"value":    ruleValue,
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	})
+
+	svc := dashboardsnapshots.NewMockService(t)
+	svc.On("GetDashboardSnapshot", mock.Anything, mock.AnythingOfType("*dashboardsnapshots.GetDashboardSnapshotQuery")).
+		Return(&dashboardsnapshots.DashboardSnapshot{
+			Key:       "public-key",
+			Dashboard: dashboard,
+			Expires:   time.Now().Add(time.Hour),
+			Created:   time.Now(),
+		}, nil)
+
+	server := SetupAPITestServer(t, func(hs *HTTPServer) {
+		cfg := setting.NewCfg()
+		cfg.SnapshotEnabled = true
+		hs.Cfg = cfg
+		hs.dashboardsnapshotsService = svc
+	})
+
+	// No signed-in user: the snapshot route does not require a login.
+	req := server.NewGetRequest("/api/snapshots/public-key")
+	res, err := server.Send(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = res.Body.Close() })
+
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, res.StatusCode, string(body))
+	assert.Contains(t, string(body), panelTitle)
+	assert.NotContains(t, string(body), ruleValue)
 }

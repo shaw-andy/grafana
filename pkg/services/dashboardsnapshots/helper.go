@@ -34,6 +34,30 @@ func PrepareLocalSnapshot(cmd *CreateDashboardSnapshotCommand, originalDashboard
 	return setting.ToAbsUrl("dashboard/snapshot/" + cmd.Key), nil
 }
 
+// RemoveVisibilityRules deletes schema v2 layout visibility rules (conditionalRendering) from a snapshot
+// dashboard. Snapshots are readable by anyone with the key, and the rules' comparison values and patterns
+// are not otherwise part of the dashboard.
+func RemoveVisibilityRules(dashboard map[string]any) {
+	removeConditionalRendering(dashboard["layout"])
+	if spec, ok := dashboard["spec"].(map[string]any); ok {
+		removeConditionalRendering(spec["layout"])
+	}
+}
+
+func removeConditionalRendering(node any) {
+	switch v := node.(type) {
+	case map[string]any:
+		delete(v, "conditionalRendering")
+		for _, child := range v {
+			removeConditionalRendering(child)
+		}
+	case []any:
+		for _, child := range v {
+			removeConditionalRendering(child)
+		}
+	}
+}
+
 func CreateOriginalDashboardURL(cmd *CreateDashboardSnapshotCommand) (string, error) {
 	dashUID := cmd.Dashboard.GetNestedString("uid")
 	if ok := util.IsValidShortUID(dashUID); !ok {

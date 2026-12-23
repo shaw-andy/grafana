@@ -152,6 +152,13 @@ func (hs *HTTPServer) GetDashboardSnapshot(c *contextmodel.ReqContext) response.
 		return response.Error(http.StatusNotFound, "Dashboard snapshot not found", err)
 	}
 
+	// Snapshots stored before visibility rules were stripped at creation still contain them.
+	if snapshot.Dashboard != nil {
+		if dash, err := snapshot.Dashboard.Map(); err == nil {
+			dashboardsnapshots.RemoveVisibilityRules(dash)
+		}
+	}
+
 	dto := dtos.DashboardFullWithMeta{
 		Dashboard: snapshot.Dashboard,
 		Meta: dtos.DashboardMeta{
