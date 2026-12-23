@@ -862,6 +862,38 @@ func TestParsedResource_Run(t *testing.T) {
 		mc.AssertNotCalled(t, "Update")
 	})
 
+	t.Run("create AlreadyExists after LoadExisting found nothing returns error without update", func(t *testing.T) {
+		mc := &MockDynamicResourceInterface{}
+		mc.On("Get", mock.Anything, "my-dash", mock.Anything, mock.Anything).Return(nil, notFoundErr).Once()
+		mc.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, alreadyExistsErr)
+
+		parsed := newParsedResource(mc)
+		require.NoError(t, parsed.LoadExisting(t.Context()))
+		err := parsed.Run(t.Context())
+
+		require.True(t, apierrors.IsAlreadyExists(err))
+		mc.AssertNumberOfCalls(t, "Get", 1)
+		mc.AssertNotCalled(t, "Update")
+	})
+
+	t.Run("update after LoadExisting acts on the bound object without a second lookup", func(t *testing.T) {
+		existing := managedGrafanaObj("my-dash", "default", nil)
+		existing.SetResourceVersion("42")
+		mc := &MockDynamicResourceInterface{}
+		mc.On("Get", mock.Anything, "my-dash", mock.Anything, mock.Anything).Return(existing, nil).Once()
+		mc.On("Update", mock.Anything, mock.MatchedBy(func(obj *unstructured.Unstructured) bool {
+			return obj.GetResourceVersion() == "42"
+		}), mock.Anything, mock.Anything).Return(successObj, nil)
+
+		parsed := newParsedResource(mc)
+		require.NoError(t, parsed.LoadExisting(t.Context()))
+		require.NoError(t, parsed.DryRun(t.Context()))
+		require.NoError(t, parsed.Run(t.Context()))
+
+		mc.AssertNumberOfCalls(t, "Get", 1)
+		mc.AssertNumberOfCalls(t, "Update", 2)
+	})
+
 	// --- Update path (no DryRun, fetches existing) ---
 
 	t.Run("update succeeds when existing resource found", func(t *testing.T) {

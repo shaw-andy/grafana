@@ -77,13 +77,13 @@ func (r *DualReadWriter) Read(ctx context.Context, path string, ref string) (*Pa
 		return nil, err
 	}
 
+	if err := r.authorizeExisting(ctx, parsed, utils.VerbGet); err != nil {
+		return nil, err
+	}
+
 	// Fail as we use the dry run for this response and it's not about updating the resource
 	if err := parsed.DryRun(ctx); err != nil {
 		return nil, fmt.Errorf("error running dryRun: %w", err)
-	}
-
-	if err = r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbGet); err != nil {
-		return nil, fmt.Errorf("authorize read resource: %w", err)
 	}
 
 	return parsed, nil
@@ -116,11 +116,10 @@ func (r *DualReadWriter) Delete(ctx context.Context, opts DualWriteOptions) (*Pa
 		return nil, fmt.Errorf("parse file: %w", err)
 	}
 
-	if err = r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbDelete); err != nil {
-		return nil, fmt.Errorf("authorize delete resource: %w", err)
-	}
-
 	parsed.Action = provisioning.ResourceActionDelete
+	if err := r.authorizeExisting(ctx, parsed, utils.VerbDelete); err != nil {
+		return nil, err
+	}
 
 	// Use the parser's DryRun method like create/update operations
 	if !opts.SkipDryRun {
@@ -368,6 +367,10 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 		return nil, err
 	}
 
+	if err := r.authorizeExisting(ctx, parsed, ""); err != nil {
+		return nil, err
+	}
+
 	// Make sure the value is valid
 	if !opts.SkipDryRun {
 		if err := parsed.DryRun(ctx); err != nil {
@@ -381,15 +384,6 @@ func (r *DualReadWriter) createOrUpdate(ctx context.Context, create bool, opts D
 	if len(parsed.Errors) > 0 {
 		// Now returns BadRequest (400) for validation errors
 		return nil, fmt.Errorf("errors while parsing file [%v]", parsed.Errors)
-	}
-
-	// Verify that we can create (or update) the referenced resource
-	verb := utils.VerbUpdate
-	if parsed.Action == provisioning.ResourceActionCreate {
-		verb = utils.VerbCreate
-	}
-	if err = r.authorizer.AuthorizeResource(ctx, parsed, verb); err != nil {
-		return nil, fmt.Errorf("authorize %s resource: %w", verb, err)
 	}
 
 	data, err := parsed.ToSaveBytes()
@@ -639,8 +633,8 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 	}
 
 	// Authorize delete on the original path
-	if err = r.authorizer.AuthorizeResource(ctx, parsed, utils.VerbDelete); err != nil {
-		return nil, fmt.Errorf("authorize delete original file: %w", err)
+	if err := r.authorizeExisting(ctx, parsed, utils.VerbDelete); err != nil {
+		return nil, err
 	}
 
 	// Determine the content to use for the destination
@@ -664,6 +658,10 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 		return nil, fmt.Errorf("parse new file: %w", err)
 	}
 
+	if err := r.authorizeExisting(ctx, newParsed, ""); err != nil {
+		return nil, err
+	}
+
 	// Make sure the new resource is valid
 	if !opts.SkipDryRun {
 		if err := newParsed.DryRun(ctx); err != nil {
@@ -675,15 +673,6 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 
 	if len(newParsed.Errors) > 0 {
 		return nil, fmt.Errorf("errors while parsing moved file [%v]", newParsed.Errors)
-	}
-
-	// Authorize create on the new path
-	verb := utils.VerbCreate
-	if newParsed.Action == provisioning.ResourceActionUpdate {
-		verb = utils.VerbUpdate
-	}
-	if err = r.authorizer.AuthorizeResource(ctx, newParsed, verb); err != nil {
-		return nil, fmt.Errorf("authorize %s new file: %w", verb, err)
 	}
 
 	data, err := newParsed.ToSaveBytes()
@@ -726,9 +715,14 @@ func (r *DualReadWriter) moveFile(ctx context.Context, opts DualWriteOptions) (*
 			}
 		}
 
-		// Delete the old resource from grafana if name changed
-		if newParsed.Obj.GetName() != parsed.Obj.GetName() {
-			err = parsed.Client.Delete(ctx, parsed.Obj.GetName(), metav1.DeleteOptions{})
+		// Delete the old resource from grafana if name changed. Only the object that
+		// was authorized for delete above may be removed.
+		if newParsed.Obj.GetName() != parsed.Obj.GetName() && parsed.Existing != nil {
+			deleteOpts := metav1.DeleteOptions{}
+			if uid := parsed.Existing.GetUID(); uid != "" {
+				deleteOpts.Preconditions = &metav1.Preconditions{UID: &uid}
+			}
+			err = parsed.Client.Delete(ctx, parsed.Obj.GetName(), deleteOpts)
 			if err != nil && !apierrors.IsNotFound(err) {
 				return nil, fmt.Errorf("delete original resource from storage: %w", err)
 			}
@@ -825,6 +819,32 @@ func folderDeleteResponse(ctx context.Context, path, ref string, repo repository
 	}
 
 	return parsed, nil
+}
+
+// authorizeExisting binds the stored object with the parsed name and authorizes the
+// requester against it and against the destination folder. It must run before
+// DryRun: the lookup uses the provisioning identity, and the dry run's ownership
+// errors would otherwise tell the requester whether a resource they cannot read
+// exists and who manages it. An empty verb is derived from whether the name exists.
+// Denials are reported with a fixed message so they do not depend on what the
+// lookup found.
+func (r *DualReadWriter) authorizeExisting(ctx context.Context, parsed *ParsedResource, verb string) error {
+	if err := parsed.LoadExisting(ctx); err != nil {
+		return err
+	}
+
+	if verb == "" {
+		verb = utils.VerbUpdate
+		if parsed.Action == provisioning.ResourceActionCreate {
+			verb = utils.VerbCreate
+		}
+	}
+
+	if err := r.authorizer.AuthorizeResource(ctx, parsed, verb); err != nil {
+		logging.FromContext(ctx).Debug("resource authorization failed", "name", parsed.Obj.GetName(), "verb", verb, "error", err)
+		return apierrors.NewForbidden(parsed.GVR.GroupResource(), parsed.Obj.GetName(), errors.New("permission denied"))
+	}
+	return nil
 }
 
 // isConfiguredBranch returns true if the ref targets the configured branch
