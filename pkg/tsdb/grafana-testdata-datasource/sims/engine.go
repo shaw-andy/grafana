@@ -3,6 +3,7 @@ package sims
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -29,8 +30,48 @@ type SimulationEngine struct {
 	// The running instances
 	running map[string]Simulation
 
+	// Number of RunStream tickers currently active, by path
+	streams map[string]int
+	// Total of the counts in streams
+	streamCount int
+	maxStreams  int
+
 	// safe changes
 	mutex sync.Mutex
+}
+
+// Each sim path, including caller-chosen UIDs, gets its own ticker that runs
+// for as long as anyone is subscribed, so the number of concurrent tickers is
+// capped process-wide.
+const defaultMaxStreams = 20
+
+var errTooManyStreams = errors.New("too many simulation streams are running")
+
+func (s *SimulationEngine) canStartStream(path string) bool {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.streams[path] > 0 || s.streamCount < s.maxStreams
+}
+
+func (s *SimulationEngine) acquireStream(path string) bool {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.streamCount >= s.maxStreams {
+		return false
+	}
+	s.streams[path]++
+	s.streamCount++
+	return true
+}
+
+func (s *SimulationEngine) releaseStream(path string) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.streams[path]--
+	if s.streams[path] <= 0 {
+		delete(s.streams, path)
+	}
+	s.streamCount--
 }
 
 func (s *SimulationEngine) register(info simulationInfo) error {
@@ -57,9 +98,11 @@ type simulationInitializer = func() simulationInfo
 
 func NewSimulationEngine() (*SimulationEngine, error) {
 	s := &SimulationEngine{
-		registry: make(map[string]simulationInfo),
-		running:  make(map[string]Simulation),
-		logger:   backend.NewLoggerWith("logger", "tsdb.sims"),
+		registry:   make(map[string]simulationInfo),
+		running:    make(map[string]Simulation),
+		streams:    make(map[string]int),
+		maxStreams: defaultMaxStreams,
+		logger:     backend.NewLoggerWith("logger", "tsdb.sims"),
 	}
 	// Initialize each type
 	initializers := []simulationInitializer{
@@ -256,6 +299,12 @@ func (s *SimulationEngine) GetSimulationHandler(rw http.ResponseWriter, req *htt
 }
 
 func (s *SimulationEngine) SubscribeStream(ctx context.Context, req *backend.SubscribeStreamRequest) (*backend.SubscribeStreamResponse, error) {
+	if !s.canStartStream(req.Path) {
+		return &backend.SubscribeStreamResponse{
+			Status: backend.SubscribeStreamStatusPermissionDenied,
+		}, nil
+	}
+
 	sim, err := s.getSimFromPath(req.Path) // includes sim
 	if err != nil {
 		return nil, err
@@ -272,6 +321,11 @@ func (s *SimulationEngine) SubscribeStream(ctx context.Context, req *backend.Sub
 }
 
 func (s *SimulationEngine) RunStream(ctx context.Context, req *backend.RunStreamRequest, sender *backend.StreamSender) error {
+	if !s.acquireStream(req.Path) {
+		return errTooManyStreams
+	}
+	defer s.releaseStream(req.Path)
+
 	sim, err := s.getSimFromPath(req.Path) // includes sim
 	if err != nil {
 		return err
