@@ -173,6 +173,9 @@ func (b *APIBuilder) newProxy(proxyPath, namespace string, targetURL *url.URL, i
 	director := func(req *http.Request) {
 		req.URL.Scheme = targetURL.Scheme
 		req.URL.Host = targetURL.Host
+		// The outbound Host header is taken from req.Host, which still holds the
+		// caller's value; a name-based upstream would otherwise route on it.
+		req.Host = targetURL.Host
 		req.URL.Path = proxyPath
 		req.Header.Set("User-Agent", withStackTag(incomingUserAgent, namespace))
 	}
