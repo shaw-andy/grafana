@@ -67,6 +67,16 @@ email_claim = sub
 
 If `auto_sign_up` is enabled, then the `sub` claim is used as the "external Auth ID". The `name` claim is used as the user's full name if it is present.
 
+Grafana matches a JWT to an existing user by the `sub` claim stored as the external Auth ID. By default, Grafana doesn't match a JWT to an existing user by its email or username claim, because anyone who can get a token with another user's email or username would sign in as that user. If every token issuer you trust verifies these claims, and you need to link existing users that haven't signed in with JWT yet, enable `allow_insecure_email_lookup`:
+
+```ini
+# [auth.jwt]
+# ...
+
+# Match existing users by the email or username claim when no user is linked to the token's sub yet.
+allow_insecure_email_lookup = true
+```
+
 Additionally, if the login username or the email claims are nested inside the JWT structure, you can specify the path to the attributes using the `username_attribute_path` and `email_attribute_path` configuration options using the JMESPath syntax.
 
 JWT structure example.
