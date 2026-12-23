@@ -200,6 +200,14 @@ func TestProxyAllFlagReq_Filtering(t *testing.T) {
 			wantStatus:     http.StatusInternalServerError,
 		},
 		{
+			name:           "unauthenticated: a non-200 response from the provider is replaced with a generic error",
+			filteringOn:    true,
+			isAuthedUser:   false,
+			upstreamFlags:  nil,
+			upstreamStatus: http.StatusBadRequest,
+			wantStatus:     http.StatusInternalServerError,
+		},
+		{
 			name:           "flag on: if every flag gets filtered out, the response still has a valid (non-null) empty flags list",
 			filteringOn:    true,
 			isAuthedUser:   true,

@@ -42,7 +42,17 @@ func (b *APIBuilder) proxyAllFlagReq(ctx context.Context, isAuthedUser bool, nam
 
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		if resp.StatusCode != http.StatusOK {
-			return nil
+			if isAuthedUser {
+				return nil
+			}
+			// A 304 has no body and only confirms the caller's cached ETag is current.
+			if resp.StatusCode == http.StatusNotModified {
+				return nil
+			}
+			// Upstream error bodies can name private flags or carry evaluation details,
+			// so an unauthed caller only ever sees a fixed generic error.
+			logger.Debug("Unauthed bulk eval got non-200 upstream response, responding with generic error", "namespace", namespace, "status", resp.StatusCode)
+			return rewriteUnauthedBulkError(resp)
 		}
 
 		// Unauth is always filtered to public flags. Authed is filtered only when the flag is on.
@@ -51,11 +61,15 @@ func (b *APIBuilder) proxyAllFlagReq(ctx context.Context, isAuthedUser bool, nam
 		}
 
 		var result goffmodel.OFREPBulkEvaluateSuccessResponse
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		err := json.NewDecoder(resp.Body).Decode(&result)
+		_ = resp.Body.Close()
+		if err != nil {
 			logger.Error("Failed to decode bulk eval response", "error", err)
+			if !isAuthedUser {
+				return rewriteUnauthedBulkError(resp)
+			}
 			return err
 		}
-		_ = resp.Body.Close()
 
 		filteredFlags := make([]goffmodel.OFREPFlagBulkEvaluateSuccessResponse, 0, len(result.Flags))
 		for _, f := range result.Flags {
@@ -100,21 +114,29 @@ func (b *APIBuilder) proxyFlagReq(ctx context.Context, flagKey string, isAuthedU
 
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		// Unauth may only see public flags. Checked here since metadata is only known after eval.
-		if resp.StatusCode != http.StatusOK || isAuthedUser {
+		if isAuthedUser {
 			return nil
 		}
 
+		// Anything other than a decodable 200 with public metadata is answered as if the
+		// flag doesn't exist, so an unauthed caller can't use the upstream status or body
+		// to probe which private flags exist or read their evaluation errors.
+		if resp.StatusCode != http.StatusOK {
+			logger.Debug("Unauthed flag eval got non-200 upstream response, responding as not-found", "namespace", namespace, "key", flagKey, "status", resp.StatusCode)
+			return rewriteUnauthedFlagNotFound(resp, flagKey)
+		}
+
 		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
 		if err != nil {
 			logger.Error("Failed to read flag eval response", "key", flagKey, "error", err)
-			return err
+			return rewriteUnauthedFlagNotFound(resp, flagKey)
 		}
-		_ = resp.Body.Close()
 
 		var result goffmodel.OFREPEvaluateSuccessResponse
 		if err := json.Unmarshal(body, &result); err != nil {
 			logger.Error("Failed to decode flag eval response", "key", flagKey, "error", err)
-			return err
+			return rewriteUnauthedFlagNotFound(resp, flagKey)
 		}
 
 		if isPublic(result.Metadata) {
@@ -122,22 +144,8 @@ func (b *APIBuilder) proxyFlagReq(ctx context.Context, flagKey string, isAuthedU
 			return nil
 		}
 
-		// Not public -> respond as if the flag doesn't exist, so an unauthed
-		// caller can't use the 404-vs-401 distinction to probe which private
-		// flags exist.
 		logger.Debug("Unauthed request for non-public flag, responding as not-found", "namespace", namespace, "key", flagKey)
-		notFoundBody, err := json.Marshal(goffmodel.OFREPEvaluateErrorResponse{
-			OFREPCommonErrorResponse: goffmodel.OFREPCommonErrorResponse{
-				ErrorCode:    "FLAG_NOT_FOUND",
-				ErrorDetails: fmt.Sprintf("Flag %q was not found", flagKey),
-			},
-			Key: flagKey,
-		})
-		if err != nil {
-			return err
-		}
-		rewriteResponse(resp, http.StatusNotFound, notFoundBody, "application/json")
-		return nil
+		return rewriteUnauthedFlagNotFound(resp, flagKey)
 	}
 
 	proxy.ServeHTTP(w, r)
@@ -205,6 +213,41 @@ func withStackTag(ua, ns string) string {
 		return ua
 	}
 	return ua + " ns/" + ns
+}
+
+// rewriteUnauthedFlagNotFound replaces resp with the same FLAG_NOT_FOUND answer for every
+// hidden outcome. Upstream headers are dropped too, since they may differ per outcome.
+func rewriteUnauthedFlagNotFound(resp *http.Response, flagKey string) error {
+	notFoundBody, err := json.Marshal(goffmodel.OFREPEvaluateErrorResponse{
+		OFREPCommonErrorResponse: goffmodel.OFREPCommonErrorResponse{
+			ErrorCode:    "FLAG_NOT_FOUND",
+			ErrorDetails: fmt.Sprintf("Flag %q was not found", flagKey),
+		},
+		Key: flagKey,
+	})
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	resp.Header = http.Header{}
+	rewriteResponse(resp, http.StatusNotFound, notFoundBody, "application/json")
+	return nil
+}
+
+// rewriteUnauthedBulkError replaces resp with a fixed generic error that carries nothing
+// from the upstream response.
+func rewriteUnauthedBulkError(resp *http.Response) error {
+	errBody, err := json.Marshal(goffmodel.OFREPCommonErrorResponse{
+		ErrorCode:    "GENERAL",
+		ErrorDetails: "flag evaluation failed",
+	})
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	resp.Header = http.Header{}
+	rewriteResponse(resp, http.StatusInternalServerError, errBody, "application/json")
+	return nil
 }
 
 // rewriteResponse swaps a proxied response for a new one, so the reverse proxy
