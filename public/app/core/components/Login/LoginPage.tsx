@@ -1,5 +1,6 @@
 // Libraries
 import { css } from '@emotion/css';
+import { useEffect } from 'react';
 
 // Components
 import { type GrafanaTheme2, PageLayoutType } from '@grafana/data';
@@ -7,6 +8,7 @@ import { Trans, t } from '@grafana/i18n';
 import { config } from '@grafana/runtime';
 import { Alert, LinkButton, Stack, useStyles2 } from '@grafana/ui';
 import { Branding } from 'app/core/components/Branding/Branding';
+import { clearPreservedDashboardState } from 'app/features/dashboard-scene/utils/dashboardSessionState';
 
 import { ChangePassword } from '../ForgottenPassword/ChangePassword';
 import { Page } from '../Page/Page';
@@ -21,6 +23,11 @@ const LoginPage = () => {
   const styles = useStyles2(getStyles);
 
   document.title = Branding.AppTitle;
+
+  useEffect(() => {
+    // Logout and session expiry land here without clearing session storage for this tab.
+    clearPreservedDashboardState();
+  }, []);
 
   return (
     <Page layout={PageLayoutType.Custom}>
