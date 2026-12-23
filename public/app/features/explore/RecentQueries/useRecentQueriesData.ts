@@ -8,7 +8,7 @@ import { getRichHistory, getRichHistorySettings, updateStarredInRichHistory } fr
 import { SortOrder } from 'app/core/utils/richHistoryTypes';
 import { type RichHistoryQuery } from 'app/types/explore';
 
-import { getStoredFilterDefaults, storeFilterDefaults } from './filterDefaults';
+import { getFilterDefaultsOwner, getStoredFilterDefaults, storeFilterDefaults } from './filterDefaults';
 
 export type RecentQueriesFilterState = {
   searchQuery: string;
@@ -36,7 +36,8 @@ function defaultSortingOption(): SelectableValue<SortOrder> {
 }
 
 export function useRecentQueriesData(): UseRecentQueriesDataReturn {
-  const storedDefaults = useMemo(() => getStoredFilterDefaults<RecentQueriesFilterState>('recent'), []);
+  const [owner] = useState(getFilterDefaultsOwner);
+  const storedDefaults = useMemo(() => getStoredFilterDefaults<RecentQueriesFilterState>('recent', owner), [owner]);
 
   const [filters, setFiltersState] = useState<RecentQueriesFilterState>(() => {
     const base: RecentQueriesFilterState = {
@@ -69,7 +70,7 @@ export function useRecentQueriesData(): UseRecentQueriesDataReturn {
   useEffect(() => {
     return () => {
       if (filtersRef.current.rememberFilters) {
-        storeFilterDefaults('recent', filtersRef.current);
+        storeFilterDefaults('recent', filtersRef.current, owner);
       }
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -77,10 +78,10 @@ export function useRecentQueriesData(): UseRecentQueriesDataReturn {
   const prevRememberFiltersRef = useRef(false);
   useEffect(() => {
     if (!filters.rememberFilters && prevRememberFiltersRef.current) {
-      storeFilterDefaults('recent', {});
+      storeFilterDefaults('recent', {}, owner);
     }
     prevRememberFiltersRef.current = filters.rememberFilters;
-  }, [filters.rememberFilters]);
+  }, [filters.rememberFilters, owner]);
 
   const datasourceFiltersKey = useMemo(
     () => filters.datasourceFilters.slice().sort().join(','),

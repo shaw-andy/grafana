@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { SortOrder } from 'app/core/utils/richHistoryTypes';
 import { type RichHistoryQuery } from 'app/types/explore';
 
-import { getStoredFilterDefaults, storeFilterDefaults } from './filterDefaults';
+import { getFilterDefaultsOwner, getStoredFilterDefaults, storeFilterDefaults } from './filterDefaults';
 import { useRecentQueriesData } from './useRecentQueriesData';
 
 const { getRichHistory, getRichHistorySettings, updateStarredInRichHistory } =
@@ -16,6 +16,7 @@ jest.mock('app/core/utils/richHistory', () => ({
 }));
 
 jest.mock('./filterDefaults', () => ({
+  getFilterDefaultsOwner: jest.fn(),
   getStoredFilterDefaults: jest.fn(),
   storeFilterDefaults: jest.fn(),
 }));
@@ -31,6 +32,8 @@ const makeQuery = (overrides: Partial<RichHistoryQuery> = {}): RichHistoryQuery 
   ...overrides,
 });
 
+const OWNER = { userId: 7, orgId: 2 };
+
 const defaultSettings = { retentionPeriod: 14, starredTabAsFirstTab: false, activeDatasourcesOnly: false };
 
 const renderAndSettle = async () => {
@@ -45,6 +48,7 @@ describe('useRecentQueriesData', () => {
     (getRichHistorySettings as jest.Mock).mockResolvedValue(defaultSettings);
     (getRichHistory as jest.Mock).mockResolvedValue({ richHistory: [makeQuery()], total: 1 });
     (getStoredFilterDefaults as jest.Mock).mockReturnValue({});
+    (getFilterDefaultsOwner as jest.Mock).mockReturnValue(OWNER);
   });
 
   it('returns default filter state on first render', async () => {
@@ -259,14 +263,35 @@ describe('useRecentQueriesData', () => {
     const { result, unmount } = await renderAndSettle();
     await act(async () => result.current.setFilters({ rememberFilters: true }));
     unmount();
-    expect(storeFilterDefaults).toHaveBeenCalledWith('recent', expect.objectContaining({ rememberFilters: true }));
+    expect(storeFilterDefaults).toHaveBeenCalledWith(
+      'recent',
+      expect.objectContaining({ rememberFilters: true }),
+      OWNER
+    );
+  });
+
+  it('reads and writes stored defaults for the user who was signed in when the view opened', async () => {
+    const { result, rerender, unmount } = await renderAndSettle();
+    expect(getStoredFilterDefaults).toHaveBeenCalledWith('recent', OWNER);
+
+    (getFilterDefaultsOwner as jest.Mock).mockReturnValue({ userId: 8, orgId: 2 });
+    rerender();
+    await act(async () => result.current.setFilters({ rememberFilters: true, searchQuery: 'secret' }));
+    unmount();
+
+    expect(storeFilterDefaults).toHaveBeenCalledTimes(1);
+    expect(storeFilterDefaults).toHaveBeenCalledWith(
+      'recent',
+      expect.objectContaining({ searchQuery: 'secret' }),
+      OWNER
+    );
   });
 
   it('clears stored defaults when rememberFilters is turned off', async () => {
     const { result } = await renderAndSettle();
     await act(async () => result.current.setFilters({ rememberFilters: true }));
     await act(async () => result.current.setFilters({ rememberFilters: false }));
-    expect(storeFilterDefaults).toHaveBeenCalledWith('recent', {});
+    expect(storeFilterDefaults).toHaveBeenCalledWith('recent', {}, OWNER);
   });
 
   it('debounces search before fetching', async () => {
