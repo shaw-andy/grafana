@@ -9,15 +9,23 @@ import (
 	"strings"
 	"testing"
 
+	authlib "github.com/grafana/authlib/types"
+	"github.com/grafana/grafana-app-sdk/logging"
+	dashboard "github.com/grafana/grafana/apps/dashboard/pkg/apis/dashboard/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/apis/auth"
 	provisioningapi "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
+	"github.com/grafana/grafana/pkg/apimachinery/identity"
+	"github.com/grafana/grafana/pkg/apimachinery/utils"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/resources"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 )
 
 func TestCheckQuota(t *testing.T) {
@@ -677,4 +685,245 @@ func TestIsRawFileIntegration(t *testing.T) {
 			require.Equal(t, tt.expected, resources.IsRawFile(tt.path))
 		})
 	}
+}
+
+const (
+	otherFolderUID  = "other-team-folder"
+	otherManagerID  = "other-repo"
+	savedDashName   = "team-dash"
+	savedDashPath   = "restricted/team-dash.json"
+	moveSourcePath  = "allowed/source.json"
+	filesTestRepoID = "my-repo"
+)
+
+func TestFilesSave_AuthorizesStoredDashboardBeforeDryRun(t *testing.T) {
+	unmanaged := storedTeamDashboard(otherFolderUID, "")
+	managedByOther := storedTeamDashboard(otherFolderUID, otherManagerID)
+
+	ops := []struct {
+		name   string
+		method string
+		ref    string
+		move   bool
+		branch bool
+	}{
+		{name: "create", method: http.MethodPost},
+		{name: "update", method: http.MethodPut},
+		{name: "create on branch", method: http.MethodPost, ref: "feature-x", branch: true},
+		{name: "move", method: http.MethodPost, move: true},
+	}
+
+	for _, op := range ops {
+		t.Run(op.name, func(t *testing.T) {
+			messages := make([]string, 0, 3)
+			for _, stored := range []*unstructured.Unstructured{nil, unmanaged, managedByOther} {
+				res := saveFile(t, saveFileRequest{method: op.method, ref: op.ref, move: op.move, branch: op.branch, stored: stored})
+
+				require.Error(t, res.responder.err)
+				require.True(t, apierrors.IsForbidden(res.responder.err), "expected Forbidden, got %v", res.responder.err)
+				require.Empty(t, res.writes)
+				msg := res.responder.err.Error()
+				require.NotContains(t, msg, otherManagerID)
+				require.NotContains(t, msg, otherFolderUID)
+				require.NotContains(t, msg, "already exists")
+				messages = append(messages, msg)
+			}
+			require.Equal(t, messages[0], messages[1], "free and unmanaged names must be indistinguishable")
+			require.Equal(t, messages[0], messages[2], "free and foreign-managed names must be indistinguishable")
+		})
+	}
+
+	t.Run("destination allowed but stored dashboard folder denied", func(t *testing.T) {
+		for _, stored := range []*unstructured.Unstructured{unmanaged, managedByOther} {
+			res := saveFile(t, saveFileRequest{method: http.MethodPost, stored: stored, allowDestination: true})
+
+			require.True(t, apierrors.IsForbidden(res.responder.err), "expected Forbidden, got %v", res.responder.err)
+			require.Empty(t, res.writes)
+			require.NotContains(t, res.responder.err.Error(), otherManagerID)
+			require.NotContains(t, res.responder.err.Error(), "not managed")
+		}
+	})
+
+	t.Run("stored dashboard is looked up once and that object is written", func(t *testing.T) {
+		destFolder := resources.ParseFolder("restricted", filesTestRepoID).ID
+		res := saveFile(t, saveFileRequest{
+			method:           http.MethodPost,
+			stored:           storedTeamDashboard(destFolder, filesTestRepoID),
+			later:            managedByOther,
+			allowDestination: true,
+			syncDisabled:     true,
+		})
+
+		require.NoError(t, res.responder.err)
+		require.Equal(t, 1, res.client.gets)
+		require.Equal(t, []string{"create:" + savedDashPath}, res.writes)
+	})
+
+	t.Run("repository without write workflow does not look the name up", func(t *testing.T) {
+		res := saveFile(t, saveFileRequest{method: http.MethodPost, stored: managedByOther, readOnly: true})
+
+		require.Error(t, res.responder.err)
+		require.Empty(t, res.writes)
+		require.Zero(t, res.client.gets)
+	})
+}
+
+type saveFileRequest struct {
+	method           string
+	ref              string
+	move             bool
+	branch           bool
+	readOnly         bool
+	allowDestination bool
+	syncDisabled     bool
+	// stored is what the first provisioning-identity lookup of savedDashName
+	// returns (nil means the name is free); later is returned by any lookup after it.
+	stored *unstructured.Unstructured
+	later  *unstructured.Unstructured
+}
+
+type saveFileResult struct {
+	responder *fakeResponder
+	client    *dashboardLookupClient
+	writes    []string
+}
+
+func saveFile(t *testing.T, req saveFileRequest) saveFileResult {
+	t.Helper()
+
+	cfg := &provisioningapi.Repository{
+		ObjectMeta: metav1.ObjectMeta{Name: filesTestRepoID, Namespace: "default"},
+		Spec: provisioningapi.RepositorySpec{
+			Type:      provisioningapi.LocalRepositoryType,
+			Workflows: []provisioningapi.Workflow{provisioningapi.WriteWorkflow},
+			Sync:      provisioningapi.SyncOptions{Target: provisioningapi.SyncTargetTypeFolder, Enabled: !req.syncDisabled},
+		},
+	}
+	if req.branch {
+		cfg.Spec.Type = provisioningapi.GitHubRepositoryType
+		cfg.Spec.Workflows = []provisioningapi.Workflow{provisioningapi.BranchWorkflow}
+		cfg.Spec.GitHub = &provisioningapi.GitHubRepositoryConfig{Branch: "main"}
+	}
+	if req.readOnly {
+		cfg.Spec.Workflows = nil
+	}
+
+	var writes []string
+	rw := repository.NewMockReaderWriter(t)
+	rw.EXPECT().Config().Return(cfg).Maybe()
+	rw.EXPECT().Read(mock.Anything, moveSourcePath, "").
+		Return(&repository.FileInfo{Path: moveSourcePath, Data: []byte(dashboardYAML("source-dash"))}, nil).Maybe()
+	rw.EXPECT().Create(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, path, _ string, _ []byte, _ string) error {
+			writes = append(writes, "create:"+path)
+			return nil
+		}).Maybe()
+	rw.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, path, _ string, _ []byte, _ string) error {
+			writes = append(writes, "update:"+path)
+			return nil
+		}).Maybe()
+	rw.EXPECT().Delete(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, path, _, _ string) error {
+			writes = append(writes, "delete:"+path)
+			return nil
+		}).Maybe()
+	rw.EXPECT().Move(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, from, to, _, _ string) error {
+			writes = append(writes, "move:"+from+"->"+to)
+			return nil
+		}).Maybe()
+
+	client := &dashboardLookupClient{stored: req.stored, later: req.later}
+	clients := resources.NewMockResourceClients(t)
+	clients.EXPECT().ForKind(mock.Anything, mock.Anything).
+		Return(client, dashboard.DashboardResourceInfo.GroupVersionResource(), nil).Maybe()
+	clients.EXPECT().SupportedResources().Return(resources.SupportedProvisioningResources).Maybe()
+	clients.EXPECT().Folder(mock.Anything).Return(client, resources.FolderKind, nil).Maybe()
+	factory := resources.NewMockClientFactory(t)
+	factory.EXPECT().Clients(mock.Anything, "default").Return(clients, nil).Maybe()
+
+	destFolder := resources.ParseFolder("restricted", filesTestRepoID).ID
+	sourceFolder := resources.ParseFolder("allowed", filesTestRepoID).ID
+	access := auth.NewMockAccessChecker(t)
+	access.EXPECT().Check(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, check authlib.CheckRequest, folder string) error {
+			if folder == sourceFolder || (req.allowDestination && folder == destFolder) {
+				return nil
+			}
+			return apierrors.NewForbidden(schema.GroupResource{Group: check.Group, Resource: check.Resource}, check.Name, errors.New("permission denied"))
+		}).Maybe()
+
+	connector := NewFilesConnector(&fakeRepoGetter{repo: rw}, resources.NewParserFactory(factory, false), factory, access, false, 0)
+
+	target := "/" + filesTestRepoID + "/files/" + savedDashPath + "?"
+	if req.ref != "" {
+		target += "ref=" + req.ref + "&"
+	}
+	if req.move {
+		target += "originalPath=" + moveSourcePath
+	}
+	httpReq := httptest.NewRequest(req.method, target, strings.NewReader(dashboardYAML(savedDashName)))
+	httpReq = httpReq.WithContext(identity.WithRequester(httpReq.Context(), &identity.StaticRequester{
+		Type:      authlib.TypeUser,
+		UserUID:   "viewer",
+		OrgID:     1,
+		OrgRole:   identity.RoleViewer,
+		Namespace: "default",
+	}))
+
+	responder := &fakeResponder{}
+	connector.handleRequest(httpReq.Context(), filesTestRepoID, httpReq, responder, logging.DefaultLogger)
+	return saveFileResult{responder: responder, client: client, writes: writes}
+}
+
+func dashboardYAML(name string) string {
+	return "apiVersion: dashboard.grafana.app/v0alpha1\nkind: Dashboard\nmetadata:\n  name: " + name + "\nspec:\n  title: Test\n"
+}
+
+func storedTeamDashboard(folder, manager string) *unstructured.Unstructured {
+	annotations := map[string]any{utils.AnnoKeyFolder: folder}
+	if manager != "" {
+		annotations[utils.AnnoKeyManagerKind] = string(utils.ManagerKindRepo)
+		annotations[utils.AnnoKeyManagerIdentity] = manager
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": dashboard.APIVERSION,
+		"kind":       "Dashboard",
+		"metadata":   map[string]any{"name": savedDashName, "namespace": "default", "annotations": annotations},
+		"spec":       map[string]any{"title": "Stored"},
+	}}
+}
+
+// dashboardLookupClient serves savedDashName only to the provisioning identity,
+// which can read every dashboard; requests for any other name get NotFound.
+type dashboardLookupClient struct {
+	dynamic.ResourceInterface
+	stored *unstructured.Unstructured
+	later  *unstructured.Unstructured
+	gets   int
+}
+
+func (c *dashboardLookupClient) Get(ctx context.Context, name string, _ metav1.GetOptions, _ ...string) (*unstructured.Unstructured, error) {
+	c.gets++
+	requester, err := identity.GetRequester(ctx)
+	if err != nil || !identity.IsProvisioningServiceIdentity(requester) || name != savedDashName {
+		return nil, apierrors.NewNotFound(dashboard.DashboardResourceInfo.GroupResource(), name)
+	}
+	obj := c.stored
+	if c.gets > 1 && c.later != nil {
+		obj = c.later
+	}
+	if obj == nil {
+		return nil, apierrors.NewNotFound(dashboard.DashboardResourceInfo.GroupResource(), name)
+	}
+	return obj.DeepCopy(), nil
+}
+
+func (c *dashboardLookupClient) Create(_ context.Context, obj *unstructured.Unstructured, _ metav1.CreateOptions, _ ...string) (*unstructured.Unstructured, error) {
+	return obj.DeepCopy(), nil
+}
+
+func (c *dashboardLookupClient) Update(_ context.Context, obj *unstructured.Unstructured, _ metav1.UpdateOptions, _ ...string) (*unstructured.Unstructured, error) {
+	return obj.DeepCopy(), nil
 }

@@ -165,6 +165,10 @@ type ParsedResource struct {
 
 	// If we got some Errors
 	Errors []string
+
+	// existingLoaded is set once LoadExisting has bound Existing. DryRun and Run
+	// then act on that object instead of looking the name up again.
+	existingLoaded bool
 }
 
 func (r *parser) Parse(ctx context.Context, info *repository.FileInfo) (parsed *ParsedResource, err error) {
@@ -326,6 +330,48 @@ func (f *ParsedResource) ExistingFolder() string {
 	return meta.GetFolder()
 }
 
+// LoadExisting reads the stored object with the same name using the provisioning
+// identity and binds it as Existing. Callers must authorize against the bound
+// object before anything derived from it (dry run, ownership checks) can reach
+// the requester, because the provisioning identity can read every resource.
+// Later DryRun and Run calls reuse the bound object, so the object that was
+// authorized is the one that gets written.
+func (f *ParsedResource) LoadExisting(ctx context.Context) error {
+	if f.existingLoaded || f.DryRunResponse != nil {
+		return nil
+	}
+
+	// FIXME: remove this check once we have better unit tests
+	if f.Client == nil {
+		return fmt.Errorf("no client configured")
+	}
+
+	ctx, _, err := identity.WithProvisioningIdentity(ctx, f.Obj.GetNamespace())
+	if err != nil {
+		return err
+	}
+
+	existing, err := f.Client.Get(ctx, f.Obj.GetName(), metav1.GetOptions{})
+	switch {
+	case err == nil:
+		f.Existing = existing
+	case apierrors.IsNotFound(err):
+		f.Existing = nil
+	default:
+		return fmt.Errorf("get existing resource: %w", err)
+	}
+	f.existingLoaded = true
+
+	if f.Action != provisioning.ResourceActionDelete {
+		if f.Existing == nil {
+			f.Action = provisioning.ResourceActionCreate
+		} else {
+			f.Action = provisioning.ResourceActionUpdate
+		}
+	}
+	return nil
+}
+
 func (f *ParsedResource) DryRun(ctx context.Context) error {
 	if f.DryRunResponse != nil {
 		return nil // this already ran (and helpful for testing)
@@ -350,13 +396,19 @@ func (f *ParsedResource) DryRun(ctx context.Context) error {
 	// Handle deletion action separately
 	if f.Action == provisioning.ResourceActionDelete {
 		// For delete, we need the existing resource to validate deletion
-		f.Existing, err = f.Client.Get(ctx, f.Obj.GetName(), metav1.GetOptions{})
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				// Resource doesn't exist, nothing to delete - this is fine for dry run
+		if f.existingLoaded {
+			if f.Existing == nil {
 				return nil
 			}
-			return fmt.Errorf("failed to get existing resource for delete dry run: %w", err)
+		} else {
+			f.Existing, err = f.Client.Get(ctx, f.Obj.GetName(), metav1.GetOptions{})
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					// Resource doesn't exist, nothing to delete - this is fine for dry run
+					return nil
+				}
+				return fmt.Errorf("failed to get existing resource for delete dry run: %w", err)
+			}
 		}
 
 		// Check for ownership conflicts
@@ -376,7 +428,9 @@ func (f *ParsedResource) DryRun(ctx context.Context) error {
 
 	// FIXME: shouldn't we check for the specific error?
 	// Dry run CREATE or UPDATE
-	f.Existing, _ = f.Client.Get(ctx, f.Obj.GetName(), metav1.GetOptions{})
+	if !f.existingLoaded {
+		f.Existing, _ = f.Client.Get(ctx, f.Obj.GetName(), metav1.GetOptions{})
+	}
 
 	// Check for ownership conflicts after fetching existing resource
 	requestingManager := utils.ManagerProperties{
@@ -443,53 +497,12 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 	actionsCtx, actionsSpan := tracing.Start(ctx, "provisioning.resources.run_resource.actions")
 	defer actionsSpan.End()
 
-	// Handle deletion action
 	if f.Action == provisioning.ResourceActionDelete {
-		deleteCtx, deleteSpan := tracing.Start(actionsCtx, "provisioning.resources.run_resource.delete")
-		deleteSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
-
-		// If we don't have existing resource from DryRun, fetch it now
-		if f.DryRunResponse == nil {
-			f.Existing, err = f.Client.Get(deleteCtx, f.Obj.GetName(), metav1.GetOptions{})
-			if err != nil {
-				deleteSpan.RecordError(err)
-				if apierrors.IsNotFound(err) {
-					// Resource doesn't exist, nothing to delete - this is fine
-					deleteSpan.End()
-					return nil
-				}
-				deleteSpan.End()
-				return fmt.Errorf("failed to get existing resource for delete: %w", err)
-			}
-		}
-
-		// Check ownership with the existing resource
-		if err := CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), requestingManager); err != nil {
-			deleteSpan.RecordError(err)
-			deleteSpan.End()
-			return err
-		}
-
-		// Perform the actual delete
-		err = f.Client.Delete(deleteCtx, f.Obj.GetName(), metav1.DeleteOptions{})
-		if apierrors.IsNotFound(err) {
-			err = nil // ignorable - resource was already deleted
-		}
-		if err != nil {
-			deleteSpan.RecordError(err)
-		}
-
-		// Set the deleted resource as the result
-		if err == nil && f.Existing != nil {
-			f.Upsert = f.Existing.DeepCopy()
-		}
-
-		deleteSpan.End()
-		return err
+		return f.runDelete(ctx, actionsCtx, requestingManager)
 	}
 
 	// If we don't have existing resource from DryRun, fetch it now
-	if f.DryRunResponse == nil {
+	if !f.existingBound() {
 		f.Existing, _ = f.Client.Get(actionsCtx, f.Obj.GetName(), metav1.GetOptions{})
 	}
 
@@ -499,7 +512,7 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 	}
 
 	// If we have already tried loading existing, start with create
-	if f.DryRunResponse != nil && f.Existing == nil {
+	if f.existingBound() && f.Existing == nil {
 		f.Action = provisioning.ResourceActionCreate
 		createCtx, createSpan := tracing.Start(actionsCtx, "provisioning.resources.run_resource.create")
 		createSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
@@ -517,7 +530,9 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		// Only fall through to Update when the resource was already created.
 		// For validation, permission, or any other non-conflict errors, return immediately.
 		// Retrying with a different HTTP method won't help.
-		if !apierrors.IsAlreadyExists(err) {
+		// A bound lookup found no object, so whatever holds the name now was never
+		// authorized and must not be overwritten.
+		if !apierrors.IsAlreadyExists(err) || f.existingLoaded {
 			return err
 		}
 	}
@@ -574,6 +589,62 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		}
 		fallbackCreateSpan.End()
 	}
+	return err
+}
+
+// existingBound reports whether DryRun or LoadExisting already resolved Existing,
+// so Run must act on that object instead of looking the name up again.
+func (f *ParsedResource) existingBound() bool {
+	return f.DryRunResponse != nil || f.existingLoaded
+}
+
+func (f *ParsedResource) runDelete(ctx, actionsCtx context.Context, requestingManager utils.ManagerProperties) error {
+	deleteCtx, deleteSpan := tracing.Start(actionsCtx, "provisioning.resources.run_resource.delete")
+	deleteSpan.SetAttributes(attribute.String("resource.name", f.Obj.GetName()))
+
+	if f.existingLoaded && f.Existing == nil {
+		deleteSpan.End()
+		return nil
+	}
+
+	// If we don't have existing resource from DryRun, fetch it now
+	if !f.existingBound() {
+		var err error
+		f.Existing, err = f.Client.Get(deleteCtx, f.Obj.GetName(), metav1.GetOptions{})
+		if err != nil {
+			deleteSpan.RecordError(err)
+			if apierrors.IsNotFound(err) {
+				// Resource doesn't exist, nothing to delete - this is fine
+				deleteSpan.End()
+				return nil
+			}
+			deleteSpan.End()
+			return fmt.Errorf("failed to get existing resource for delete: %w", err)
+		}
+	}
+
+	// Check ownership with the existing resource
+	if err := CheckResourceOwnership(ctx, f.Existing, f.Obj.GetName(), requestingManager); err != nil {
+		deleteSpan.RecordError(err)
+		deleteSpan.End()
+		return err
+	}
+
+	// Perform the actual delete
+	err := f.Client.Delete(deleteCtx, f.Obj.GetName(), metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		err = nil // ignorable - resource was already deleted
+	}
+	if err != nil {
+		deleteSpan.RecordError(err)
+	}
+
+	// Set the deleted resource as the result
+	if err == nil && f.Existing != nil {
+		f.Upsert = f.Existing.DeepCopy()
+	}
+
+	deleteSpan.End()
 	return err
 }
 
