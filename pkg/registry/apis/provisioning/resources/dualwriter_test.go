@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
+	authlib "github.com/grafana/authlib/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -18,7 +21,9 @@ import (
 	"github.com/grafana/grafana/apps/provisioning/pkg/apis/auth"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
+	"github.com/grafana/grafana/apps/provisioning/pkg/repository/local"
 	"github.com/grafana/grafana/apps/provisioning/pkg/safepath"
+	"github.com/grafana/grafana/pkg/apimachinery/utils"
 )
 
 func TestGetPathType(t *testing.T) {
@@ -323,6 +328,7 @@ func TestCreateFolder(t *testing.T) {
 				rw := repository.NewMockReaderWriter(t)
 				rw.On("Config").Return(config)
 				rw.On("Read", mock.Anything, "newfolder/_folder.json", "").Return(nil, repository.ErrFileNotFound)
+				rw.On("Read", mock.Anything, "newfolder/", "").Return(nil, repository.ErrFileNotFound)
 				var capturedUID string
 				rw.On("Create", mock.Anything, "newfolder/_folder.json", "", mock.MatchedBy(func(b []byte) bool {
 					var res folders.Folder
@@ -412,6 +418,7 @@ func TestCreateFolder(t *testing.T) {
 				config := newTestRepoConfig("test-repo")
 				rw.On("Config").Return(config)
 				rw.On("Read", mock.Anything, "newfolder/_folder.json", "").Return(nil, repository.ErrFileNotFound)
+				rw.On("Read", mock.Anything, "newfolder/", "").Return(nil, repository.ErrFileNotFound)
 				rw.On("Create", mock.Anything, "newfolder/_folder.json", "", mock.Anything, "").Return(fmt.Errorf("repo error"))
 				accessMock := auth.NewMockAccessChecker(t)
 				accessMock.On("Check", mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -472,6 +479,8 @@ func TestCreateFolder(t *testing.T) {
 				rw.On("Read", mock.Anything, "newfolder/_folder.json", "new-branch").Return(nil, repository.ErrRefNotFound)
 				// Fallback read targets the configured branch → file not found either
 				rw.On("Read", mock.Anything, "newfolder/_folder.json", "").Return(nil, repository.ErrFileNotFound)
+				rw.On("Read", mock.Anything, "newfolder/", "new-branch").Return(nil, repository.ErrRefNotFound)
+				rw.On("Read", mock.Anything, "newfolder/", "").Return(nil, repository.ErrFileNotFound)
 				rw.On("Create", mock.Anything, "newfolder/_folder.json", "new-branch", mock.MatchedBy(func(b []byte) bool {
 					var res folders.Folder
 					if err := json.Unmarshal(b, &res); err != nil {
@@ -517,6 +526,8 @@ func TestCreateFolder(t *testing.T) {
 				// Child (leaf): branch doesn't exist → fallback → not found → create
 				rw.On("Read", mock.Anything, "parent/child/_folder.json", "new-branch").Return(nil, repository.ErrRefNotFound)
 				rw.On("Read", mock.Anything, "parent/child/_folder.json", "").Return(nil, repository.ErrFileNotFound)
+				rw.On("Read", mock.Anything, "parent/child/", "new-branch").Return(nil, repository.ErrRefNotFound)
+				rw.On("Read", mock.Anything, "parent/child/", "").Return(nil, repository.ErrFileNotFound)
 				rw.On("Create", mock.Anything, "parent/child/_folder.json", "new-branch", mock.MatchedBy(func(b []byte) bool {
 					var f folders.Folder
 					return json.Unmarshal(b, &f) == nil && f.Name != "" && f.Spec.Title == "child"
@@ -650,6 +661,7 @@ func TestCreateFolder(t *testing.T) {
 				rw := repository.NewMockReaderWriter(t)
 				rw.On("Config").Return(config)
 				rw.On("Read", mock.Anything, "newfolder/_folder.json", "").Return(nil, repository.ErrFileNotFound)
+				rw.On("Read", mock.Anything, "newfolder/", "").Return(nil, repository.ErrFileNotFound)
 				rw.On("Create", mock.Anything, "newfolder/_folder.json", "", mock.Anything, "").Return(nil)
 				accessMock := auth.NewMockAccessChecker(t)
 				accessMock.On("Check", mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -682,6 +694,7 @@ func TestCreateFolder(t *testing.T) {
 				rw := repository.NewMockReaderWriter(t)
 				rw.On("Config").Return(config)
 				rw.On("Read", mock.Anything, "newfolder/_folder.json", "").Return(nil, repository.ErrFileNotFound)
+				rw.On("Read", mock.Anything, "newfolder/", "").Return(nil, repository.ErrFileNotFound)
 				rw.On("Create", mock.Anything, "newfolder/_folder.json", "", mock.Anything, "").Return(nil)
 				accessMock := auth.NewMockAccessChecker(t)
 				accessMock.On("Check", mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -927,6 +940,7 @@ func TestCreateFolder_Nested_FolderMetadata(t *testing.T) {
 
 		// Parent: not found → create
 		rw.On("Read", mock.Anything, "parent/_folder.json", "").Return(nil, repository.ErrFileNotFound)
+		rw.On("Read", mock.Anything, "parent/", "").Return(nil, repository.ErrFileNotFound)
 		rw.On("Create", mock.Anything, "parent/_folder.json", "", mock.MatchedBy(func(b []byte) bool {
 			var f folders.Folder
 			return json.Unmarshal(b, &f) == nil && f.Name != "" && f.Spec.Title == "parent"
@@ -963,6 +977,7 @@ func TestCreateFolder_Nested_FolderMetadata(t *testing.T) {
 
 		// Child: not found → create
 		rw.On("Read", mock.Anything, "parent/child/_folder.json", "").Return(nil, repository.ErrFileNotFound)
+		rw.On("Read", mock.Anything, "parent/child/", "").Return(nil, repository.ErrFileNotFound)
 		rw.On("Create", mock.Anything, "parent/child/_folder.json", "", mock.MatchedBy(func(b []byte) bool {
 			var f folders.Folder
 			return json.Unmarshal(b, &f) == nil && f.Name != "" && f.Spec.Title == "child"
@@ -977,6 +992,118 @@ func TestCreateFolder_Nested_FolderMetadata(t *testing.T) {
 		rw.AssertExpectations(t)
 		rw.AssertNotCalled(t, "Create", mock.Anything, "parent/_folder.json",
 			mock.Anything, mock.Anything, mock.Anything)
+	})
+}
+
+// Directories without _folder.json resolve to their path-derived folder ID, which
+// is the Grafana folder their permissions live on. Creating a folder beneath them
+// must not assign them a new ID.
+func TestCreateFolder_ExistingDirectoriesKeepFolderID(t *testing.T) {
+	const repoName = "test-repo"
+
+	setup := func(t *testing.T, target provisioning.SyncTargetType, allowCreateIn string) (*DualReadWriter, *FolderManager, *fakeDynamicResourceClient, string) {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "team", "shared"), 0o750))
+
+		config := newSyncEnabledConfig(repoName)
+		config.Spec.Sync.Target = target
+		config.Spec.Local = &provisioning.LocalRepositoryConfig{Path: dir}
+		repo := local.NewRepository(config, &local.LocalFolderResolver{PermittedPrefixes: []string{dir}, HomePath: dir}, nil)
+
+		grafanaFolders := map[string]*unstructured.Unstructured{}
+		client := &fakeDynamicResourceClient{
+			getFn: func(name string) (*unstructured.Unstructured, error) {
+				if obj, ok := grafanaFolders[name]; ok {
+					return obj, nil
+				}
+				return nil, apierrors.NewNotFound(FolderResource.GroupResource(), name)
+			},
+			createFn: func(obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+				grafanaFolders[obj.GetName()] = obj
+				return obj, nil
+			},
+		}
+		for _, existing := range []Folder{ParseFolder("team", repoName), ParseFolder("team/shared", repoName)} {
+			obj := &unstructured.Unstructured{}
+			obj.SetName(existing.ID)
+			obj.SetAnnotations(map[string]string{utils.AnnoKeyManagerIdentity: repoName})
+			grafanaFolders[existing.ID] = obj
+		}
+
+		accessMock := auth.NewMockAccessChecker(t)
+		accessMock.On("Check", mock.Anything, mock.MatchedBy(func(req authlib.CheckRequest) bool {
+			return req.Verb == utils.VerbCreate && req.Name == allowCreateIn
+		}), mock.Anything).Return(nil).Maybe()
+		accessMock.On("Check", mock.Anything, mock.Anything, mock.Anything).Return(fmt.Errorf("denied")).Maybe()
+
+		fm := NewFolderManager(repo, client, NewEmptyFolderTree(), FolderKind, WithFolderMetadataEnabled(true))
+		dw := NewDualReadWriter(repo, nil, fm, NewAuthorizer(config, repo, accessMock, authTestClients(t), true), true)
+		return dw, fm, client, dir
+	}
+
+	for _, tc := range []struct {
+		name         string
+		target       provisioning.SyncTargetType
+		path         string
+		parentPath   string
+		existingDirs []string
+	}{
+		{name: "instance target", target: provisioning.SyncTargetTypeFolderless, path: "team/child/", parentPath: "team", existingDirs: []string{"team"}},
+		{name: "folder target", target: provisioning.SyncTargetTypeFolder, path: "team/child/", parentPath: "team", existingDirs: []string{"team"}},
+		{name: "nested existing ancestors", target: provisioning.SyncTargetTypeFolderless, path: "team/shared/child/", parentPath: "team/shared", existingDirs: []string{"team", "team/shared"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			parentID := ParseFolder(tc.parentPath, repoName).ID
+			dw, fm, client, dir := setup(t, tc.target, parentID)
+
+			_, err := dw.CreateFolder(ctx, DualWriteOptions{Path: tc.path})
+			require.NoError(t, err)
+
+			for _, existing := range tc.existingDirs {
+				_, statErr := os.Stat(filepath.Join(dir, existing, "_folder.json"))
+				require.ErrorIs(t, statErr, os.ErrNotExist, "metadata written for existing directory %q", existing)
+
+				id, err := fm.EnsureFolderPathExist(ctx, existing+"/dashboard.json", "")
+				require.NoError(t, err)
+				require.Equal(t, ParseFolder(existing, repoName).ID, id)
+			}
+
+			leaf, _, err := ReadFolderMetadata(ctx, fm.repo, tc.path, "")
+			require.NoError(t, err)
+			require.Equal(t, []string{leaf.Name}, client.createCalls, "only the new folder is created in Grafana")
+
+			created, err := client.Get(ctx, leaf.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			meta, err := utils.MetaAccessor(created)
+			require.NoError(t, err)
+			require.Equal(t, parentID, meta.GetFolder())
+			require.Empty(t, meta.GetAnnotation(utils.AnnoKeyGrantPermissions))
+		})
+	}
+
+	t.Run("existing leaf directory returns AlreadyExists", func(t *testing.T) {
+		dw, _, client, dir := setup(t, provisioning.SyncTargetTypeFolderless, ParseFolder("team", repoName).ID)
+
+		_, err := dw.CreateFolder(context.Background(), DualWriteOptions{Path: "team/shared/"})
+		require.True(t, apierrors.IsAlreadyExists(err), "expected AlreadyExists, got: %v", err)
+
+		_, statErr := os.Stat(filepath.Join(dir, "team", "shared", "_folder.json"))
+		require.ErrorIs(t, statErr, os.ErrNotExist)
+		require.Empty(t, client.createCalls)
+	})
+
+	t.Run("new ancestor requires create permission where it attaches", func(t *testing.T) {
+		// Create is allowed on the new ancestor's would-be ID but not at the root it attaches to.
+		dw, _, client, dir := setup(t, provisioning.SyncTargetTypeFolderless, ParseFolder("other", repoName).ID)
+
+		_, err := dw.CreateFolder(context.Background(), DualWriteOptions{Path: "other/child/"})
+		require.Error(t, err)
+
+		_, statErr := os.Stat(filepath.Join(dir, "other"))
+		require.ErrorIs(t, statErr, os.ErrNotExist)
+		require.Empty(t, client.createCalls)
 	})
 }
 
