@@ -37,6 +37,10 @@ func (s *ServiceImpl) ValidateDashboardExists(ctx context.Context, orgId int64, 
 }
 
 func (s *ServiceImpl) CreateDashboardSnapshot(ctx context.Context, cmd *dashboardsnapshots.CreateDashboardSnapshotCommand) (*dashboardsnapshots.DashboardSnapshot, error) {
+	if cmd.Dashboard != nil {
+		dashboardsnapshots.RemovePanelTransformations(cmd.Dashboard.Object)
+	}
+
 	marshalledData, err := cmd.Dashboard.MarshalJSON()
 	if err != nil {
 		return nil, err
@@ -70,6 +74,13 @@ func (s *ServiceImpl) GetDashboardSnapshot(ctx context.Context, query *dashboard
 		}
 
 		queryResult.Dashboard = dashboard
+	}
+
+	// Snapshots stored before transformations were removed at creation time may still hold them.
+	if queryResult != nil && queryResult.Dashboard != nil {
+		if dashboard, err := queryResult.Dashboard.Map(); err == nil {
+			dashboardsnapshots.RemovePanelTransformations(dashboard)
+		}
 	}
 
 	return queryResult, err

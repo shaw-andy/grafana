@@ -326,6 +326,8 @@ func GetRoutes(options dashv0.SnapshotSharingOptions, accessControl ac.AccessCon
 					cmd.OrgID = signedInUser.GetOrgID()
 					cmd.UserID, _ = identity.UserIdentifier(signedInUser.GetID())
 
+					dashboardsnapshots.RemovePanelTransformations(cmd.Dashboard.Object)
+
 					var snapshotURL string
 
 					if cmd.External {

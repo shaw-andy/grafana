@@ -229,6 +229,10 @@ func createExternalDashboardSnapshot(cmd CreateDashboardSnapshotCommand, externa
 		name = "Unnamed snapshot"
 	}
 
+	if cmd.Dashboard != nil {
+		RemovePanelTransformations(cmd.Dashboard.Object)
+	}
+
 	message := map[string]any{
 		"name":      name,
 		"expires":   cmd.Expires,
