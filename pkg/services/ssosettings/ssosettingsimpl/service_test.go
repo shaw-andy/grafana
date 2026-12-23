@@ -2316,6 +2316,67 @@ func TestRemoveSecrets(t *testing.T) {
 	require.Equal(t, "*********", settingsWithRedactedSecrets["config"].(map[string]any)["servers"].([]any)[0].(map[string]any)["bind_password"])
 }
 
+func TestRemoveSecrets_RedactsURLUserinfo(t *testing.T) {
+	settings := map[string]any{
+		"token_url":            "https://user:placeholder-password@idp.example/token",
+		"api_url":              "HTTPS://placeholder-token@idp.example/api",
+		"auth_url":             "//user:placeholder-password@idp.example/auth",
+		"login_url":            `https:\\user:placeholder-password@idp.example/login`,
+		"logout_url":           "https:user:placeholder-password@idp.example/logout",
+		"teams_url":            "https://user:p@ss:placeholder-password@idp.example/teams?next=https://other.example",
+		"jwk_set_url":          "https://a:placeholder-password-1@one.example, https://b:placeholder-password-2@two.example",
+		"signout_redirect_url": "https://idp.example/logout?redirect=https://grafana.example",
+		"role_attribute_path":  "contains(groups[*], 'admin@example.com') && 'Admin' || 'Viewer'",
+		"allowed_domains":      []string{"https://user:placeholder-password@idp.example"},
+		"config": map[string]any{
+			"servers": []any{
+				map[string]any{
+					"host": "ldaps://user:placeholder-password@ldap.example:636",
+				},
+			},
+		},
+	}
+	original := deepCopyMap(settings)
+
+	redacted := removeSecrets(settings)
+
+	require.Equal(t, original, settings)
+	require.Equal(t, "https://*********@idp.example/token", redacted["token_url"])
+	require.Equal(t, "HTTPS://*********@idp.example/api", redacted["api_url"])
+	require.Equal(t, "//*********@idp.example/auth", redacted["auth_url"])
+	require.Equal(t, `https:\\*********@idp.example/login`, redacted["login_url"])
+	require.Equal(t, "https:*********@idp.example/logout", redacted["logout_url"])
+	require.Equal(t, "https://*********@idp.example/teams?next=https://other.example", redacted["teams_url"])
+	require.Equal(t, "https://*********@one.example, https://*********@two.example", redacted["jwk_set_url"])
+	require.Equal(t, settings["signout_redirect_url"], redacted["signout_redirect_url"])
+	require.Equal(t, settings["role_attribute_path"], redacted["role_attribute_path"])
+	require.Equal(t, []string{"https://*********@idp.example"}, redacted["allowed_domains"])
+	require.Equal(t, "ldaps://*********@ldap.example:636", redacted["config"].(map[string]any)["servers"].([]any)[0].(map[string]any)["host"])
+	require.NotContains(t, fmt.Sprintf("%v", redacted), "placeholder-password")
+	require.NotContains(t, fmt.Sprintf("%v", redacted), "placeholder-token")
+}
+
+func TestMergeSecrets_KeepsStoredURLWhenRedactedValueIsSentBack(t *testing.T) {
+	stored := map[string]any{
+		"token_url": "https://user:placeholder-password@idp.example/token",
+		"api_url":   "https://user:placeholder-password@idp.example/api",
+		"config": map[string]any{
+			"servers": []any{
+				map[string]any{"host": "ldaps://user:placeholder-password@ldap.example"},
+			},
+		},
+	}
+	incoming := removeSecrets(stored)
+	incoming["api_url"] = "https://idp.example/api"
+
+	merged, err := mergeSecrets(incoming, stored)
+	require.NoError(t, err)
+
+	require.Equal(t, stored["token_url"], merged["token_url"])
+	require.Equal(t, "https://idp.example/api", merged["api_url"])
+	require.Equal(t, "ldaps://user:placeholder-password@ldap.example", merged["config"].(map[string]any)["servers"].([]any)[0].(map[string]any)["host"])
+}
+
 func TestService_DoReload(t *testing.T) {
 	t.Parallel()
 

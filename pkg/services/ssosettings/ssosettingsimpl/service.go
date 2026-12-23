@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -708,10 +709,51 @@ func (s *Service) isProviderConfigurable(provider string) bool {
 	return ok && enabled
 }
 
-// removeSecrets removes all the secrets from the map and replaces them with a redacted password
-// and returns a new map
+// urlUserinfoPattern matches the scheme and userinfo of every URL inside a string, including
+// lists of URLs, without touching the rest of the value. Userinfo ends at the last '@' before
+// the path, query or fragment starts, which is how net/url splits the authority. Browsers also
+// read userinfo from special schemes written with backslashes or without slashes.
+var urlUserinfoPattern = regexp.MustCompile(`((?i:https?|wss?|ftp):[/\\]*|(?:[A-Za-z][A-Za-z0-9+.\-]*:)?[/\\]{2})[^/\\?#\s]*@`)
+
+// redactURLUserinfo replaces the userinfo of any URL in the value, because a URL can carry a
+// credential in a field whose name does not look like a secret.
+func redactURLUserinfo(value string) string {
+	if !strings.Contains(value, "@") {
+		return value
+	}
+	return urlUserinfoPattern.ReplaceAllString(value, "${1}"+setting.RedactedPassword+"@")
+}
+
+func redactURLUserinfoInValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return redactURLUserinfo(v)
+	case map[string]any:
+		for k, item := range v {
+			v[k] = redactURLUserinfoInValue(item)
+		}
+		return v
+	case []any:
+		for i, item := range v {
+			v[i] = redactURLUserinfoInValue(item)
+		}
+		return v
+	case []string:
+		redacted := make([]string, len(v))
+		for i, item := range v {
+			redacted[i] = redactURLUserinfo(item)
+		}
+		return redacted
+	default:
+		return value
+	}
+}
+
+// removeSecrets removes all the secrets from the map and replaces them with a redacted password,
+// redacts the userinfo of URLs in any value, and returns a new map
 func removeSecrets(settings map[string]any) map[string]any {
 	result := deepCopyMap(settings)
+	redactURLUserinfoInValue(result)
 	configs := getConfigMaps(result)
 
 	for _, config := range configs {
@@ -800,6 +842,18 @@ func mergeSecrets(settings map[string]any, storedSettings map[string]any) (map[s
 				if !isNewSecretValue(strValue) && len(storedConfigs) > i {
 					config[k] = storedConfigs[i][k] // use the currently stored value
 				}
+				continue
+			}
+
+			// Reads return URLs with their userinfo redacted. When that redacted value is sent back
+			// unchanged, keep the stored URL instead of overwriting its credential with the placeholder.
+			strValue, ok := v.(string)
+			if !ok || len(storedConfigs) <= i {
+				continue
+			}
+			storedValue, ok := storedConfigs[i][k].(string)
+			if ok && strValue != storedValue && strValue == redactURLUserinfo(storedValue) {
+				config[k] = storedValue
 			}
 		}
 	}
