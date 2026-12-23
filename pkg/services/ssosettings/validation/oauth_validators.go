@@ -81,6 +81,9 @@ func UrlValidator(value string, name string) ssosettings.ValidateFunc[social.OAu
 		if !isValidUrl(value) {
 			return ssosettings.ErrInvalidOAuthConfig(fmt.Sprintf("%s is an invalid URL.", name))
 		}
+		if hasUserinfo(value) {
+			return ssosettings.ErrInvalidOAuthConfig(fmt.Sprintf("%s must not contain a username or password.", name))
+		}
 		return nil
 	}
 }
@@ -121,4 +124,11 @@ func isValidUrl(actual string) bool {
 		return false
 	}
 	return strings.HasPrefix(parsed.Scheme, "http") && parsed.Host != ""
+}
+
+// hasUserinfo reports whether the URL embeds a username or password. Settings readers can see
+// URL fields, so credentials must not be stored in them.
+func hasUserinfo(actual string) bool {
+	parsed, err := url.ParseRequestURI(actual)
+	return err == nil && parsed.User != nil
 }
