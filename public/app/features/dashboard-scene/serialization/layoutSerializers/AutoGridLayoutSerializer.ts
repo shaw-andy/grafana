@@ -78,7 +78,9 @@ export function serializeAutoGridItem(item: AutoGridItem, isSnapshot = false): A
     },
   };
 
-  const conditionalRenderingRootGroup = item.state.conditionalRendering?.serialize();
+  // Snapshots are readable by anyone with the link, and visibility rules can hold values (e.g. account ids)
+  // that are not otherwise part of the dashboard, so they are never published.
+  const conditionalRenderingRootGroup = isSnapshot ? undefined : item.state.conditionalRendering?.serialize();
   // Only serialize the conditional rendering if it has items
   if (conditionalRenderingRootGroup?.spec.items.length) {
     layoutItem.spec.conditionalRendering = conditionalRenderingRootGroup;
