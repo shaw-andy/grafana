@@ -72,15 +72,16 @@ func TestAuthenticateJWT(t *testing.T) {
 			},
 			cfg: &setting.Cfg{
 				JWTAuth: setting.AuthJWTSettings{
-					Enabled:                 true,
-					HeaderName:              jwtHeaderName,
-					EmailClaim:              "email",
-					UsernameClaim:           "preferred_username",
-					AutoSignUp:              true,
-					AllowAssignGrafanaAdmin: true,
-					RoleAttributeStrict:     true,
-					RoleAttributePath:       "roles",
-					GroupsAttributePath:     "groups[]",
+					Enabled:                  true,
+					HeaderName:               jwtHeaderName,
+					EmailClaim:               "email",
+					UsernameClaim:            "preferred_username",
+					AutoSignUp:               true,
+					AllowAssignGrafanaAdmin:  true,
+					RoleAttributeStrict:      true,
+					RoleAttributePath:        "roles",
+					GroupsAttributePath:      "groups[]",
+					AllowInsecureEmailLookup: true,
 				},
 			},
 		},
@@ -105,10 +106,6 @@ func TestAuthenticateJWT(t *testing.T) {
 					SyncOrgRoles:    true,
 					SyncPermissions: true,
 					SyncTeams:       false,
-					LookUpParams: login.UserLookupParams{
-						Email: new("eai.doe@cor.po"),
-						Login: new("eai-doe"),
-					},
 				},
 			},
 			verifyProvider: func(context.Context, string) (map[string]any, error) {
@@ -155,10 +152,6 @@ func TestAuthenticateJWT(t *testing.T) {
 					SyncOrgRoles:    true,
 					SyncPermissions: true,
 					SyncTeams:       true,
-					LookUpParams: login.UserLookupParams{
-						Email: new("eai.doe@cor.po"),
-						Login: new("eai-doe"),
-					},
 				},
 			},
 			verifyProvider: func(context.Context, string) (map[string]any, error) {
@@ -209,10 +202,6 @@ func TestAuthenticateJWT(t *testing.T) {
 					SyncOrgRoles:    true,
 					SyncPermissions: true,
 					SyncTeams:       true,
-					LookUpParams: login.UserLookupParams{
-						Email: new("eai.doe@cor.po"),
-						Login: new("eai-doe"),
-					},
 				},
 			},
 			verifyProvider: func(context.Context, string) (map[string]any, error) {

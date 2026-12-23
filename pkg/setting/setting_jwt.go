@@ -36,8 +36,11 @@ type AuthJWTSettings struct {
 	GroupsAttributePath     string
 	EmailAttributePath      string
 	UsernameAttributePath   string
-	TlsClientCa             string
-	TlsSkipVerify           bool
+	// AllowInsecureEmailLookup lets JWT login match an existing user by the email or
+	// username claim when no user is linked to the token's sub yet.
+	AllowInsecureEmailLookup bool
+	TlsClientCa              string
+	TlsSkipVerify            bool
 }
 
 type ExtJWTSettings struct {
@@ -83,6 +86,7 @@ func (cfg *Cfg) readAuthJWTSettings() {
 	jwtSettings.GroupsAttributePath = valueAsString(authJWT, "groups_attribute_path", "")
 	jwtSettings.EmailAttributePath = valueAsString(authJWT, "email_attribute_path", "")
 	jwtSettings.UsernameAttributePath = valueAsString(authJWT, "username_attribute_path", "")
+	jwtSettings.AllowInsecureEmailLookup = authJWT.Key("allow_insecure_email_lookup").MustBool(false)
 	jwtSettings.TlsClientCa = valueAsString(authJWT, "tls_client_ca", "")
 	jwtSettings.TlsSkipVerify = authJWT.Key("tls_skip_verify_insecure").MustBool(false)
 	jwtSettings.OrgAttributePath = valueAsString(authJWT, "org_attribute_path", "")

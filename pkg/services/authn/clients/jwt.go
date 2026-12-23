@@ -92,24 +92,31 @@ func (s *JWT) Authenticate(ctx context.Context, r *authn.Request) (*authn.Identi
 
 	if key := s.cfg.JWTAuth.UsernameClaim; key != "" {
 		id.Login, _ = claims[key].(string)
-		id.ClientParams.LookUpParams.Login = &id.Login
 	} else if key := s.cfg.JWTAuth.UsernameAttributePath; key != "" {
 		id.Login, err = util.SearchJSONForStringAttr(s.cfg.JWTAuth.UsernameAttributePath, claims)
 		if err != nil {
 			return nil, err
 		}
-		id.ClientParams.LookUpParams.Login = &id.Login
 	}
 
 	if key := s.cfg.JWTAuth.EmailClaim; key != "" {
 		id.Email, _ = claims[key].(string)
-		id.ClientParams.LookUpParams.Email = &id.Email
 	} else if key := s.cfg.JWTAuth.EmailAttributePath; key != "" {
 		id.Email, err = util.SearchJSONForStringAttr(s.cfg.JWTAuth.EmailAttributePath, claims)
 		if err != nil {
 			return nil, err
 		}
-		id.ClientParams.LookUpParams.Email = &id.Email
+	}
+
+	// The email and username claims are not proof of owning the matching Grafana
+	// account, so by default users are only matched by the sub claim stored as AuthID.
+	if s.cfg.JWTAuth.AllowInsecureEmailLookup {
+		if id.Login != "" {
+			id.ClientParams.LookUpParams.Login = &id.Login
+		}
+		if id.Email != "" {
+			id.ClientParams.LookUpParams.Email = &id.Email
+		}
 	}
 
 	if name, _ := claims["name"].(string); name != "" {
