@@ -63,7 +63,9 @@ export function serializeTab(tab: TabItem, isSnapshot?: boolean): TabsLayoutTabK
     tabKind.spec.variables = sectionVariables;
   }
 
-  const conditionalRenderingRootGroup = tab.state.conditionalRendering?.serialize();
+  // Snapshots are readable by anyone with the link, and visibility rules can hold values (e.g. account ids)
+  // that are not otherwise part of the dashboard, so they are never published.
+  const conditionalRenderingRootGroup = isSnapshot ? undefined : tab.state.conditionalRendering?.serialize();
   // Only serialize the conditional rendering if it has items
   if (conditionalRenderingRootGroup?.spec.items.length) {
     tabKind.spec.conditionalRendering = conditionalRenderingRootGroup;

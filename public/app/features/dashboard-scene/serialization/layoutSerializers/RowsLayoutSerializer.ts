@@ -84,7 +84,9 @@ export function serializeRow(row: RowItem, isSnapshot?: boolean): RowsLayoutRowK
     rowKind.spec.variables = sectionVariables;
   }
 
-  const conditionalRenderingRootGroup = row.state.conditionalRendering?.serialize();
+  // Snapshots are readable by anyone with the link, and visibility rules can hold values (e.g. account ids)
+  // that are not otherwise part of the dashboard, so they are never published.
+  const conditionalRenderingRootGroup = isSnapshot ? undefined : row.state.conditionalRendering?.serialize();
   // Only serialize the conditional rendering if it has items
   if (conditionalRenderingRootGroup?.spec.items.length) {
     rowKind.spec.conditionalRendering = conditionalRenderingRootGroup;

@@ -71,6 +71,8 @@ func CreateDashboardSnapshot(c *contextmodel.ReqContext, cfg snapshot.SnapshotSh
 		return
 	}
 
+	RemoveVisibilityRules(cmd.Dashboard.Object)
+
 	cmd.ExternalURL = ""
 	cmd.OrgID = user.GetOrgID()
 	cmd.UserID, _ = identity.UserIdentifier(user.GetID())
@@ -126,6 +128,8 @@ func CreateDashboardSnapshotPublic(c *contextmodel.ReqContext, cfg snapshot.Snap
 		c.JsonApiErr(http.StatusForbidden, "Dashboard Snapshots are disabled", nil)
 		return
 	}
+
+	RemoveVisibilityRules(cmd.Dashboard.Object)
 
 	snapshotURL, err := PrepareLocalSnapshot(&cmd, "")
 	if err != nil {

@@ -3,6 +3,7 @@ package dashboardsnapshots
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -724,5 +725,196 @@ func TestDeleteExternalDashboardSnapshot(t *testing.T) {
 		err := DeleteExternalDashboardSnapshot(server.URL + "/some/prefix/api/snapshots-delete/abc123")
 		assert.NoError(t, err)
 		assert.Equal(t, "/some/prefix/api/snapshots-delete/abc123", receivedPath)
+	})
+}
+
+const visibilityRuleValue = "visibility-rule-account-value"
+
+func createDashboardWithVisibilityRules(t *testing.T) *common.Unstructured {
+	t.Helper()
+	rule := func() map[string]any {
+		return map[string]any{
+			"kind": "ConditionalRenderingGroup",
+			"spec": map[string]any{
+				"items": []any{
+					map[string]any{
+						"kind": "ConditionalRenderingVariable",
+						"spec": map[string]any{"variable": "account", "operator": "matches", "value": visibilityRuleValue},
+					},
+				},
+			},
+		}
+	}
+	dashboard := &common.Unstructured{}
+	dashboardData := map[string]any{
+		"uid":   "test-dashboard-uid",
+		"title": "Account dashboard",
+		"layout": map[string]any{
+			"kind": "TabsLayout",
+			"spec": map[string]any{
+				"tabs": []any{
+					map[string]any{
+						"kind": "TabsLayoutTab",
+						"spec": map[string]any{
+							"title":                "Accounts",
+							"conditionalRendering": rule(),
+							"layout": map[string]any{
+								"kind": "AutoGridLayout",
+								"spec": map[string]any{
+									"items": []any{
+										map[string]any{
+											"kind": "AutoGridLayoutItem",
+											"spec": map[string]any{
+												"element":              map[string]any{"kind": "ElementReference", "name": "panel-1"},
+												"conditionalRendering": rule(),
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	dashboardBytes, err := json.Marshal(dashboardData)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(dashboardBytes, dashboard))
+	return dashboard
+}
+
+func TestCreateDashboardSnapshotRemovesVisibilityRules(t *testing.T) {
+	t.Run("local snapshot", func(t *testing.T) {
+		mockService := NewMockService(t)
+		cfg := snapshot.SnapshotSharingOptions{SnapshotsEnabled: true}
+		testUser := createTestUser()
+		cmd := CreateDashboardSnapshotCommand{
+			DashboardCreateCommand: snapshot.DashboardCreateCommand{
+				Dashboard: createDashboardWithVisibilityRules(t),
+				Name:      "Test Snapshot",
+			},
+		}
+
+		var stored *CreateDashboardSnapshotCommand
+		mockService.On("ValidateDashboardExists", mock.Anything, int64(1), "test-dashboard-uid").Return(nil)
+		mockService.On("CreateDashboardSnapshot", mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) { stored = args.Get(1).(*CreateDashboardSnapshotCommand) }).
+			Return(&DashboardSnapshot{Key: "key", DeleteKey: "delete-key"}, nil)
+
+		req, _ := http.NewRequest("POST", "/api/snapshots", nil)
+		req = req.WithContext(identity.WithRequester(req.Context(), testUser))
+		ctx, recorder := createReqContext(t, req, testUser)
+
+		CreateDashboardSnapshot(ctx, cfg, cmd, mockService)
+
+		require.Equal(t, http.StatusOK, recorder.Code)
+		require.NotNil(t, stored)
+		storedJSON, err := json.Marshal(stored.Dashboard.Object)
+		require.NoError(t, err)
+		assert.Contains(t, string(storedJSON), "panel-1")
+		assert.NotContains(t, string(storedJSON), "conditionalRendering")
+		assert.NotContains(t, string(storedJSON), visibilityRuleValue)
+	})
+
+	t.Run("external snapshot", func(t *testing.T) {
+		var sentBody []byte
+		externalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sentBody, _ = io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"key":       "external-key",
+				"deleteKey": "external-delete-key",
+				"url":       "https://external.example.com/dashboard/snapshot/external-key",
+				"deleteUrl": "https://external.example.com/api/snapshots-delete/external-delete-key",
+			})
+		}))
+		defer externalServer.Close()
+
+		mockService := NewMockService(t)
+		cfg := snapshot.SnapshotSharingOptions{
+			SnapshotsEnabled:    true,
+			ExternalEnabled:     true,
+			ExternalSnapshotURL: externalServer.URL,
+		}
+		testUser := createTestUser()
+		cmd := CreateDashboardSnapshotCommand{
+			DashboardCreateCommand: snapshot.DashboardCreateCommand{
+				Dashboard: createDashboardWithVisibilityRules(t),
+				Name:      "Test External Snapshot",
+				External:  true,
+			},
+		}
+
+		mockService.On("ValidateDashboardExists", mock.Anything, int64(1), "test-dashboard-uid").Return(nil)
+		mockService.On("CreateDashboardSnapshot", mock.Anything, mock.Anything).
+			Return(&DashboardSnapshot{Key: "external-key", DeleteKey: "external-delete-key"}, nil)
+
+		req, _ := http.NewRequest("POST", "/api/snapshots", nil)
+		req = req.WithContext(identity.WithRequester(req.Context(), testUser))
+		ctx, recorder := createReqContext(t, req, testUser)
+
+		CreateDashboardSnapshot(ctx, cfg, cmd, mockService)
+
+		require.Equal(t, http.StatusOK, recorder.Code)
+		assert.Contains(t, string(sentBody), "panel-1")
+		assert.NotContains(t, string(sentBody), "conditionalRendering")
+		assert.NotContains(t, string(sentBody), visibilityRuleValue)
+	})
+
+	t.Run("public mode snapshot", func(t *testing.T) {
+		mockService := NewMockService(t)
+		cfg := snapshot.SnapshotSharingOptions{SnapshotsEnabled: true}
+		cmd := CreateDashboardSnapshotCommand{
+			DashboardCreateCommand: snapshot.DashboardCreateCommand{
+				Dashboard: createDashboardWithVisibilityRules(t),
+				Name:      "Test Snapshot",
+			},
+		}
+
+		var stored *CreateDashboardSnapshotCommand
+		mockService.On("CreateDashboardSnapshot", mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) { stored = args.Get(1).(*CreateDashboardSnapshotCommand) }).
+			Return(&DashboardSnapshot{Key: "key", DeleteKey: "delete-key"}, nil)
+
+		req, _ := http.NewRequest("POST", "/api/snapshots", nil)
+		recorder := httptest.NewRecorder()
+		ctx := &contextmodel.ReqContext{
+			Context: &web.Context{Req: req, Resp: web.NewResponseWriter("POST", recorder)},
+			Logger:  log.NewNopLogger(),
+		}
+
+		CreateDashboardSnapshotPublic(ctx, cfg, cmd, mockService)
+
+		require.Equal(t, http.StatusOK, recorder.Code)
+		require.NotNil(t, stored)
+		storedJSON, err := json.Marshal(stored.Dashboard.Object)
+		require.NoError(t, err)
+		assert.NotContains(t, string(storedJSON), visibilityRuleValue)
+	})
+}
+
+func TestRemoveVisibilityRules(t *testing.T) {
+	t.Run("removes rules from a layout nested under spec", func(t *testing.T) {
+		inner := createDashboardWithVisibilityRules(t).Object
+		dashboard := map[string]any{"spec": map[string]any{"layout": inner["layout"]}}
+
+		RemoveVisibilityRules(dashboard)
+
+		out, err := json.Marshal(dashboard)
+		require.NoError(t, err)
+		assert.Contains(t, string(out), "panel-1")
+		assert.NotContains(t, string(out), visibilityRuleValue)
+	})
+
+	t.Run("leaves fields outside the layout untouched", func(t *testing.T) {
+		panelOptions := map[string]any{"conditionalRendering": "plugin option"}
+		dashboard := map[string]any{
+			"panels": []any{map[string]any{"options": panelOptions}},
+		}
+
+		RemoveVisibilityRules(dashboard)
+
+		assert.Equal(t, "plugin option", panelOptions["conditionalRendering"])
 	})
 }
