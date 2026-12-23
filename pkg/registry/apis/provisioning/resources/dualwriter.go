@@ -166,6 +166,8 @@ func (r *DualReadWriter) CreateFolder(ctx context.Context, opts DualWriteOptions
 		return nil, fmt.Errorf("authorize create folder: %w", err)
 	}
 
+	requesterCtx := ctx
+
 	// Always use the provisioning identity when writing
 	ctx, _, err := identity.WithProvisioningIdentity(ctx, r.repo.Config().Namespace)
 	if err != nil {
@@ -173,10 +175,13 @@ func (r *DualReadWriter) CreateFolder(ctx context.Context, opts DualWriteOptions
 	}
 
 	// When the feature flag is enabled, write folder metadata for every path segment
-	// (ancestor and leaf), skipping any segment that already has one.
+	// this request creates. Directories that already exist are never given a new ID:
+	// their Grafana folder, and the permissions on it, are bound to the ID they
+	// already resolve to.
 	var stableUID string
 	if r.folderMetadataEnabled {
 		leafPath := strings.TrimSuffix(opts.Path, "/")
+		creatingSubtree := false
 		err = safepath.Walk(ctx, opts.Path, func(ctx context.Context, segPath string) error {
 			folderPath := segPath + "/"
 			existing, _, readErr := ReadFolderMetadata(ctx, r.repo, folderPath, opts.Ref)
@@ -200,7 +205,32 @@ func (r *DualReadWriter) CreateFolder(ctx context.Context, opts DualWriteOptions
 			if !errors.Is(readErr, repository.ErrFileNotFound) {
 				return fmt.Errorf("failed to read folder metadata for %q: %w", folderPath, readErr)
 			}
-			// Not found: write a new folder metadata file
+
+			if !creatingSubtree {
+				exists, err := directoryExists(ctx, r.repo, folderPath, opts.Ref)
+				if err != nil {
+					return err
+				}
+				if exists {
+					if segPath == leafPath {
+						return apierrors.NewAlreadyExists(
+							provisioning.RepositoryResourceInfo.GroupResource(),
+							opts.Path,
+						)
+					}
+					return nil
+				}
+
+				// The request was authorized against the leaf's parent. When that parent
+				// is created here too, also authorize where the new subtree attaches.
+				if segPath != leafPath {
+					if err := r.authorizer.AuthorizeCreateFolder(requesterCtx, folderPath); err != nil {
+						return fmt.Errorf("authorize create folder: %w", err)
+					}
+				}
+				creatingSubtree = true
+			}
+
 			uid := util.GenerateShortUID()
 			manifest := NewFolderManifest(uid, safepath.Base(folderPath), r.folders.FolderGVK())
 			var writeErr error
@@ -516,16 +546,9 @@ func (r *DualReadWriter) writeNewFoldersMetadata(ctx context.Context, rw reposit
 		folderPath := safepath.EnsureTrailingSlash(segPath)
 
 		// Skip folders that already exist in the repository (with or without metadata).
-		_, err := rw.Read(ctx, folderPath, ref)
-		if errors.Is(err, repository.ErrRefNotFound) {
-			// Target branch not created yet; check the branch it will inherit from.
-			_, err = rw.Read(ctx, folderPath, "")
-		}
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, repository.ErrFileNotFound) && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("check if folder exists for %q: %w", folderPath, err)
+		exists, err := directoryExists(ctx, rw, folderPath, ref)
+		if err != nil || exists {
+			return err
 		}
 
 		manifest := NewFolderManifest(util.GenerateShortUID(), safepath.Base(folderPath), r.folders.FolderGVK())
@@ -534,6 +557,23 @@ func (r *DualReadWriter) writeNewFoldersMetadata(ctx context.Context, rw reposit
 		}
 		return nil
 	})
+}
+
+// directoryExists reports whether folderPath already exists in the repository,
+// with or without folder metadata. When ref names a branch that does not exist
+// yet, it checks the configured branch the new branch will be created from.
+func directoryExists(ctx context.Context, rw repository.Reader, folderPath, ref string) (bool, error) {
+	_, err := rw.Read(ctx, folderPath, ref)
+	if errors.Is(err, repository.ErrRefNotFound) {
+		_, err = rw.Read(ctx, folderPath, "")
+	}
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, repository.ErrFileNotFound) || apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return false, fmt.Errorf("check if folder exists for %q: %w", folderPath, err)
 }
 
 // MoveResource moves a resource from one path to another in the repository
