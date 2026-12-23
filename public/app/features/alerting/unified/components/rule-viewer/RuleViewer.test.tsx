@@ -41,7 +41,7 @@ import * as ruleId from '../../utils/rule-id';
 import { stringifyIdentifier } from '../../utils/rule-id';
 
 import { AlertRuleProvider } from './RuleContext';
-import RuleViewer from './RuleViewer';
+import RuleViewer, { isValidRunbookURL } from './RuleViewer';
 import { ActiveTab } from './activeTab';
 import { addRulePageEnrichmentSection } from './tabs/extensions/RuleViewerExtension';
 
@@ -749,7 +749,120 @@ describe('RuleViewer', () => {
       expect(screen.getByText('Alert enrichment')).toBeInTheDocument();
     });
   });
+
+  describe('runbook annotation navigation', () => {
+    const previousAppUrl = config.appUrl;
+
+    beforeEach(() => {
+      // Default root_url matches the origin the viewer is already signed in on.
+      config.appUrl = `${window.location.origin}/`;
+      grantPermissionsHelper([AccessControlAction.AlertingRuleRead]);
+    });
+
+    afterEach(() => {
+      config.appUrl = previousAppUrl;
+    });
+
+    it.each([
+      {
+        name: 'logout on this Grafana origin',
+        runbookUrl: () => `${window.location.origin}/logout`,
+        visible: '/logout',
+      },
+      {
+        name: 'logout with a query string',
+        runbookUrl: () => `${window.location.origin}/logout?returnTo=/alerting`,
+        visible: '/logout',
+      },
+      {
+        name: 'organization switch on this Grafana origin',
+        runbookUrl: () => `${window.location.origin}/profile/switch-org/2`,
+        visible: '/profile/switch-org',
+      },
+      {
+        name: 'logout whose userinfo hides this Grafana host',
+        runbookUrl: () => `${window.location.protocol}//runbook.example@${window.location.host}/logout`,
+        visible: 'runbook.example@',
+      },
+    ])('shows $name as plain text instead of a link', async ({ runbookUrl, visible }) => {
+      await renderRunbookRule(runbookUrl());
+
+      expect(screen.getByText('Runbook URL')).toBeInTheDocument();
+      expect(screen.getByText(visible, { exact: false })).toBeInTheDocument();
+      expect(sessionActionLinks()).toEqual([]);
+    });
+
+    it('still links an external runbook', async () => {
+      const annotation = 'https://runbook.example/oncall';
+      await renderRunbookRule(annotation);
+
+      const link = screen.getByRole('link', { name: annotation });
+      const destination = new URL(link.getAttribute('href') ?? '', window.location.origin);
+      expect(destination.hostname).toBe('runbook.example');
+      expect(destination.pathname).toBe('/oncall');
+    });
+
+    it('shows a relative logout path as plain text instead of a link', async () => {
+      await renderRunbookRule('/logout');
+
+      expect(screen.getByText('/logout')).toBeInTheDocument();
+      expect(sessionActionLinks()).toEqual([]);
+    });
+
+    it.each([
+      ['a different scheme on this host', () => `https://${window.location.hostname}/logout`],
+      ['an explicit port on this host', () => `http://${window.location.hostname}:3000/logout`],
+      ['an upper-case host', () => `http://${window.location.hostname.toUpperCase()}/logout`],
+      ['a trailing-dot host', () => `http://${window.location.hostname}./logout`],
+      [
+        'a percent-encoded host',
+        () => `http://${encodeURIComponent(window.location.hostname).replace('l', '%6C')}/logout`,
+      ],
+      ['a scheme without slashes', () => `http:${window.location.hostname}/logout`],
+      ['backslash separators', () => `http:\\\\${window.location.hostname}\\logout`],
+      ['a javascript URL', () => 'javascript:alert(1)'],
+      ['a data URL', () => 'data:text/html,hello'],
+      ['a protocol-relative URL', () => `//${window.location.hostname}/logout`],
+    ])('rejects %s', (_, runbookUrl) => {
+      expect(isValidRunbookURL(runbookUrl())).toBe(false);
+    });
+
+    it('rejects the host configured as the Grafana root URL even when served from another host', () => {
+      config.appUrl = 'https://grafana.example/';
+      expect(isValidRunbookURL('https://grafana.example/profile/switch-org/2')).toBe(false);
+      expect(isValidRunbookURL('https://runbook.example/oncall')).toBe(true);
+    });
+  });
 });
+
+async function renderRunbookRule(runbookUrl: string) {
+  const rule = getGrafanaRule(
+    {
+      name: 'Runbook session action',
+      annotations: {
+        [Annotation.runbookURL]: runbookUrl,
+      },
+    },
+    { uid: grafanaRulerRule.grafana_alert.uid }
+  );
+  const identifier = ruleId.fromCombinedRule('grafana', rule);
+  await renderRuleViewer(rule, identifier);
+}
+
+/** Links on the page that would end or change the viewer's Grafana session when followed. */
+function sessionActionLinks(): string[] {
+  return screen
+    .queryAllByRole('link')
+    .map((link) => new URL(link.getAttribute('href') ?? '', window.location.href))
+    .filter((destination) => {
+      if (destination.hostname !== window.location.hostname) {
+        return false;
+      }
+      const path = destination.pathname.replace(/\/+$/, '');
+      return path === '/logout' || /^\/profile\/switch-org\/[0-9]+$/.test(path);
+    })
+    .map((destination) => destination.href);
+}
 
 const renderRuleViewer = async (
   rule: CombinedRule,
