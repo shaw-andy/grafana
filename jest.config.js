@@ -32,6 +32,8 @@ const esModules = [
   'pkce-challenge',
   'quickselect',
   'rbush',
+  // MapLibre basemap tests load ol-mapbox-style's real sources, which import this ESM package.
+  'mapbox-to-css-font',
   'earcut',
   'pbf',
   'geotiff',
