@@ -1,14 +1,37 @@
 import { type UrlQueryMap, urlUtil } from '@grafana/data';
 import { config, locationService } from '@grafana/runtime';
 import { sceneUtils } from '@grafana/scenes';
+import { contextSrv } from 'app/core/services/context_srv';
 
 import { type DashboardScene } from '../scene/DashboardScene';
 
 export const PRESERVED_SCENE_STATE_KEY = `grafana.dashboard.preservedUrlFiltersState`;
 
+// Preserved state holds variable values (text boxes, ad hoc filters) and must never be read by
+// another account that signs in on the same browser tab, so the key is bound to the current user.
+export function getPreservedSceneStateKey() {
+  const { uid, id } = contextSrv.user;
+  return `${PRESERVED_SCENE_STATE_KEY}.${uid || id}`;
+}
+
+/**
+ * Removes preserved dashboard state from session storage, except for the entry under `keepKey`.
+ * Also removes entries written under the legacy key that was not scoped to a user.
+ */
+export function clearPreservedDashboardState(keepKey?: string) {
+  for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+    const key = window.sessionStorage.key(i);
+    if (key && key !== keepKey && key.startsWith(PRESERVED_SCENE_STATE_KEY)) {
+      window.sessionStorage.removeItem(key);
+    }
+  }
+}
+
 // TODO - deal with all this complexity, more details here https://github.com/grafana/grafana/pull/104780
 export function restoreDashboardStateFromLocalStorage(dashboard: DashboardScene) {
-  const preservedUrlState = window.sessionStorage.getItem(PRESERVED_SCENE_STATE_KEY);
+  const storageKey = getPreservedSceneStateKey();
+  clearPreservedDashboardState(storageKey);
+  const preservedUrlState = window.sessionStorage.getItem(storageKey);
 
   if (preservedUrlState) {
     const preservedQueryParams = new URLSearchParams(preservedUrlState);
@@ -87,10 +110,13 @@ export function preserveDashboardSceneStateInLocalStorage(search: URLSearchParam
     Object.entries(urlStates).filter(([key, value]) => !(Array.isArray(value) && value.length === 0))
   );
 
+  const storageKey = getPreservedSceneStateKey();
+  clearPreservedDashboardState(storageKey);
+
   // If there's anything to preserve, save it to local storage
   if (Object.keys(nonEmptyUrlStates).length > 0) {
-    window.sessionStorage.setItem(PRESERVED_SCENE_STATE_KEY, urlUtil.renderUrl('', nonEmptyUrlStates));
+    window.sessionStorage.setItem(storageKey, urlUtil.renderUrl('', nonEmptyUrlStates));
   } else {
-    window.sessionStorage.removeItem(PRESERVED_SCENE_STATE_KEY);
+    window.sessionStorage.removeItem(storageKey);
   }
 }

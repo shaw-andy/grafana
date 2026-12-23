@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { render } from 'test/test-utils';
 
 import { config } from '@grafana/runtime';
+import { PRESERVED_SCENE_STATE_KEY } from 'app/features/dashboard-scene/utils/dashboardSessionState';
 import { createComponentWithMeta, usePluginComponents } from 'app/features/plugins/extensions/usePluginComponents';
 
 import { ProfileButton } from './ProfileButton';
@@ -81,6 +82,21 @@ describe('ProfileButton', () => {
     expect(screen.queryByRole('menuitem', { name: /sign out/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('menuitem')).toHaveLength(3);
     expect(Array.from(menu.children)).toHaveLength(4);
+  });
+
+  it('clears preserved dashboard state when the user signs out', async () => {
+    const preservedKey = `${PRESERVED_SCENE_STATE_KEY}.signed-in-user`;
+    window.sessionStorage.setItem(preservedKey, '?var-search=previous-filter');
+    const preventNavigation = (event: MouseEvent) => event.preventDefault();
+    document.addEventListener('click', preventNavigation);
+
+    render(<ProfileButton {...defaultProps} />);
+
+    await user.click(screen.getByRole('button', { name: /profile/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /sign out/i }));
+
+    expect(window.sessionStorage.getItem(preservedKey)).toBeNull();
+    document.removeEventListener('click', preventNavigation);
   });
 
   it('should return focus to the profile button when the news feed drawer is closed', async () => {

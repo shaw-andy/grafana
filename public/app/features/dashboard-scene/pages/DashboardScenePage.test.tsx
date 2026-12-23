@@ -12,6 +12,7 @@ import { getPanelPlugin } from '@grafana/data/test';
 import { selectors } from '@grafana/e2e-selectors';
 import {
   LocationServiceProvider,
+  config,
   locationSearchToObject,
   locationService,
   setPluginImportUtils,
@@ -22,10 +23,12 @@ import { type Dashboard } from '@grafana/schema';
 import { getTestFeatureFlagClient } from '@grafana/test-utils/unstable';
 import { getRouteComponentProps } from 'app/core/navigation/mocks/routeProps';
 import { type GrafanaRouteComponentProps } from 'app/core/navigation/types';
+import { contextSrv } from 'app/core/services/context_srv';
 import { type DashboardLoaderSrv, setDashboardLoaderSrv } from 'app/features/dashboard/services/DashboardLoaderSrv';
 import { DASHBOARD_FROM_LS_KEY, DashboardRoutes } from 'app/types/dashboard';
 
 import { setPublicDashboardConfigFn } from '../../dashboard/components/PublicDashboard/usePublicDashboardConfig';
+import { EmbeddedDashboard } from '../embedding/EmbeddedDashboard';
 import { dashboardSceneGraph } from '../utils/dashboardSceneGraph';
 import { setupLoadDashboardMockReject, setupLoadDashboardRuntimeErrorMock } from '../utils/test-utils';
 
@@ -484,6 +487,101 @@ describe('DashboardScenePage', () => {
     });
   });
 
+  describe('preserved filters after sign-out', () => {
+    const previousFilter = 'previous-account-filter';
+    const previousHost = 'previous-account-host';
+    let originalFlag: boolean | undefined;
+    let originalUser: { id: number; uid: string; isSignedIn: boolean };
+    let unmountRendered: (() => void) | undefined;
+
+    beforeEach(() => {
+      setDashboardLoaderSrv({
+        loadDashboard: loadDashboardMock,
+        // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
+      } as unknown as DashboardLoaderSrv);
+      getDashboardScenePageStateManager().clearSceneCache();
+      (useParams as jest.Mock).mockReturnValue({ uid: 'my-dash-uid' });
+      originalFlag = config.featureToggles.preserveDashboardStateWhenNavigating;
+      originalUser = {
+        id: contextSrv.user.id,
+        uid: contextSrv.user.uid,
+        isSignedIn: contextSrv.user.isSignedIn,
+      };
+      config.featureToggles.preserveDashboardStateWhenNavigating = true;
+      window.sessionStorage.clear();
+      unmountRendered = undefined;
+    });
+
+    afterEach(() => {
+      unmountRendered?.();
+      config.featureToggles.preserveDashboardStateWhenNavigating = originalFlag;
+      contextSrv.user.id = originalUser.id;
+      contextSrv.user.uid = originalUser.uid;
+      contextSrv.user.isSignedIn = originalUser.isSignedIn;
+      contextSrv.isSignedIn = originalUser.isSignedIn;
+      config.bootData.user.id = originalUser.id;
+      config.bootData.user.uid = originalUser.uid;
+      config.bootData.user.isSignedIn = originalUser.isSignedIn;
+      window.sessionStorage.clear();
+      getDashboardScenePageStateManager().clearSceneCache();
+      getDashboardScenePageStateManager().clearDashboardCache();
+    });
+
+    it('does not copy the previous account filters into the next account dashboard', async () => {
+      signInDashboardAccount(11, 'account-a');
+      loadDashboardMock.mockResolvedValue({
+        dashboard: {
+          ...simpleDashboard,
+          templating: {
+            list: [
+              { name: 'search', type: 'textbox', query: 'dashboard-default' },
+              { name: 'filters', type: 'adhoc' },
+            ],
+          },
+        },
+        meta: { slug: '123' },
+      });
+
+      locationService.push(
+        `/d/my-dash-uid?var-search=${previousFilter}&var-filters=${encodeURIComponent(`host|=|${previousHost}`)}&from=now-15m&to=now`
+      );
+      const { unmount } = setup();
+      unmountRendered = unmount;
+      expect(await screen.findByTitle('Panel A')).toBeInTheDocument();
+      expect(await screen.findByText('Last 15 minutes')).toBeInTheDocument();
+      unmount();
+      unmountRendered = undefined;
+
+      const preserved = Array.from({ length: window.sessionStorage.length }, (_, index) => {
+        const key = window.sessionStorage.key(index);
+        return key ? window.sessionStorage.getItem(key) : '';
+      }).join('\n');
+      expect(preserved).toContain(previousFilter);
+      expect(preserved).toContain(previousHost);
+
+      const manager = getDashboardScenePageStateManager();
+      manager.clearSceneCache();
+      manager.clearDashboardCache();
+      signInDashboardAccount(22, 'account-b');
+      locationService.replace({ pathname: '/login', search: '' });
+
+      const embedded = render(
+        <TestProvider grafanaContext={getGrafanaContextMock()}>
+          <EmbeddedDashboard uid="my-dash-uid" />
+        </TestProvider>
+      );
+      unmountRendered = embedded.unmount;
+
+      await waitFor(() => {
+        expect(manager.state.dashboard?.state.uid).toBe('my-dash-uid');
+      });
+
+      const search = locationService.getLocation().search;
+      expect(search).not.toContain(previousFilter);
+      expect(search).not.toContain(previousHost);
+    });
+  });
+
   describe('UnifiedDashboardScenePageStateManager', () => {
     it('should reset active manager when unmounting', async () => {
       const manager = getDashboardScenePageStateManager();
@@ -513,6 +611,16 @@ interface VizProps extends PanelProps<VizOptions> {}
 
 function CustomVizPanel(props: VizProps) {
   return <div>{props.options.content}</div>;
+}
+
+function signInDashboardAccount(id: number, uid: string) {
+  config.bootData.user.id = id;
+  config.bootData.user.uid = uid;
+  config.bootData.user.isSignedIn = true;
+  contextSrv.user.id = id;
+  contextSrv.user.uid = uid;
+  contextSrv.user.isSignedIn = true;
+  contextSrv.isSignedIn = true;
 }
 
 async function waitForDashboardToRender() {

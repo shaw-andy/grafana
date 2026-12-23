@@ -8,6 +8,7 @@ import { customLoginHandler } from '@grafana/test-utils/handlers';
 import server, { setupMockServer } from '@grafana/test-utils/server';
 import { backendSrv } from 'app/core/services/backend_srv';
 import { captureRequests } from 'app/features/alerting/unified/mocks/server/events';
+import { PRESERVED_SCENE_STATE_KEY } from 'app/features/dashboard-scene/utils/dashboardSessionState';
 
 import LoginPage from './LoginPage';
 
@@ -51,6 +52,17 @@ describe('Login Page', () => {
 
     expect(screen.getByRole('link', { name: 'Sign up' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Sign up' })).toHaveAttribute('href', '/signup');
+  });
+
+  it('clears dashboard state preserved by the previous session in this tab', () => {
+    window.sessionStorage.setItem(`${PRESERVED_SCENE_STATE_KEY}.previous-account`, '?var-search=previous-filter');
+    window.sessionStorage.setItem('unrelated-key', 'kept');
+
+    render(<LoginPage />);
+
+    expect(window.sessionStorage.getItem(`${PRESERVED_SCENE_STATE_KEY}.previous-account`)).toBeNull();
+    expect(window.sessionStorage.getItem('unrelated-key')).toBe('kept');
+    window.sessionStorage.clear();
   });
 
   it('should pass validation checks for username field', async () => {
