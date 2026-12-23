@@ -35,6 +35,27 @@ func TestUrlValidator(t *testing.T) {
 			},
 			wantErr: ssosettings.ErrInvalidOAuthConfig("Auth URL is an invalid URL."),
 		},
+		{
+			name: "fails when url contains a username and password",
+			input: &social.OAuthInfo{
+				AuthUrl: "https://user:placeholder-password@example.com/auth",
+			},
+			wantErr: ssosettings.ErrInvalidOAuthConfig("Auth URL must not contain a username or password."),
+		},
+		{
+			name: "fails when url contains a username",
+			input: &social.OAuthInfo{
+				AuthUrl: "https://placeholder-token@example.com/auth",
+			},
+			wantErr: ssosettings.ErrInvalidOAuthConfig("Auth URL must not contain a username or password."),
+		},
+		{
+			name: "passes when only the path contains an at sign",
+			input: &social.OAuthInfo{
+				AuthUrl: "https://example.com/users/@me",
+			},
+			wantErr: nil,
+		},
 	}
 
 	for _, tt := range tc {
