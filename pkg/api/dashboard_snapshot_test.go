@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/accesscontrol/actest"
 	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/dashboardsnapshots"
+	snapshotsvc "github.com/grafana/grafana/pkg/services/dashboardsnapshots/service"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/user"
@@ -508,4 +511,162 @@ func setUpSnapshotTest(t *testing.T, userId int64, deleteUrl string) dashboardsn
 	dashSnapSvc.On("GetDashboardSnapshot", mock.Anything, mock.AnythingOfType("*dashboardsnapshots.GetDashboardSnapshotQuery")).Return(res, nil).Maybe()
 	dashSnapSvc.On("DeleteDashboardSnapshot", mock.Anything, mock.AnythingOfType("*dashboardsnapshots.DeleteDashboardSnapshotCommand")).Return(nil).Maybe()
 	return dashSnapSvc
+}
+
+// Values that a snapshot viewer must not receive. They are transformation options, not series data.
+const (
+	snapshotFilterSecret     = "hidden-filter-value-9f3c"
+	snapshotExpressionSecret = "hidden-calc-expression-9f3c"
+	snapshotFieldSecret      = "hidden-field-name-9f3c"
+	snapshotVisibleSeries    = "visible-load"
+)
+
+// snapshotWithTransformationSecrets is a stored snapshot dashboard. The visible series value is
+// the only one of these literals that a snapshot response may still contain.
+func snapshotWithTransformationSecrets() *simplejson.Json {
+	return simplejson.NewFromAny(map[string]any{
+		"title": "Shared load",
+		"uid":   "dash-load",
+		"panels": []any{
+			map[string]any{
+				"id":    1,
+				"type":  "timeseries",
+				"title": "Load",
+				"transformations": []any{
+					map[string]any{
+						"id": "filterByValue",
+						"options": map[string]any{
+							"filters": []any{
+								map[string]any{
+									"fieldName": "customer",
+									"config": map[string]any{
+										"id":      "regex",
+										"options": map[string]any{"value": snapshotFilterSecret},
+									},
+								},
+							},
+						},
+					},
+					map[string]any{
+						"id": "organize",
+						"options": map[string]any{
+							"excludeByName": map[string]any{snapshotFieldSecret: true},
+						},
+					},
+				},
+				"targets": []any{
+					map[string]any{
+						"refId": "A",
+						"snapshot": []any{
+							map[string]any{
+								"schema": map[string]any{"fields": []any{map[string]any{"name": "load"}}},
+								"data":   map[string]any{"values": []any{[]any{snapshotVisibleSeries}}},
+							},
+						},
+					},
+				},
+			},
+		},
+		"elements": map[string]any{
+			"panel-1": map[string]any{
+				"kind": "Panel",
+				"spec": map[string]any{
+					"id":    1,
+					"title": "Load",
+					"data": map[string]any{
+						"kind": "QueryGroup",
+						"spec": map[string]any{
+							"transformations": []any{
+								map[string]any{
+									"kind":  "Transformation",
+									"group": "calculateField",
+									"spec": map[string]any{
+										"options": map[string]any{
+											"binary": map[string]any{
+												"left":     "load",
+												"operator": "*",
+												"right":    snapshotExpressionSecret,
+											},
+										},
+									},
+								},
+							},
+							"queries": []any{
+								map[string]any{
+									"spec": map[string]any{
+										"query": map[string]any{
+											"spec": map[string]any{
+												"snapshot": []any{
+													map[string]any{
+														"data": map[string]any{"values": []any{[]any{snapshotVisibleSeries}}},
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	})
+}
+
+type plainSnapshotStore struct {
+	snap *dashboardsnapshots.DashboardSnapshot
+}
+
+func (s plainSnapshotStore) GetDashboardSnapshot(context.Context, *dashboardsnapshots.GetDashboardSnapshotQuery) (*dashboardsnapshots.DashboardSnapshot, error) {
+	return s.snap, nil
+}
+
+func (s plainSnapshotStore) CreateDashboardSnapshot(context.Context, *dashboardsnapshots.CreateDashboardSnapshotCommand) (*dashboardsnapshots.DashboardSnapshot, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (s plainSnapshotStore) DeleteDashboardSnapshot(context.Context, *dashboardsnapshots.DeleteDashboardSnapshotCommand) error {
+	return errors.New("not implemented")
+}
+
+func (s plainSnapshotStore) DeleteExpiredSnapshots(context.Context, *dashboardsnapshots.DeleteExpiredSnapshotsCommand) error {
+	return errors.New("not implemented")
+}
+
+func (s plainSnapshotStore) SearchDashboardSnapshots(context.Context, *dashboardsnapshots.GetDashboardSnapshotsQuery) (dashboardsnapshots.DashboardSnapshotsList, error) {
+	return nil, errors.New("not implemented")
+}
+
+func TestGetDashboardSnapshotOmitsTransformationSecrets(t *testing.T) {
+	stored := &dashboardsnapshots.DashboardSnapshot{
+		Key:       "12345",
+		DeleteKey: "54321",
+		OrgID:     1,
+		Expires:   time.Now().Add(time.Hour),
+		Dashboard: snapshotWithTransformationSecrets(),
+	}
+	svc := snapshotsvc.ProvideService(plainSnapshotStore{snap: stored}, nil, nil)
+
+	server := SetupAPITestServer(t, func(hs *HTTPServer) {
+		cfg := setting.NewCfg()
+		// conf/defaults.ini enables snapshots. The GET route has no auth middleware.
+		cfg.SnapshotEnabled = true
+		hs.Cfg = cfg
+		hs.dashboardsnapshotsService = svc
+	})
+
+	res, err := server.Send(server.NewGetRequest("/api/snapshots/12345"))
+	require.NoError(t, err)
+	defer func() { _ = res.Body.Close() }()
+
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, res.StatusCode, string(body))
+
+	responseText := string(body)
+	assert.NotContains(t, responseText, snapshotFilterSecret)
+	assert.NotContains(t, responseText, snapshotExpressionSecret)
+	assert.NotContains(t, responseText, snapshotFieldSecret)
+	assert.Contains(t, responseText, snapshotVisibleSeries)
 }

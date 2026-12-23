@@ -3,6 +3,7 @@ package dashboardsnapshots
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -725,4 +726,65 @@ func TestDeleteExternalDashboardSnapshot(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, "/some/prefix/api/snapshots-delete/abc123", receivedPath)
 	})
+}
+
+func TestCreateExternalDashboardSnapshotOmitsTransformationSecrets(t *testing.T) {
+	const filterSecret = "hidden-filter-value-9f3c"
+	const expressionSecret = "hidden-calc-expression-9f3c"
+	const fieldSecret = "hidden-field-name-9f3c"
+	const visibleSeries = "visible-load"
+
+	var posted []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		posted = body
+		w.Header().Set("Content-Type", "application/json")
+		_, err = w.Write([]byte(`{"key":"k","deleteKey":"d","url":"http://snapshots.example/s","deleteUrl":"http://snapshots.example/d"}`))
+		require.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+
+	dashboard := &common.Unstructured{}
+	raw := []byte(`{
+		"uid": "dash-load",
+		"title": "Shared load",
+		"panels": [{
+			"transformations": [
+				{"id": "filterByValue", "options": {"filters": [{"config": {"options": {"value": "` + filterSecret + `"}}}]}},
+				{"id": "organize", "options": {"excludeByName": {"` + fieldSecret + `": true}}}
+			],
+			"targets": [{"snapshot": [{"data": {"values": [["` + visibleSeries + `"]]}}]}]
+		}],
+		"elements": {
+			"panel-1": {
+				"kind": "Panel",
+				"spec": {
+					"data": {
+						"spec": {
+							"transformations": [{
+								"group": "calculateField",
+								"spec": {"options": {"binary": {"right": "` + expressionSecret + `"}}}
+							}]
+						}
+					}
+				}
+			}
+		}
+	}`)
+	require.NoError(t, json.Unmarshal(raw, dashboard))
+
+	_, err := createExternalDashboardSnapshot(CreateDashboardSnapshotCommand{
+		DashboardCreateCommand: snapshot.DashboardCreateCommand{
+			Dashboard: dashboard,
+			Name:      "Shared load",
+		},
+	}, server.URL, "")
+	require.NoError(t, err)
+
+	body := string(posted)
+	assert.NotContains(t, body, filterSecret)
+	assert.NotContains(t, body, expressionSecret)
+	assert.NotContains(t, body, fieldSecret)
+	assert.Contains(t, body, visibleSeries)
 }
