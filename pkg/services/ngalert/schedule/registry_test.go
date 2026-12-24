@@ -310,6 +310,28 @@ func TestRuleSequencesNeedUpdate(t *testing.T) {
 		}
 		assert.True(t, r.ruleSequencesNeedUpdate(changed))
 	})
+
+	t.Run("same sequence uid in two orgs is tracked per org", func(t *testing.T) {
+		r := newRegistry()
+		sequences := []models.SchedulableRuleSequence{
+			{OrgID: 1, UID: "seq-1", IntervalSeconds: 30},
+			{OrgID: 2, UID: "seq-1", IntervalSeconds: 60},
+		}
+		r.set(nil, nil, sequences)
+		assert.False(t, r.ruleSequencesNeedUpdate(sequences))
+
+		changed := []models.SchedulableRuleSequence{
+			{OrgID: 1, UID: "seq-1", IntervalSeconds: 30},
+			{OrgID: 2, UID: "seq-1", IntervalSeconds: 120},
+		}
+		assert.True(t, r.ruleSequencesNeedUpdate(changed))
+
+		moved := []models.SchedulableRuleSequence{
+			{OrgID: 1, UID: "seq-1", IntervalSeconds: 30},
+			{OrgID: 3, UID: "seq-1", IntervalSeconds: 60},
+		}
+		assert.True(t, r.ruleSequencesNeedUpdate(moved))
+	})
 }
 
 func TestRuleWithFolderFingerprint(t *testing.T) {
