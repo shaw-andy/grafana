@@ -598,6 +598,87 @@ func TestUserInfoSearchesForEmailAndOrgRoles(t *testing.T) {
 	})
 }
 
+func TestUserInfoFetchesConfirmedPrivateEmail(t *testing.T) {
+	testCases := []struct {
+		name          string
+		emails        any
+		expectedEmail string
+	}{
+		{
+			name: "verified primary address is used",
+			emails: []map[string]any{
+				{"email": "other@example.com", "primary": false, "verified": true},
+				{"email": "primary@example.com", "primary": true, "verified": true},
+			},
+			expectedEmail: "primary@example.com",
+		},
+		{
+			name: "confirmed primary address in values is used",
+			emails: map[string]any{"values": []map[string]any{
+				{"email": "primary@example.com", "is_primary": true, "is_confirmed": true},
+			}},
+			expectedEmail: "primary@example.com",
+		},
+		{
+			name: "unverified primary address is ignored",
+			emails: []map[string]any{
+				{"email": "other@example.com", "primary": false, "verified": true},
+				{"email": "primary@example.com", "primary": true, "verified": false},
+			},
+		},
+		{
+			name: "primary address without confirmation flags is ignored",
+			emails: []map[string]any{
+				{"email": "primary@example.com", "primary": true},
+			},
+		},
+		{
+			name: "unconfirmed primary address in values is ignored",
+			emails: map[string]any{"values": []map[string]any{
+				{"email": "other@example.com", "is_primary": false, "is_confirmed": true},
+				{"email": "primary@example.com", "is_primary": true, "is_confirmed": false},
+			}},
+		},
+	}
+
+	cfg := &setting.Cfg{
+		AutoAssignOrg:     true,
+		AutoAssignOrgId:   1,
+		AutoAssignOrgRole: string(org.RoleViewer),
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, err := w.Write([]byte(`{"sub":"subject-1","name":"John Doe"}`))
+				require.NoError(t, err)
+			})
+			mux.HandleFunc("/user/emails", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				require.NoError(t, json.NewEncoder(w).Encode(tc.emails))
+			})
+			ts := httptest.NewServer(mux)
+			t.Cleanup(ts.Close)
+
+			provider := mustNewGenericOAuthProvider(t, &social.OAuthInfo{
+				ApiUrl:          ts.URL + "/user",
+				SkipOrgRoleSync: true,
+			}, cfg,
+				mustProvideOrgRoleMapper(t, cfg, orgtest.NewOrgServiceFake()),
+				ssosettingstests.NewFakeService(),
+				featuremgmt.WithFeatures(),
+				nil)
+
+			actualResult, err := provider.UserInfo(context.Background(), ts.Client(), &oauth2.Token{AccessToken: "access-token"})
+			require.NoError(t, err)
+			require.Equal(t, tc.expectedEmail, actualResult.Email)
+			require.Equal(t, tc.expectedEmail, actualResult.Login)
+		})
+	}
+}
+
 func TestUserInfoSearchesForLogin(t *testing.T) {
 	testCases := []struct {
 		Name               string
