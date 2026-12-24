@@ -1111,6 +1111,147 @@ func TestIntegrationRevokeToken(t *testing.T) {
 		require.Nil(t, err)
 		require.Nil(t, model)
 	})
+
+	// setupRotatedSession creates a session, reads it the way authentication does,
+	// and then rotates it so the earlier read is stale when the session is revoked.
+	setupRotatedSession := func(t *testing.T) (ctx *testContext, stale, rotated, other *auth.UserToken) {
+		t.Helper()
+		now := time.Now().Truncate(time.Second)
+		getTime = func() time.Time { return now }
+		t.Cleanup(func() { getTime = time.Now })
+
+		ctx = createTestContext(t)
+		usr := &user.User{ID: int64(10)}
+		createSession := func() *auth.UserToken {
+			token, err := ctx.tokenService.CreateToken(context.Background(), &auth.CreateTokenCommand{
+				User:      usr,
+				ClientIP:  net.ParseIP("192.168.10.11"),
+				UserAgent: "some user agent",
+			})
+			require.NoError(t, err)
+			return token
+		}
+		session := createSession()
+		other = createSession()
+
+		stale, err := ctx.tokenService.LookupToken(context.Background(), session.UnhashedToken)
+		require.NoError(t, err)
+
+		getTime = func() time.Time { return now.Add(SkipRotationTime + time.Second) }
+		rotated, err = ctx.tokenService.RotateToken(context.Background(), auth.RotateCommand{UnHashedToken: session.UnhashedToken})
+		require.NoError(t, err)
+		require.NotEqual(t, session.UnhashedToken, rotated.UnhashedToken)
+
+		return ctx, stale, rotated, other
+	}
+
+	requireSessionRevoked := func(t *testing.T, ctx *testContext, tokens ...*auth.UserToken) {
+		t.Helper()
+		for _, token := range tokens {
+			_, err := ctx.tokenService.LookupToken(context.Background(), token.UnhashedToken)
+			require.Error(t, err)
+		}
+	}
+
+	t.Run("should delete a session that was rotated after it was read", func(t *testing.T) {
+		ctx, stale, rotated, other := setupRotatedSession(t)
+
+		err := ctx.tokenService.RevokeToken(context.Background(), stale, false)
+		require.NoError(t, err)
+
+		model, err := ctx.getAuthTokenByID(stale.Id)
+		require.NoError(t, err)
+		require.Nil(t, model)
+		requireSessionRevoked(t, ctx, stale, rotated)
+
+		kept, err := ctx.tokenService.LookupToken(context.Background(), other.UnhashedToken)
+		require.NoError(t, err)
+		require.Equal(t, other.Id, kept.Id)
+	})
+
+	t.Run("should soft revoke a session that was rotated after it was read", func(t *testing.T) {
+		ctx, stale, rotated, other := setupRotatedSession(t)
+
+		err := ctx.tokenService.RevokeToken(context.Background(), stale, true)
+		require.NoError(t, err)
+
+		model, err := ctx.getAuthTokenByID(stale.Id)
+		require.NoError(t, err)
+		require.NotNil(t, model)
+		require.Greater(t, model.RevokedAt, int64(0))
+		require.Equal(t, hashToken("", rotated.UnhashedToken), model.AuthToken)
+		requireSessionRevoked(t, ctx, stale, rotated)
+
+		_, err = ctx.tokenService.LookupToken(context.Background(), other.UnhashedToken)
+		require.NoError(t, err)
+	})
+
+	t.Run("should not revoke a session owned by another user", func(t *testing.T) {
+		ctx, _, rotated, _ := setupRotatedSession(t)
+
+		foreign := *rotated
+		foreign.UserId = rotated.UserId + 1
+		err := ctx.tokenService.RevokeToken(context.Background(), &foreign, false)
+		require.ErrorIs(t, err, auth.ErrUserTokenNotFound)
+
+		_, err = ctx.tokenService.LookupToken(context.Background(), rotated.UnhashedToken)
+		require.NoError(t, err)
+	})
+}
+
+func TestIntegrationRotateTokenConcurrentChanges(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	now := time.Now().Truncate(time.Second)
+	getTime = func() time.Time { return now }
+	t.Cleanup(func() { getTime = time.Now })
+
+	ctx := createTestContext(t)
+	usr := &user.User{ID: int64(10)}
+
+	createAndRead := func(t *testing.T) *auth.UserToken {
+		t.Helper()
+		token, err := ctx.tokenService.CreateToken(context.Background(), &auth.CreateTokenCommand{
+			User:      usr,
+			ClientIP:  net.ParseIP("192.168.10.11"),
+			UserAgent: "some user agent",
+		})
+		require.NoError(t, err)
+		read, err := ctx.tokenService.LookupToken(context.Background(), token.UnhashedToken)
+		require.NoError(t, err)
+		return read
+	}
+
+	t.Run("should not rotate a session that was rotated after it was read", func(t *testing.T) {
+		stale := createAndRead(t)
+		first := *stale
+
+		_, err := ctx.tokenService.rotateToken(context.Background(), &first, nil, "")
+		require.NoError(t, err)
+
+		second := *stale
+		_, err = ctx.tokenService.rotateToken(context.Background(), &second, nil, "")
+		require.ErrorIs(t, err, errTokenNotRotated)
+
+		model, err := ctx.getAuthTokenByID(stale.Id)
+		require.NoError(t, err)
+		require.Equal(t, first.AuthToken, model.AuthToken)
+	})
+
+	t.Run("should not rotate a session that was revoked after it was read", func(t *testing.T) {
+		stale := createAndRead(t)
+
+		err := ctx.tokenService.RevokeToken(context.Background(), stale, true)
+		require.NoError(t, err)
+
+		toRotate := *stale
+		_, err = ctx.tokenService.rotateToken(context.Background(), &toRotate, nil, "")
+		require.ErrorIs(t, err, errTokenNotRotated)
+
+		model, err := ctx.getAuthTokenByID(stale.Id)
+		require.NoError(t, err)
+		require.Equal(t, stale.AuthToken, model.AuthToken)
+	})
 }
 
 func TestIntegrationBatchRevokeAllUserTokens(t *testing.T) {

@@ -425,13 +425,14 @@ func (s *UserAuthTokenService) RotateToken(ctx context.Context, cmd auth.RotateC
 
 type rotateTokenQuery struct {
 	sqltemplate.SQLTemplate
-	TokenTable    string
-	UserAgent     string
-	ClientIP      string
-	AuthToken     string
-	AuthTokenSeen any
-	RotatedAt     int64
-	TokenID       int64
+	TokenTable       string
+	UserAgent        string
+	ClientIP         string
+	AuthToken        string
+	AuthTokenSeen    any
+	RotatedAt        int64
+	TokenID          int64
+	CurrentAuthToken string
 }
 
 func (q rotateTokenQuery) Validate() error { return nil }
@@ -461,15 +462,18 @@ func (s *UserAuthTokenService) rotateToken(ctx context.Context, token *auth.User
 	}
 
 	now := getTime()
+	// Only rotate the row this lookup saw: a concurrent rotation or revocation
+	// must not be overwritten.
 	query := rotateTokenQuery{
-		SQLTemplate:   sqltemplate.New(dbHelper.DialectForDriver()),
-		TokenTable:    dbHelper.Table("user_auth_token"),
-		UserAgent:     userAgent,
-		ClientIP:      clientIPStr,
-		AuthToken:     hashedToken,
-		AuthTokenSeen: dbHelper.DB.GetDialect().BooleanValue(false),
-		RotatedAt:     now.Unix(),
-		TokenID:       token.Id,
+		SQLTemplate:      sqltemplate.New(dbHelper.DialectForDriver()),
+		TokenTable:       dbHelper.Table("user_auth_token"),
+		UserAgent:        userAgent,
+		ClientIP:         clientIPStr,
+		AuthToken:        hashedToken,
+		AuthTokenSeen:    dbHelper.DB.GetDialect().BooleanValue(false),
+		RotatedAt:        now.Unix(),
+		TokenID:          token.Id,
+		CurrentAuthToken: token.AuthToken,
 	}
 	rawSQL, err := sqltemplate.Execute(rotateTokenTemplate, query)
 	if err != nil {
@@ -525,15 +529,23 @@ func (s *UserAuthTokenService) RevokeToken(ctx context.Context, token *auth.User
 
 	var rowsAffected int64
 
+	// Match the session by identity only. The token hash and other columns may
+	// have changed since the caller read the row (e.g. a concurrent rotation),
+	// and matching on them would leave the rotated session alive.
 	if soft {
 		model.RevokedAt = getTime().Unix()
 		err = dbHelper.DB.WithDbSession(ctx, func(dbSession *db.Session) error {
-			rowsAffected, err = dbSession.Table(dbHelper.Table("user_auth_token")).ID(model.Id).Update(model)
+			rowsAffected, err = dbSession.Table(dbHelper.Table("user_auth_token")).
+				Where("id = ? AND user_id = ?", model.Id, model.UserId).
+				Cols("revoked_at").
+				Update(&userAuthToken{RevokedAt: model.RevokedAt})
 			return err
 		})
 	} else {
 		err = dbHelper.DB.WithDbSession(ctx, func(dbSession *db.Session) error {
-			rowsAffected, err = dbSession.Table(dbHelper.Table("user_auth_token")).Delete(model)
+			rowsAffected, err = dbSession.Table(dbHelper.Table("user_auth_token")).
+				Where("id = ? AND user_id = ?", model.Id, model.UserId).
+				Delete(&userAuthToken{})
 			return err
 		})
 	}
