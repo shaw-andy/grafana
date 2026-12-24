@@ -37,6 +37,7 @@ import {
   useAddedFunctionsRegistry,
 } from '../extensions/ExtensionRegistriesContext';
 import { pluginImporter } from '../importer/pluginImporter';
+import { findPluginIncludeForPath } from '../pluginIncludePath';
 import { buildPluginSectionNav } from '../utils';
 
 import { PluginErrorBoundary } from './PluginErrorBoundary';
@@ -155,7 +156,7 @@ function AppRootPage({ pluginId, pluginNavSection }: Props) {
       return true;
     }
 
-    const pluginInclude = plugin.meta?.includes.find((include) => include.path === location.pathname);
+    const pluginInclude = findPluginIncludeForPath(plugin.meta.includes, location.pathname);
     // Check if include configuration contains current path
     if (!pluginInclude) {
       return true;

@@ -266,4 +266,70 @@ describe('canAccessPluginPage', () => {
 
     expect(canAccessPluginPage(settings, '/a/grafana-incident-app/incidents/declare')).toBe(false);
   });
+
+  it.each([
+    ['a different letter case', '/a/grafana-incident-app/Incidents/Declare'],
+    ['a trailing slash', '/a/grafana-incident-app/incidents/declare/'],
+    ['different letter case and a trailing slash', '/a/grafana-incident-app/Incidents/Declare/'],
+    ['a query string on a different letter case', '/a/grafana-incident-app/Incidents/Declare?title=outage'],
+    ['percent-encoded letters', '/a/grafana-incident-app/incidents/%64eclare'],
+    ['repeated slashes', '/a/grafana-incident-app//incidents/declare//'],
+    ['a hash fragment', '/a/grafana-incident-app/incidents/declare#form'],
+  ])('returns false for an editor-only page when the path has %s', (_label, path) => {
+    contextSrv.user.orgRole = OrgRole.Viewer;
+    contextSrv.isEditor = false;
+    contextSrv.isGrafanaAdmin = false;
+    const settings = {
+      ...pluginMeta[SupportedPlugin.Incident],
+      includes: [
+        {
+          type: PluginIncludeType.page,
+          name: 'Declare incident',
+          path: '/a/grafana-incident-app/incidents/declare',
+          role: OrgRole.Editor,
+        },
+      ],
+    };
+
+    expect(canAccessPluginPage(settings, path)).toBe(false);
+  });
+
+  it.each([
+    ['a different letter case', '/a/grafana-incident-app/Incidents/Declare'],
+    ['a trailing slash', '/a/grafana-incident-app/incidents/declare/'],
+  ])('returns false for an action-gated page when the path has %s and the user lacks it', (_label, path) => {
+    contextSrv.user.permissions = {};
+    const settings = {
+      ...pluginMeta[SupportedPlugin.Incident],
+      includes: [
+        {
+          type: PluginIncludeType.page,
+          name: 'Declare incident',
+          path: '/a/grafana-incident-app/incidents/declare',
+          action: 'grafana-incident-app.incidents:write',
+        },
+      ],
+    };
+
+    expect(canAccessPluginPage(settings, path)).toBe(false);
+  });
+
+  it('returns true for a path that is not the restricted include', () => {
+    contextSrv.user.orgRole = OrgRole.Viewer;
+    contextSrv.isEditor = false;
+    contextSrv.isGrafanaAdmin = false;
+    const settings = {
+      ...pluginMeta[SupportedPlugin.Incident],
+      includes: [
+        {
+          type: PluginIncludeType.page,
+          name: 'Declare incident',
+          path: '/a/grafana-incident-app/incidents/declare',
+          role: OrgRole.Editor,
+        },
+      ],
+    };
+
+    expect(canAccessPluginPage(settings, '/a/grafana-incident-app/incidents')).toBe(true);
+  });
 });
