@@ -1391,6 +1391,99 @@ func buildJsonDataWithTimeRange(from, to, timezone string) *simplejson.Json {
 	})
 }
 
+const dashboardWithQueriesInRows = `
+{
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "targets": [{"refId": "A", "expr": "top_level_expr"}]
+    },
+    {
+      "id": 2,
+      "type": "row",
+      "collapsed": false,
+      "panels": [
+        {
+          "id": 3,
+          "type": "timeseries",
+          "targets": [{"refId": "A", "expr": "expanded_expr", "query": "expanded_query", "rawSql": "SELECT expanded"}]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "row",
+      "panels": [
+        {
+          "id": 5,
+          "type": "table",
+          "targets": [{"refId": "A", "expr": "no_flag_expr", "rawSql": "SELECT no_flag"}]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "collapsed": false,
+      "panels": [
+        {
+          "id": 7,
+          "type": "row",
+          "collapsed": false,
+          "panels": [
+            {
+              "id": 8,
+              "type": "timeseries",
+              "targets": [{"refId": "A", "expr": "inner_row_expr"}]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "row",
+      "collapsed": true,
+      "targets": [{"refId": "A", "expr": "row_target_expr"}],
+      "panels": [
+        {
+          "id": 10,
+          "type": "timeseries",
+          "targets": [{"refId": "A", "expr": "collapsed_expr", "rawSql": "SELECT collapsed"}]
+        }
+      ]
+    }
+  ]
+}`
+
+func TestSanitizeData(t *testing.T) {
+	data, err := simplejson.NewJson([]byte(dashboardWithQueriesInRows))
+	require.NoError(t, err)
+
+	sanitizeData(data)
+
+	var walk func(panels []any) int
+	walk = func(panels []any) int {
+		count := 0
+		for _, panelObj := range panels {
+			panel := simplejson.NewFromAny(panelObj)
+			for _, targetObj := range panel.Get("targets").MustArray() {
+				target := simplejson.NewFromAny(targetObj)
+				id := panel.Get("id").MustInt64()
+				assert.NotContains(t, target.MustMap(), "expr", "panel %d", id)
+				assert.NotContains(t, target.MustMap(), "query", "panel %d", id)
+				assert.NotContains(t, target.MustMap(), "rawSql", "panel %d", id)
+				assert.Equal(t, "A", target.Get("refId").MustString(), "panel %d", id)
+				count++
+			}
+			count += walk(panel.Get("panels").MustArray())
+		}
+		return count
+	}
+	require.Equal(t, 6, walk(data.Get("panels").MustArray()))
+}
+
 func TestSanitizeDataV2(t *testing.T) {
 	t.Run("removes expr, query, rawSql from query specs", func(t *testing.T) {
 		data := simplejson.NewFromAny(map[string]interface{}{
