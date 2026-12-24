@@ -1,7 +1,15 @@
 // Based on work https://github.com/mohsen1/json-formatter-js
 // License MIT, Copyright (c) 2015 Mohsen Azimi
 
-import { isObject, getObjectName, getType, getValuePreview, cssClass, createElement } from './helpers';
+import {
+  isObject,
+  getObjectName,
+  getType,
+  getValuePreview,
+  getExternalLinkHref,
+  cssClass,
+  createElement,
+} from './helpers';
 
 const DATE_STRING_REGEX =
   /(^\d{1,4}[\.|\\/|-]\d{1,2}[\.|\\/|-]\d{1,4})(\s*(?:0?[1-9]:[0-5]|1(?=[012])\d:[0-5])\d\s*[ap]m)?$/;
@@ -108,10 +116,13 @@ export class JsonExplorer {
   }
 
   /*
-   * is this a URL string?
+   * link address for a URL string, or undefined when it is not a linkable URL
    */
-  private get isUrl(): boolean {
-    return this.type === 'string' && this.json.indexOf('http') === 0;
+  private get urlHref(): string | undefined {
+    if (this.type !== 'string' || this.json.indexOf('http') !== 0) {
+      return undefined;
+    }
+    return getExternalLinkHref(this.json);
   }
 
   /*
@@ -296,16 +307,17 @@ export class JsonExplorer {
       // Primitive values
     } else {
       // make a value holder element
-      const value = this.isUrl ? createElement('a') : createElement('span');
+      const urlHref = this.urlHref;
+      const value = urlHref ? createElement('a') : createElement('span');
 
       // add type and other type related CSS classes
       value.classList.add(cssClass(this.type));
       if (this.isDate) {
         value.classList.add(cssClass('date'));
       }
-      if (this.isUrl) {
+      if (urlHref) {
         value.classList.add(cssClass('url'));
-        value.setAttribute('href', this.json);
+        value.setAttribute('href', urlHref);
       }
 
       // Append value content to value element
