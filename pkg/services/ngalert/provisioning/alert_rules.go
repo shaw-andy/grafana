@@ -25,6 +25,7 @@ import (
 type ruleAccessControlService interface {
 	AuthorizeRuleGroupRead(ctx context.Context, user identity.Requester, rules models.RulesGroup) error
 	AuthorizeRuleGroupWrite(ctx context.Context, user identity.Requester, change *store.GroupDelta) error
+	AuthorizeNotificationSettingsWrite(ctx context.Context, user identity.Requester, settings *models.NotificationSettings) error
 	AuthorizeRuleRead(ctx context.Context, user identity.Requester, rule *models.AlertRule) error
 	// CanReadAllRules returns true if the user has full access to read rules via provisioning API and bypass regular checks
 	CanReadAllRules(ctx context.Context, user identity.Requester) (bool, error)
@@ -382,6 +383,12 @@ func (service *AlertRuleService) GetAlertRule(ctx context.Context, user identity
 		return models.AlertRule{}, utils.ManagerProperties{}, err
 	}
 	return rule, managerProps, nil
+}
+
+// AuthorizeNotificationSettings checks that the user may route a rule to the receivers referenced by the notification
+// settings, using the same checks that CreateAlertRule and UpdateAlertRule apply.
+func (service *AlertRuleService) AuthorizeNotificationSettings(ctx context.Context, user identity.Requester, settings *models.NotificationSettings) error {
+	return service.authz.AuthorizeNotificationSettingsWrite(ctx, user, settings)
 }
 
 type AlertRuleWithFolderFullpath struct {

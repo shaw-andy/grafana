@@ -271,6 +271,10 @@ func (s *legacyStorage) Create(ctx context.Context, obj runtime.Object, createVa
 		return nil, err
 	}
 
+	if err := s.authorizeNotificationSettings(ctx, user, obj, nil); err != nil {
+		return nil, err
+	}
+
 	if createValidation != nil {
 		if err := createValidation(ctx, obj); err != nil {
 			return nil, err
@@ -318,6 +322,10 @@ func (s *legacyStorage) Update(ctx context.Context, name string, objInfo rest.Up
 	if err != nil {
 		return old, false, err
 	}
+	if err := s.authorizeNotificationSettings(ctx, user, obj, old); err != nil {
+		return nil, false, err
+	}
+
 	if updateValidation != nil {
 		if err := updateValidation(ctx, obj, old); err != nil {
 			return nil, false, err
@@ -350,6 +358,33 @@ func (s *legacyStorage) Update(ctx context.Context, name string, objInfo rest.Up
 	}
 
 	return rule, false, nil
+}
+
+// authorizeNotificationSettings must run before admission. Admission reports whether the receivers and time intervals
+// referenced by the rule exist, which would reveal their names to users who are not allowed to read them.
+func (s *legacyStorage) authorizeNotificationSettings(ctx context.Context, user identity.Requester, obj, old runtime.Object) error {
+	settings, err := notificationSettingsFrom(obj)
+	if err != nil || settings == nil {
+		return err
+	}
+	if old != nil {
+		if existing, err := notificationSettingsFrom(old); err == nil && existing.Equals(settings) {
+			return nil
+		}
+	}
+	return s.service.AuthorizeNotificationSettings(ctx, user, settings)
+}
+
+func notificationSettingsFrom(obj runtime.Object) (*ngmodels.NotificationSettings, error) {
+	rule, ok := obj.(*model.AlertRule)
+	if !ok || rule.Spec.NotificationSettings == nil {
+		return nil, nil
+	}
+	settings, err := ConvertNotificationSettings(rule.Spec.NotificationSettings)
+	if err != nil {
+		return nil, err
+	}
+	return &settings, nil
 }
 
 func (s *legacyStorage) Delete(ctx context.Context, name string, deleteValidation rest.ValidateObjectFunc, opts *metav1.DeleteOptions) (runtime.Object, bool, error) {

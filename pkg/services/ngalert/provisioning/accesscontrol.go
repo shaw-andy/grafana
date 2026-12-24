@@ -14,6 +14,7 @@ type RuleAccessControlService interface {
 	AuthorizeAccessToRuleGroup(ctx context.Context, user identity.Requester, rules models.RulesGroup) error
 	AuthorizeAccessInFolder(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error
 	AuthorizeRuleChanges(ctx context.Context, user identity.Requester, change *store.GroupDelta) error
+	AuthorizeNotificationSettings(ctx context.Context, user identity.Requester, settings *models.NotificationSettings) error
 	HasAccessInFolder(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
 }
 
@@ -70,6 +71,19 @@ func (p *provisioningRuleAccessControl) AuthorizeRuleGroupWrite(ctx context.Cont
 	}
 	if !can {
 		return p.AuthorizeRuleChanges(ctx, user, change)
+	}
+	return nil
+}
+
+// AuthorizeNotificationSettingsWrite authorizes the user to set the given notification settings on a rule.
+// It applies the same receiver checks as AuthorizeRuleGroupWrite, including the bypass for users who can write all rules.
+func (p *provisioningRuleAccessControl) AuthorizeNotificationSettingsWrite(ctx context.Context, user identity.Requester, settings *models.NotificationSettings) error {
+	can, err := p.CanWriteAllRules(ctx, user)
+	if err != nil {
+		return err
+	}
+	if !can {
+		return p.AuthorizeNotificationSettings(ctx, user, settings)
 	}
 	return nil
 }

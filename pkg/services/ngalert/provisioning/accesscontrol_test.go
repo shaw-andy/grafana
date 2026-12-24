@@ -314,3 +314,53 @@ func TestAuthorizeRuleChanges(t *testing.T) {
 		require.ErrorIs(t, err, expected)
 	})
 }
+
+func TestAuthorizeNotificationSettingsWrite(t *testing.T) {
+	testUser := &user.SignedInUser{}
+	settings := &models.NotificationSettings{ContactPointRouting: &models.ContactPointRouting{Receiver: "test"}}
+
+	t.Run("should return nil when user has provisioning permissions", func(t *testing.T) {
+		rs := &fakes.FakeRuleService{}
+		provisioner := provisioningRuleAccessControl{
+			RuleAccessControlService: rs,
+		}
+
+		rs.HasAccessFunc = func(ctx context.Context, user identity.Requester, evaluator accesscontrol.Evaluator) (bool, error) {
+			return true, nil
+		}
+
+		err := provisioner.AuthorizeNotificationSettingsWrite(context.Background(), testUser, settings)
+		require.NoError(t, err)
+
+		require.Len(t, rs.Calls, 1)
+		require.Equal(t, "HasAccess", rs.Calls[0].MethodName)
+		assert.Equal(t, accesscontrol.EvalAny(
+			accesscontrol.EvalPermission(accesscontrol.ActionAlertingProvisioningWrite),
+			accesscontrol.EvalPermission(accesscontrol.ActionAlertingRulesProvisioningWrite),
+		).GoString(), rs.Calls[0].Arguments[2].(accesscontrol.Evaluator).GoString())
+	})
+
+	t.Run("should call upstream method if no provisioning permissions", func(t *testing.T) {
+		rs := &fakes.FakeRuleService{}
+		provisioner := provisioningRuleAccessControl{
+			RuleAccessControlService: rs,
+		}
+
+		rs.HasAccessFunc = func(ctx context.Context, user identity.Requester, evaluator accesscontrol.Evaluator) (bool, error) {
+			return false, nil
+		}
+		expected := errors.New("test")
+		rs.AuthorizeNotificationSettingsFunc = func(ctx context.Context, user identity.Requester, s *models.NotificationSettings) error {
+			return expected
+		}
+
+		err := provisioner.AuthorizeNotificationSettingsWrite(context.Background(), testUser, settings)
+		require.ErrorIs(t, err, expected)
+
+		require.Len(t, rs.Calls, 2)
+		require.Equal(t, "HasAccess", rs.Calls[0].MethodName)
+		require.Equal(t, "AuthorizeNotificationSettings", rs.Calls[1].MethodName)
+		require.Equal(t, testUser, rs.Calls[1].Arguments[1])
+		require.Equal(t, settings, rs.Calls[1].Arguments[2])
+	})
+}
