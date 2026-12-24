@@ -345,6 +345,13 @@ func (proxy *DataSourceProxy) validateRequest() error {
 		}
 	}
 
+	switch proxy.dataSource.PluginType() {
+	case datasources.DS_INFLUXDB, datasources.DS_INFLUXDB_08:
+		if err := proxy.validateInfluxRequest(); err != nil {
+			return err
+		}
+	}
+
 	// found route if there are any
 	for _, route := range proxy.pluginRoutes {
 		// method match

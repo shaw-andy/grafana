@@ -1059,6 +1059,145 @@ func TestDataSourceProxy_requestHandling(t *testing.T) {
 	})
 }
 
+func TestDataSourceProxy_InfluxDBReadOnly(t *testing.T) {
+	const formContentType = "application/x-www-form-urlencoded"
+
+	newProxy := func(t *testing.T, dsType, dsURL, method, proxyPath string, query url.Values, contentType, body string) *DataSourceProxy {
+		t.Helper()
+		target := "/api/datasources/proxy/uid/influx/" + proxyPath
+		if len(query) > 0 {
+			target += "?" + query.Encode()
+		}
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, target, reader)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		ctx := &contextmodel.ReqContext{
+			SignedInUser: &user.SignedInUser{OrgRole: org.RoleViewer},
+			Context: &web.Context{
+				Req:  req,
+				Resp: web.NewResponseWriter(method, httptest.NewRecorder()),
+			},
+		}
+		ds := &datasources.DataSource{Type: dsType, URL: dsURL, User: "user", Database: "site"}
+		proxy, err := setupDSProxyTest(t, ctx, ds, nil, proxyPath)
+		require.NoError(t, err)
+		return proxy
+	}
+
+	q := func(statement string) url.Values {
+		return url.Values{"db": {"site"}, "q": {statement}}
+	}
+
+	t.Run("allows read queries", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, dsType, method, path string
+			query                      url.Values
+			contentType, body          string
+		}{
+			{name: "select", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q(`SELECT mean("value") FROM "cpu" WHERE time > now() - 1h GROUP BY time(1m)`)},
+			{name: "multiple statements", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q(`SHOW MEASUREMENTS; SELECT * FROM cpu WHERE host = 'a;b';`)},
+			{name: "show tag values", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q(`SHOW TAG VALUES WITH KEY = "host"`)},
+			{name: "explain", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q(`EXPLAIN ANALYZE SELECT * FROM cpu`)},
+			{name: "identifiers containing keywords", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q(`SELECT "dropped_packets", created FROM "settings" WHERE "action" = 'deleted'`)},
+			{name: "post form", dsType: datasources.DS_INFLUXDB, method: http.MethodPost, path: "query", contentType: formContentType, body: q(`SELECT * FROM cpu`).Encode()},
+			{name: "0.8 select", dsType: datasources.DS_INFLUXDB_08, method: http.MethodGet, path: "series", query: url.Values{"q": {"select * from cpu"}}},
+			{name: "0.8 list series", dsType: datasources.DS_INFLUXDB_08, method: http.MethodGet, path: "series", query: url.Values{"q": {"list series"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				proxy := newProxy(t, tc.dsType, "http://influxdb:8086", tc.method, tc.path, tc.query, tc.contentType, tc.body)
+				require.NoError(t, proxy.validateRequest())
+			})
+		}
+	})
+
+	t.Run("rejects writes and non-read queries", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, dsType, method, path string
+			query                      url.Values
+			contentType, body          string
+		}{
+			{name: "drop database", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("DROP DATABASE site")},
+			{name: "delete series", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("delete from cpu")},
+			{name: "create admin user", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("CREATE USER ops WITH PASSWORD 'placeholder' WITH ALL PRIVILEGES")},
+			{name: "set password", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("SET PASSWORD FOR ops = 'placeholder'")},
+			{name: "grant", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("GRANT ALL TO ops")},
+			{name: "kill query", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("KILL QUERY 1")},
+			{name: "drop after a read", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("SELECT value FROM cpu; DROP DATABASE site")},
+			{name: "select into", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q(`SELECT * INTO "copy" FROM cpu`)},
+			{name: "select into after a decimal", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q(`SELECT 1.5into "copy" FROM cpu`)},
+			{name: "drop hidden by a comment", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("SELECT * FROM cpu -- '\n; DROP DATABASE site -- '")},
+			{name: "drop hidden by a regex", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("SELECT * FROM /'/; DROP DATABASE site; SELECT * FROM /'/")},
+			{name: "unknown statement", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: q("SELECT * FROM cpu; FLUSH")},
+			{name: "second q parameter", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", query: url.Values{"q": {"SELECT * FROM cpu", "DROP DATABASE site"}}},
+			{name: "drop in post form", dsType: datasources.DS_INFLUXDB, method: http.MethodPost, path: "query", contentType: formContentType, body: q("DROP DATABASE site").Encode()},
+			{name: "multipart post", dsType: datasources.DS_INFLUXDB, method: http.MethodPost, path: "query", contentType: "multipart/form-data; boundary=x", body: "--x\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nDROP DATABASE site\r\n--x--\r\n"},
+			{name: "get with body", dsType: datasources.DS_INFLUXDB, method: http.MethodGet, path: "query", contentType: "multipart/form-data; boundary=x", body: "--x\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nDROP DATABASE site\r\n--x--\r\n"},
+			{name: "1.x write", dsType: datasources.DS_INFLUXDB, method: http.MethodPost, path: "write", query: url.Values{"db": {"site"}}, body: "cpu value=1\n"},
+			{name: "v2 write", dsType: datasources.DS_INFLUXDB, method: http.MethodPost, path: "api/v2/write", query: url.Values{"bucket": {"site"}}, body: "cpu value=1\n"},
+			{name: "v2 delete", dsType: datasources.DS_INFLUXDB, method: http.MethodPost, path: "api/v2/delete", query: url.Values{"bucket": {"site"}}, contentType: "application/json", body: `{"predicate":"_measurement=\"cpu\""}`},
+			{name: "flux query", dsType: datasources.DS_INFLUXDB, method: http.MethodPost, path: "api/v2/query", contentType: "application/vnd.flux", body: `from(bucket:"site") |> to(bucket:"copy")`},
+			{name: "escaped write path", dsType: datasources.DS_INFLUXDB, method: http.MethodPost, path: "%77rite", query: url.Values{"db": {"site"}}, body: "cpu value=1\n"},
+			{name: "path traversal", dsType: datasources.DS_INFLUXDB, method: http.MethodPost, path: "query/../write", query: url.Values{"db": {"site"}}, body: "cpu value=1\n"},
+			{name: "delete method", dsType: datasources.DS_INFLUXDB, method: http.MethodDelete, path: "query", query: q("SELECT * FROM cpu")},
+			{name: "0.8 drop series", dsType: datasources.DS_INFLUXDB_08, method: http.MethodGet, path: "series", query: url.Values{"q": {"drop series cpu"}}},
+			{name: "0.8 continuous query", dsType: datasources.DS_INFLUXDB_08, method: http.MethodGet, path: "series", query: url.Values{"q": {"select * from cpu into cpu.copy"}}},
+			{name: "0.8 write", dsType: datasources.DS_INFLUXDB_08, method: http.MethodPost, path: "series", body: `[{"name":"cpu","columns":["value"],"points":[[1]]}]`},
+			{name: "0.8 users", dsType: datasources.DS_INFLUXDB_08, method: http.MethodGet, path: "users"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				proxy := newProxy(t, tc.dsType, "http://influxdb:8086", tc.method, tc.path, tc.query, tc.contentType, tc.body)
+				require.Error(t, proxy.validateRequest())
+			})
+		}
+	})
+
+	t.Run("rejects semicolon separated query parameters", func(t *testing.T) {
+		proxy := newProxy(t, datasources.DS_INFLUXDB, "http://influxdb:8086", http.MethodGet, "query", q("SELECT * FROM cpu"), "", "")
+		proxy.ctx.Req.URL.RawQuery = "x=1;q=DROP%20DATABASE%20site&" + proxy.ctx.Req.URL.RawQuery
+		require.Error(t, proxy.validateRequest())
+	})
+
+	t.Run("does not forward rejected requests with the stored credentials", func(t *testing.T) {
+		var received []*http.Request
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			received = append(received, r)
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(backend.Close)
+
+		proxy := newProxy(t, datasources.DS_INFLUXDB, backend.URL, http.MethodGet, "query", q("DROP DATABASE site"), "", "")
+		proxy.HandleRequest()
+
+		assert.Equal(t, http.StatusForbidden, proxy.ctx.Resp.(web.ResponseWriter).Status())
+		assert.Empty(t, received)
+	})
+
+	t.Run("forwards the validated post form", func(t *testing.T) {
+		var gotPath, gotQuery, gotAuthUser string
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			require.NoError(t, r.ParseForm())
+			gotQuery = r.Form.Get("q")
+			gotAuthUser, _, _ = r.BasicAuth()
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(backend.Close)
+
+		proxy := newProxy(t, datasources.DS_INFLUXDB, backend.URL, http.MethodPost, "query", nil, formContentType, q("SELECT * FROM cpu").Encode())
+		proxy.HandleRequest()
+
+		assert.Equal(t, http.StatusOK, proxy.ctx.Resp.(web.ResponseWriter).Status())
+		assert.Equal(t, "/query", gotPath)
+		assert.Equal(t, "SELECT * FROM cpu", gotQuery)
+		assert.Equal(t, "user", gotAuthUser)
+	})
+}
+
 func TestNewDataSourceProxy_InvalidURL(t *testing.T) {
 	ctx := contextmodel.ReqContext{
 		Context:      &web.Context{},
