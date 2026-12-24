@@ -1570,7 +1570,9 @@ Name to be used as client identity for EHLO in SMTP conversation, default is `<i
 
 #### `startTLS_policy`
 
-Either `OpportunisticStartTLS`, `MandatoryStartTLS`, `NoStartTLS`, or `empty`. Default is `empty`.
+Either `MandatoryStartTLS`, `OpportunisticStartTLS`, or `NoStartTLS`. Default is `MandatoryStartTLS`. An empty or unrecognized value is treated as `MandatoryStartTLS`, which fails the send if the SMTP server doesn't offer STARTTLS. This setting has no effect on port 465, which always uses implicit TLS.
+
+`OpportunisticStartTLS` and `NoStartTLS` can send email and SMTP credentials unencrypted. Use them only for SMTP servers that don't support TLS on a trusted network.
 
 #### `enable_tracing`
 
