@@ -11,6 +11,15 @@ describe('Markdown wrapper', () => {
     expect(str).toBe('&lt;script&gt;alert()&lt;/script&gt;');
   });
 
+  it.each([
+    ['renderMarkdown', renderMarkdown],
+    ['renderTextPanelMarkdown', renderTextPanelMarkdown],
+  ])('%s should drop CSS url declarations', (_name, render) => {
+    expect(render('<div style="color:red; background-image:url(/logout)">x</div>')).toBe(
+      '<div style="color:red;">x</div>'
+    );
+  });
+
   it('should only escape (and not remove) code blocks inside markdown', () => {
     const inlineCodeBlock = renderMarkdown('This is a piece of code block: `<script>alert()</script>`');
     expect(inlineCodeBlock.trim()).toBe(

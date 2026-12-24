@@ -3,6 +3,12 @@ import { CodeLanguage, TextMode } from '../panelcfg.gen';
 import { getCodeMirrorLanguage, getInterpolateFormat, transformContent } from './utils';
 
 describe('transformContent', () => {
+  it.each([TextMode.HTML, TextMode.Markdown])('drops CSS url declarations in %s mode', (mode) => {
+    expect(
+      transformContent(mode, '<div style="color:red; border-image-source:url(/profile/switch-org/2)">x</div>', false)
+    ).toBe('<div style="color:red;">x</div>');
+  });
+
   describe('never returns an empty string', () => {
     // DangerouslySetHtmlContent throws on falsy html, so any of these would
     // crash the panel.

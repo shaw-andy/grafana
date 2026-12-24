@@ -70,6 +70,14 @@ describe('TextPanel', () => {
     expect(() => setup(props)).not.toThrow();
   });
 
+  it.each([TextMode.HTML, TextMode.Markdown])('drops CSS url declarations in %s mode', (mode) => {
+    const content = '<div style="color:red; background-image:url(/logout)">x</div>';
+    replaceVariablesMock.mockReturnValueOnce(content);
+    setup({ ...defaultProps, options: { content, mode } });
+
+    expect(screen.getByTestId('TextPanel-converted-content').innerHTML).toBe('<div style="color:red;">x</div>');
+  });
+
   it('sanitizes content in html mode', () => {
     const contentTest = '<form><p>Form tags are sanitized.</p></form>\n<script>Script tags are sanitized.</script>';
     replaceVariablesMock.mockReturnValueOnce(contentTest);

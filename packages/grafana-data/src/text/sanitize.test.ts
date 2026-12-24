@@ -10,6 +10,32 @@ describe('sanitizeTextPanelContent', () => {
     );
   });
 
+  it.each([
+    'background-image:url(/logout)',
+    `background:url('/logout')`,
+    'border-image:url(/logout) 30',
+    'border-image-source:url(/logout)',
+    'list-style:url(/logout)',
+    'list-style-image:url(/logout)',
+    'background-image:url(/profile/switch-org/2)',
+    'background-image: URL( /logout )',
+    `background-image:image-set('/logout' 1x)`,
+    'background:var(--bg, url(/logout))',
+    'background:u&#114;l(/logout)',
+    'background:url&lpar;/logout)',
+    'background:\\75rl(/logout)',
+  ])('should drop the declaration that loads an address in %s', (declaration) => {
+    expect(sanitizeTextPanelContent(`<div style="color:red; ${declaration}">x</div>`)).toBe(
+      '<div style="color:red;">x</div>'
+    );
+  });
+
+  it('should keep CSS functions that do not load an address', () => {
+    const html =
+      '<div style="background:linear-gradient(90deg, rgb(1, 2, 3), red); width:calc(100% - 2px); color:var(--text, red); list-style:none;"></div>';
+    expect(sanitizeTextPanelContent(html)).toBe(html);
+  });
+
   it('should escape xss payload', () => {
     const html = '<script>alert(1)</script>';
     const str = sanitizeTextPanelContent(html);
