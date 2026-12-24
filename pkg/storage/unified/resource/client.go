@@ -114,7 +114,7 @@ func NewLocalResourceClient(srv ResourceServer) ResourceClient {
 	channel := &inprocgrpc.Channel{}
 	tracer := otel.Tracer("github.com/grafana/grafana/pkg/storage/unified/resource")
 
-	grpcAuthInt := grpcutils.NewUnsafeAuthenticator(tracer)
+	grpcAuthInt := newInProcAuthenticator(grpcutils.NewUnsafeAuthenticator(tracer))
 
 	var metricsInt grpc.UnaryServerInterceptor
 	if s, ok := srv.(*server); ok {
@@ -170,6 +170,27 @@ func NewLocalResourceClient(srv ResourceServer) ResourceClient {
 	cc = grpchan.InterceptClientConn(cc, retryInterceptor, nil)
 
 	return newResourceClient(cc, cc)
+}
+
+// newInProcAuthenticator authorizes in-process calls as the caller on the client side of the
+// channel. The in-process access token is minted for the Grafana service with wildcard
+// permissions, so it may only stand in for the service identity itself: any other caller,
+// including a user without an ID token, must be authorized as that caller.
+func newInProcAuthenticator(authenticateToken grpcAuth.AuthFunc) grpcAuth.AuthFunc {
+	return func(ctx context.Context) (context.Context, error) {
+		clientCtx := inprocgrpc.ClientContext(ctx)
+		if clientCtx == nil {
+			return nil, status.Error(codes.Unauthenticated, "missing in-process caller")
+		}
+		caller, ok := types.AuthInfoFrom(clientCtx)
+		if !ok || caller == nil {
+			return nil, status.Error(codes.Unauthenticated, "missing in-process caller identity")
+		}
+		if identity.IsServiceIdentity(clientCtx) {
+			return authenticateToken(ctx)
+		}
+		return types.WithAuthInfo(ctx, caller), nil
+	}
 }
 
 type RemoteResourceClientConfig struct {
@@ -244,7 +265,7 @@ var authLogger = log.New("resource-client-auth-interceptor")
 const (
 	identityModeService         = "service"          // internal service identity, or an access policy calling on its own behalf
 	identityModeIDToken         = "id_token"         // user, ID token forwarded alongside the service token
-	identityModeOnBehalfOf      = "obo"              // user, carried inside the exchanged access token
+	identityModeOnBehalfOf      = "obo"              // user, carried inside the exchanged access token or the in-process call
 	identityModeFallbackService = "fallback_service" // user identity dropped; storage authorizes the service instead
 	identityModeDenied          = "denied"           // user identity dropped and the fallback is switched off
 )
@@ -255,11 +276,9 @@ var clientIdentityTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help: "Outgoing unified storage calls by how the caller's identity was carried.",
 }, []string{"mode"})
 
-// IDTokenExtractor keeps the service-identity fallback unconditionally. Used by the in-process
-// client, whose token never leaves the process and whose on-prem users have no ID token.
-var IDTokenExtractor = newIDTokenExtractor(RemoteResourceClientConfig{
-	RequireCallerIdentity: func(context.Context) bool { return false },
-})
+// IDTokenExtractor is used by the in-process client. Its server authorizes the caller taken from
+// the client context, so a user without an ID token (e.g. an on-prem session) is still carried.
+var IDTokenExtractor = newIDTokenExtractor(RemoteResourceClientConfig{CarriesCallerIdentity: true})
 
 // requireCallerIdentityFlag reads the deny policy from OpenFeature per request: the provider is
 // only reachable after the client is built, and targeting is per namespace.

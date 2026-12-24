@@ -2,6 +2,8 @@ package resource
 
 import (
 	"context"
+	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -12,9 +14,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	authnlib "github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
+	"github.com/grafana/grafana/pkg/storage/unified/resourcepb"
 )
 
 func TestIDTokenExtractor(t *testing.T) {
@@ -29,6 +33,112 @@ func TestIDTokenExtractor(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Empty(t, token)
 	})
+	t.Run("should carry a user without an id token in the in-process call", func(t *testing.T) {
+		before := testutil.ToFloat64(clientIdentityTotal.WithLabelValues(identityModeOnBehalfOf))
+		ctx := types.WithAuthInfo(context.Background(), &identity.StaticRequester{Type: types.TypeUser})
+		token, err := IDTokenExtractor(ctx)
+		assert.NoError(t, err)
+		assert.Empty(t, token)
+		assert.Equal(t, before+1, testutil.ToFloat64(clientIdentityTotal.WithLabelValues(identityModeOnBehalfOf)))
+	})
+}
+
+// A session user has no ID token. The in-process client must still have storage authorize that
+// user, not the service access token it attaches to every call.
+func TestLocalResourceClientAuthorizesCaller(t *testing.T) {
+	access := &serviceOnlyAccessClient{}
+	client := NewLocalResourceClient(newWatchTestServer(t, watchTestServerOpts{AccessClient: access}))
+
+	serviceCtx := identity.WithServiceIdentityContext(context.Background(), 1)
+	viewer := &identity.StaticRequester{
+		Type:      types.TypeUser,
+		UserID:    7,
+		UserUID:   "viewer",
+		OrgID:     1,
+		OrgRole:   identity.RoleViewer,
+		Namespace: "default",
+		AccessTokenClaims: &authnlib.Claims[authnlib.AccessTokenClaims]{Rest: authnlib.AccessTokenClaims{
+			DelegatedPermissions: identity.ServiceIdentityClaims.Rest.DelegatedPermissions,
+		}},
+	}
+	viewerCtx := identity.WithRequester(context.Background(), viewer)
+
+	key := &resourcepb.ResourceKey{Group: "dashboard.grafana.app", Resource: "dashboards", Namespace: "default", Name: "team-dash"}
+	value := []byte(`{
+		"apiVersion": "dashboard.grafana.app/v1",
+		"kind": "Dashboard",
+		"metadata": {"name": "team-dash", "namespace": "default", "annotations": {"grafana.app/folder": "team-folder"}},
+		"spec": {"title": "team dashboard"}
+	}`)
+	created, err := client.Create(serviceCtx, &resourcepb.CreateRequest{Key: key, Value: value})
+	require.NoError(t, err)
+	require.Nil(t, created.Error)
+
+	read, err := client.Read(viewerCtx, &resourcepb.ReadRequest{Key: key})
+	require.NoError(t, err)
+	require.NotNil(t, read.Error)
+	require.Equal(t, int32(http.StatusForbidden), read.Error.Code)
+	require.Empty(t, read.Value)
+
+	list, err := client.List(viewerCtx, &resourcepb.ListRequest{
+		Source:  resourcepb.ListRequest_STORE,
+		Limit:   10,
+		Options: &resourcepb.ListOptions{Key: &resourcepb.ResourceKey{Group: key.Group, Resource: key.Resource, Namespace: key.Namespace}},
+	})
+	require.NoError(t, err)
+	require.Empty(t, list.Items)
+
+	updated, err := client.Update(viewerCtx, &resourcepb.UpdateRequest{Key: key, Value: value, ResourceVersion: created.ResourceVersion})
+	require.NoError(t, err)
+	require.NotNil(t, updated.Error)
+
+	deleted, err := client.Delete(viewerCtx, &resourcepb.DeleteRequest{Key: key, ResourceVersion: created.ResourceVersion})
+	require.NoError(t, err)
+	require.NotNil(t, deleted.Error)
+
+	require.Contains(t, access.checkedCallers(), viewer.GetUID())
+
+	stored, err := client.Read(serviceCtx, &resourcepb.ReadRequest{Key: key})
+	require.NoError(t, err)
+	require.Nil(t, stored.Error)
+	require.Equal(t, created.ResourceVersion, stored.ResourceVersion)
+}
+
+// serviceOnlyAccessClient allows only access-policy callers and records every caller it checks.
+type serviceOnlyAccessClient struct {
+	mu      sync.Mutex
+	callers []string
+}
+
+func (c *serviceOnlyAccessClient) allowed(info types.AuthInfo) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.callers = append(c.callers, info.GetUID())
+	return info.GetIdentityType() == types.TypeAccessPolicy
+}
+
+func (c *serviceOnlyAccessClient) checkedCallers() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.callers...)
+}
+
+func (c *serviceOnlyAccessClient) Check(_ context.Context, info types.AuthInfo, _ types.CheckRequest, _ string) (types.CheckResponse, error) {
+	return types.CheckResponse{Allowed: c.allowed(info), Zookie: types.NoopZookie{}}, nil
+}
+
+func (c *serviceOnlyAccessClient) Compile(_ context.Context, info types.AuthInfo, _ types.ListRequest) (types.ItemChecker, types.Zookie, error) {
+	allowed := c.allowed(info)
+	return func(string, string) bool { return allowed }, types.NoopZookie{}, nil
+}
+
+func (c *serviceOnlyAccessClient) BatchCheck(_ context.Context, info types.AuthInfo, req types.BatchCheckRequest) (types.BatchCheckResponse, error) {
+	allowed := c.allowed(info)
+	results := make(map[string]types.BatchCheckResult, len(req.Checks))
+	for _, item := range req.Checks {
+		results[item.CorrelationID] = types.BatchCheckResult{Allowed: allowed}
+	}
+	return types.BatchCheckResponse{Results: results}, nil
 }
 
 func TestNewIDTokenExtractor(t *testing.T) {
