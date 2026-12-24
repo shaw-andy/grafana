@@ -7,14 +7,15 @@ import { getDataSourceInstance } from '@grafana/runtime/unstable';
 import { contextSrv } from 'app/core/services/context_srv';
 
 import { hasSelection } from './kubernetesData';
+import { KUBERNETES_FILTER_STORAGE_PREFIX } from './kubernetesFilterStorage';
 
 /**
- * localStorage key of the current org's Kubernetes card scope (JSON of KubernetesFilter). Datasource
- * uids are unique per org, so the key carries the org id like Explore's last-used datasource does;
- * the browser profile is the user boundary, as for the sibling homepage filters.
+ * localStorage key of the signed-in user's Kubernetes card scope (JSON of KubernetesFilter). The scope
+ * names clusters, namespaces, nodes, and a datasource, so the key carries the user id as well as the
+ * org id (datasource uids are unique per org): a browser profile can be shared by several users.
  */
 export function kubernetesFilterStorageKey(): string {
-  return `grafana.home.kubernetes.filter.${contextSrv.user.orgId}`;
+  return `${KUBERNETES_FILTER_STORAGE_PREFIX}${contextSrv.user.orgId}.${contextSrv.user.id}`;
 }
 
 // An empty regex alternative would match series that lack the label, so blank entries are dropped.

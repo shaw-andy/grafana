@@ -68,6 +68,7 @@ describe('ProfileButton', () => {
     config.newsFeedEnabled = originalNewsFeedEnabled;
     config.auth.disableSignoutMenu = originalDisableSignoutMenu;
     document.body.removeChild(mainView);
+    window.localStorage.clear();
   });
 
   it('should not render the sign out divider when the sign out menu is disabled', async () => {
@@ -81,6 +82,25 @@ describe('ProfileButton', () => {
     expect(screen.queryByRole('menuitem', { name: /sign out/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('menuitem')).toHaveLength(3);
     expect(Array.from(menu.children)).toHaveLength(4);
+  });
+
+  it('should clear saved homepage Kubernetes filters when signing out', async () => {
+    window.localStorage.setItem('grafana.home.kubernetes.filter.1', '{"cluster":"prod"}');
+    window.localStorage.setItem('grafana.home.kubernetes.filter.1.2', '{"cluster":"prod"}');
+    window.localStorage.setItem('grafana.home.overview.option', 'kubernetes');
+
+    render(<ProfileButton {...defaultProps} />);
+
+    await user.click(screen.getByRole('button', { name: /profile/i }));
+    const signOut = await screen.findByRole('menuitem', { name: /sign out/i });
+    expect(signOut).toHaveAttribute('href', `${config.appSubUrl}/logout`);
+    // jsdom cannot navigate; the logout request itself is the server's concern.
+    signOut.addEventListener('click', (event) => event.preventDefault());
+    await user.click(signOut);
+
+    expect(window.localStorage.getItem('grafana.home.kubernetes.filter.1')).toBeNull();
+    expect(window.localStorage.getItem('grafana.home.kubernetes.filter.1.2')).toBeNull();
+    expect(window.localStorage.getItem('grafana.home.overview.option')).toBe('kubernetes');
   });
 
   it('should return focus to the profile button when the news feed drawer is closed', async () => {

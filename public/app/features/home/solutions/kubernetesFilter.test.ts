@@ -1,7 +1,8 @@
 import { type DataSourceApi } from '@grafana/data';
 import { getDataSourceInstance } from '@grafana/runtime/unstable';
+import { contextSrv } from 'app/core/services/context_srv';
 
-import { fetchKubernetesLabelValues, parseKubernetesFilter } from './kubernetesFilter';
+import { fetchKubernetesLabelValues, kubernetesFilterStorageKey, parseKubernetesFilter } from './kubernetesFilter';
 
 jest.mock('@grafana/runtime/unstable', () => ({
   ...jest.requireActual('@grafana/runtime/unstable'),
@@ -37,6 +38,27 @@ describe('parseKubernetesFilter', () => {
       parseKubernetesFilter(JSON.stringify({ ...stored, cluster: ' prod ', namespaces: ['', ' a '], nodes: [] }))
     ).toEqual({ ...stored, cluster: 'prod', namespaces: ['a'], nodes: [] });
     expect(parseKubernetesFilter(JSON.stringify({ ...stored, cluster: ' ', namespaces: [''], nodes: [] }))).toBeNull();
+  });
+});
+
+describe('kubernetesFilterStorageKey', () => {
+  it('gives each user in each org their own key', () => {
+    const { id, orgId } = contextSrv.user;
+    try {
+      contextSrv.user.orgId = 1;
+      contextSrv.user.id = 2;
+      const key = kubernetesFilterStorageKey();
+      contextSrv.user.id = 3;
+      const otherUser = kubernetesFilterStorageKey();
+      contextSrv.user.orgId = 4;
+      contextSrv.user.id = 2;
+      const otherOrg = kubernetesFilterStorageKey();
+
+      expect(new Set([key, otherUser, otherOrg]).size).toBe(3);
+    } finally {
+      contextSrv.user.id = id;
+      contextSrv.user.orgId = orgId;
+    }
   });
 });
 
