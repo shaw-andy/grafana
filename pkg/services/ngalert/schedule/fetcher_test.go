@@ -19,7 +19,9 @@ func sequenceGroupName(t *testing.T, sequenceUID string) string {
 }
 
 func TestEnrichRulesWithSequenceMembership(t *testing.T) {
+	const orgID int64 = 1
 	gen := models.RuleGen.With(
+		models.RuleGen.WithOrgID(orgID),
 		models.RuleGen.WithNamespaceUID("ns1"),
 		models.RuleGen.WithGroupName("original-group"),
 		models.RuleGen.WithIntervalSeconds(60),
@@ -33,6 +35,7 @@ func TestEnrichRulesWithSequenceMembership(t *testing.T) {
 
 		sequences := []models.SchedulableRuleSequence{
 			{
+				OrgID:             orgID,
 				UID:               "seq-abc",
 				IntervalSeconds:   30,
 				RecordingRuleRefs: []string{"rec-1", "rec-2"},
@@ -63,6 +66,7 @@ func TestEnrichRulesWithSequenceMembership(t *testing.T) {
 
 		sequences := []models.SchedulableRuleSequence{
 			{
+				OrgID:             orgID,
 				UID:               "seq-order",
 				IntervalSeconds:   10,
 				RecordingRuleRefs: []string{"rec-1"},
@@ -90,6 +94,7 @@ func TestEnrichRulesWithSequenceMembership(t *testing.T) {
 
 		sequences := []models.SchedulableRuleSequence{
 			{
+				OrgID:             orgID,
 				UID:               "seq-xyz",
 				IntervalSeconds:   15,
 				RecordingRuleRefs: []string{"seq-rule"},
@@ -112,6 +117,7 @@ func TestEnrichRulesWithSequenceMembership(t *testing.T) {
 
 		sequences := []models.SchedulableRuleSequence{
 			{
+				OrgID:             orgID,
 				UID:               "seq-ghost",
 				IntervalSeconds:   10,
 				RecordingRuleRefs: []string{"non-existent-uid"},
@@ -143,6 +149,7 @@ func TestEnrichRulesWithSequenceMembership(t *testing.T) {
 	t.Run("empty rules with sequences is a no-op", func(t *testing.T) {
 		sequences := []models.SchedulableRuleSequence{
 			{
+				OrgID:             orgID,
 				UID:               "seq-no-rules",
 				IntervalSeconds:   10,
 				RecordingRuleRefs: []string{"rec-1"},
@@ -160,12 +167,14 @@ func TestEnrichRulesWithSequenceMembership(t *testing.T) {
 
 		sequences := []models.SchedulableRuleSequence{
 			{
+				OrgID:             orgID,
 				UID:               "seq-A",
 				IntervalSeconds:   10,
 				RecordingRuleRefs: []string{"r1"},
 				AlertRuleRefs:     []string{"r2"},
 			},
 			{
+				OrgID:           orgID,
 				UID:             "seq-B",
 				IntervalSeconds: 20,
 				AlertRuleRefs:   []string{"r3"},
@@ -190,6 +199,34 @@ func TestEnrichRulesWithSequenceMembership(t *testing.T) {
 		assert.Equal(t, 1, rule3.RuleGroupIndex)
 	})
 
+	t.Run("rule with the same uid in another org is unchanged", func(t *testing.T) {
+		const otherOrgID int64 = 2
+		member := gen.With(models.RuleGen.WithUID("rec-1")).GenerateRef()
+		otherRec := gen.With(models.RuleGen.WithOrgID(otherOrgID), models.RuleGen.WithUID("rec-1")).GenerateRef()
+		otherAlert := gen.With(models.RuleGen.WithOrgID(otherOrgID), models.RuleGen.WithUID("alert-1")).GenerateRef()
+		before := []models.AlertRule{*otherRec, *otherAlert}
+
+		sequences := []models.SchedulableRuleSequence{
+			{
+				OrgID:             orgID,
+				UID:               "seq-org",
+				IntervalSeconds:   10,
+				RecordingRuleRefs: []string{"rec-1"},
+				AlertRuleRefs:     []string{"alert-1"},
+			},
+		}
+
+		models.EnrichRulesWithSequenceMembership([]*models.AlertRule{member, otherRec, otherAlert}, sequences)
+
+		assert.Equal(t, sequenceGroupName(t, "seq-org"), member.RuleGroup)
+		assert.Equal(t, int64(10), member.IntervalSeconds)
+		for i, rule := range []*models.AlertRule{otherRec, otherAlert} {
+			assert.Equal(t, before[i].RuleGroup, rule.RuleGroup)
+			assert.Equal(t, before[i].RuleGroupIndex, rule.RuleGroupIndex)
+			assert.Equal(t, before[i].IntervalSeconds, rule.IntervalSeconds)
+		}
+	})
+
 	t.Run("rule referenced by multiple sequences uses last sequence", func(t *testing.T) {
 		// This shouldn't happen in practice (admission prevents it),
 		// but test the defensive behavior: last-write-wins from map insertion.
@@ -197,11 +234,13 @@ func TestEnrichRulesWithSequenceMembership(t *testing.T) {
 
 		sequences := []models.SchedulableRuleSequence{
 			{
+				OrgID:             orgID,
 				UID:               "seq-first",
 				IntervalSeconds:   10,
 				RecordingRuleRefs: []string{"shared"},
 			},
 			{
+				OrgID:           orgID,
 				UID:             "seq-second",
 				IntervalSeconds: 20,
 				AlertRuleRefs:   []string{"shared"},

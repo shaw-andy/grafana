@@ -53,7 +53,7 @@ func TestSequence(t *testing.T) {
 	ruleStore := newFakeRulesStore()
 	reg := prometheus.NewPedanticRegistry()
 	sch := setupScheduler(t, ruleStore, nil, reg, nil, nil, nil)
-	gen := models.RuleGen.With(models.RuleGen.WithNamespaceUID("ns1"))
+	gen := models.RuleGen.With(models.RuleGen.WithOrgID(1), models.RuleGen.WithNamespaceUID("ns1"))
 
 	t.Run("should set callbacks in correct order", func(t *testing.T) {
 		nextByGroup := map[string][]string{}
@@ -216,6 +216,35 @@ func TestSequence(t *testing.T) {
 
 		require.Equal(t, []string{"c2", "c3"}, nextByGroup[seqGroup])
 		require.Equal(t, []string{"c1", "c2"}, prevByGroup[seqGroup])
+	})
+
+	t.Run("same sequence group in different orgs is not linked", func(t *testing.T) {
+		seqGroup := sequenceGroupName(t, "seq-123")
+		item := func(orgID int64, uid string, idx int) readyToRunItem {
+			return readyToRunItem{
+				ruleRoutine: &fakeSequenceRule{UID: uid, Group: seqGroup},
+				Evaluation: Evaluation{
+					rule: gen.With(
+						models.RuleGen.WithOrgID(orgID),
+						models.RuleGen.WithUID(uid),
+						models.RuleGen.WithGroupIndex(idx),
+						models.RuleGen.WithGroupName(seqGroup),
+					).GenerateRef(),
+					folderTitle: "folder1",
+				},
+			}
+		}
+		items := []readyToRunItem{item(1, "a1", 1), item(2, "b1", 1), item(1, "a2", 2), item(2, "b2", 2)}
+
+		linked := map[string]string{}
+		callback := func(next readyToRunItem, prev ...readyToRunItem) func() {
+			linked[prev[0].rule.UID] = next.rule.UID
+			return func() {}
+		}
+
+		sequences := sch.buildSequences(items, callback)
+		require.Len(t, sequences, 2)
+		require.Equal(t, map[string]string{"a1": "a2", "b1": "b2"}, linked)
 	})
 }
 
