@@ -6,12 +6,16 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,24 +65,29 @@ type Service struct {
 }
 
 const (
-	jwksCacheKey  = "signingkeys-jwks"
-	jwksTTL       = 12 * time.Hour
-	privateKeyTTL = 60 * time.Second
+	jwksCacheKeyPrefix = "signingkeys-jwks-"
+	jwksTTL            = 12 * time.Hour
+	privateKeyTTL      = 60 * time.Second
 )
 
 // GetJWKS returns the JSON Web Key Set (JWKS) with all the keys that can be used to verify tokens (public keys)
 func (s *Service) GetJWKS(ctx context.Context) (jose.JSONWebKeySet, error) {
-	// check cache for jwks
-	keySet := jose.JSONWebKeySet{}
-	if jwks, err := s.remoteCache.Get(ctx, jwksCacheKey); err == nil {
-		if err := json.Unmarshal(jwks, &keySet); err == nil {
-			return keySet, nil
-		}
-	}
-
 	keys, err := s.store.List(ctx)
 	if err != nil {
 		return jose.JSONWebKeySet{}, err
+	}
+
+	// The cached key set is addressed by the keys it was built from. A single shared cache key
+	// would let a request that listed the keys before a new one was added store that older set
+	// after the new key's creation, and verifiers would reject tokens signed with it until the
+	// entry expired.
+	cacheKey := jwksCacheKey(keys)
+
+	keySet := jose.JSONWebKeySet{}
+	if jwks, err := s.remoteCache.Get(ctx, cacheKey); err == nil {
+		if err := json.Unmarshal(jwks, &keySet); err == nil {
+			return keySet, nil
+		}
 	}
 
 	jwks, err := s.buildJWKS(ctx, keys)
@@ -89,12 +98,28 @@ func (s *Service) GetJWKS(ctx context.Context) (jose.JSONWebKeySet, error) {
 	// cache jwks
 	jwksBytes, err := json.Marshal(jwks)
 	if err == nil {
-		if err := s.remoteCache.Set(ctx, jwksCacheKey, jwksBytes, jwksTTL); err != nil {
+		if err := s.remoteCache.Set(ctx, cacheKey, jwksBytes, jwksTTL); err != nil {
 			s.log.Warn("Failed to cache JWKS", "err", err)
 		}
 	}
 
 	return jwks, err
+}
+
+// jwksCacheKey identifies the set of signing keys: adding, replacing or expiring a key yields a different cache key.
+func jwksCacheKey(keys []signingkeys.SigningKey) string {
+	ids := make([]string, 0, len(keys))
+	for _, key := range keys {
+		var expiresAt int64
+		if key.ExpiresAt != nil {
+			expiresAt = key.ExpiresAt.UnixNano()
+		}
+		ids = append(ids, fmt.Sprintf("%s|%s|%d|%d", key.KeyID, key.Alg, key.AddedAt.UnixNano(), expiresAt))
+	}
+	slices.Sort(ids)
+
+	sum := sha256.Sum256([]byte(strings.Join(ids, "\n")))
+	return jwksCacheKeyPrefix + hex.EncodeToString(sum[:])
 }
 
 func (s *Service) buildJWKS(ctx context.Context, keys []signingkeys.SigningKey) (jose.JSONWebKeySet, error) {
@@ -201,12 +226,6 @@ func (s *Service) addPrivateKey(ctx context.Context, keyID string, alg jose.Sign
 
 	// invalidate local cache
 	s.localCache.Delete(keyID)
-
-	// invalidate cache
-	if err := s.remoteCache.Delete(ctx, jwksCacheKey); err != nil {
-		// not a critical error, key might not be in cache
-		s.log.Debug("Failed to invalidate JWKS cache", "err", err)
-	}
 
 	return signer, nil
 }
