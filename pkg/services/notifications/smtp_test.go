@@ -7,15 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/textproto"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	smtpmock "github.com/mocktools/go-smtp-mock/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gomail "gopkg.in/mail.v2"
 
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/setting"
@@ -152,6 +155,152 @@ func TestSmtpDialer(t *testing.T) {
 	})
 }
 
+func TestGetStartTLSPolicy(t *testing.T) {
+	testCases := map[string]gomail.StartTLSPolicy{
+		"":                      gomail.MandatoryStartTLS,
+		"MandatoryStartTLS":     gomail.MandatoryStartTLS,
+		"OpportunisticStartTLS": gomail.OpportunisticStartTLS,
+		"NoStartTLS":            gomail.NoStartTLS,
+		"mandatorystarttls":     gomail.MandatoryStartTLS,
+	}
+
+	for policy, expected := range testCases {
+		assert.Equal(t, expected, getStartTLSPolicy(policy), "policy %q", policy)
+	}
+}
+
+func TestSmtpSendStartTLSPolicy(t *testing.T) {
+	message := &Message{
+		From:    "from@example.com",
+		To:      []string{"rcpt@example.com"},
+		Subject: "subject",
+		Body:    map[string]string{"text/plain": "hello world"},
+	}
+
+	newClient := func(t *testing.T, host, policy string) *SmtpClient {
+		cfg := createSmtpConfig()
+		cfg.Smtp.Host = host
+		cfg.Smtp.User = "smtp-user"
+		cfg.Smtp.Password = "placeholder-password"
+		cfg.Smtp.StartTLSPolicy = policy
+		client, err := NewSmtpClient(cfg.Smtp)
+		require.NoError(t, err)
+		return client
+	}
+
+	for _, policy := range []string{"", "MandatoryStartTLS", "unknown"} {
+		t.Run(fmt.Sprintf("policy %q aborts before credentials or message when STARTTLS is not offered", policy), func(t *testing.T) {
+			host, received := startPlaintextSMTPServer(t)
+
+			count, err := newClient(t, host, policy).Send(context.Background(), message)
+			require.Equal(t, 0, count)
+			var startTLSErr gomail.StartTLSUnsupportedError
+			require.ErrorAs(t, err, &startTLSErr)
+
+			sent := received()
+			require.Contains(t, sent, "EHLO")
+			require.NotContains(t, sent, "AUTH")
+			require.NotContains(t, sent, "MAIL FROM")
+			require.NotContains(t, sent, "hello world")
+		})
+	}
+
+	t.Run("NoStartTLS sends without encryption when explicitly configured", func(t *testing.T) {
+		host, received := startPlaintextSMTPServer(t)
+
+		count, err := newClient(t, host, "NoStartTLS").Send(context.Background(), message)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+
+		sent := received()
+		require.Contains(t, sent, "AUTH LOGIN")
+		require.Contains(t, sent, "MAIL FROM")
+		require.Contains(t, sent, "hello world")
+	})
+}
+
+// startPlaintextSMTPServer starts an SMTP server that does not offer STARTTLS, advertises
+// AUTH LOGIN, and records every line it receives.
+func startPlaintextSMTPServer(t *testing.T) (string, func() string) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var mu sync.Mutex
+	var received strings.Builder
+	record := func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		received.WriteString(line)
+	}
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			servePlaintextSMTP(conn, record)
+		}
+	}()
+
+	return ln.Addr().String(), func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return received.String()
+	}
+}
+
+func servePlaintextSMTP(conn net.Conn, record func(string)) {
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	reply := func(line string) { _, _ = io.WriteString(conn, line+"\r\n") }
+	reader := bufio.NewReader(conn)
+	inData, authPrompts := false, 0
+
+	reply("220 smtp.example.com ESMTP")
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		record(line)
+
+		cmd := strings.ToUpper(strings.TrimSpace(line))
+		switch {
+		case inData:
+			if cmd == "." {
+				inData = false
+				reply("250 OK")
+			}
+		case authPrompts > 0:
+			authPrompts--
+			if authPrompts > 0 {
+				reply("334 UGFzc3dvcmQ6")
+			} else {
+				reply("235 Authentication succeeded")
+			}
+		case strings.HasPrefix(cmd, "EHLO"), strings.HasPrefix(cmd, "HELO"):
+			reply("250-smtp.example.com")
+			reply("250 AUTH LOGIN")
+		case cmd == "AUTH LOGIN":
+			authPrompts = 2
+			reply("334 VXNlcm5hbWU6")
+		case cmd == "DATA":
+			inData = true
+			reply("354 Start mail input")
+		case cmd == "QUIT":
+			reply("221 Bye")
+			return
+		default:
+			reply("250 OK")
+		}
+	}
+}
+
 func TestSmtpSend(t *testing.T) {
 	srv := smtpmock.New(smtpmock.ConfigurationAttr{
 		MultipleRcptto: true,
@@ -163,6 +312,7 @@ func TestSmtpSend(t *testing.T) {
 	cfg := createSmtpConfig()
 	cfg.Smtp.Host = fmt.Sprintf("127.0.0.1:%d", srv.PortNumber())
 	cfg.Smtp.EnableTracing = true
+	cfg.Smtp.StartTLSPolicy = "NoStartTLS"
 
 	client, err := NewSmtpClient(cfg.Smtp)
 	require.NoError(t, err)
@@ -354,6 +504,7 @@ func TestSmtpSendPartialFailure(t *testing.T) {
 
 	cfg := createSmtpConfig()
 	cfg.Smtp.Host = fmt.Sprintf("127.0.0.1:%d", srv.PortNumber())
+	cfg.Smtp.StartTLSPolicy = "NoStartTLS"
 
 	client, err := NewSmtpClient(cfg.Smtp)
 	require.NoError(t, err)
