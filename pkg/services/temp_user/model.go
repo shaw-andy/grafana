@@ -9,7 +9,8 @@ import (
 
 // Typed errors
 var (
-	ErrTempUserNotFound = errors.New("user not found")
+	ErrTempUserNotFound     = errors.New("user not found")
+	ErrSignUpAlreadyPending = errors.New("a signup for this email is already pending")
 )
 
 type TempUserStatus string

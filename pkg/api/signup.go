@@ -68,7 +68,12 @@ func (hs *HTTPServer) SignUp(c *contextmodel.ReqContext) response.Response {
 	}
 	cmd.RemoteAddr = c.RemoteAddr()
 
-	if _, err := hs.tempUserService.CreateTempUser(c.Req.Context(), &cmd); err != nil {
+	if _, err := hs.tempUserService.CreateSignUp(c.Req.Context(), &cmd); err != nil {
+		if errors.Is(err, tempuser.ErrSignUpAlreadyPending) {
+			// Answer like a fresh signup without sending another verification email,
+			// so repeated requests cannot be used to flood the mailbox.
+			return response.JSON(http.StatusOK, util.DynMap{"status": "SignUpCreated"})
+		}
 		return response.Error(http.StatusInternalServerError, "Failed to create signup", err)
 	}
 

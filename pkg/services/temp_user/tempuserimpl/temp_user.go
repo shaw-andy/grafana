@@ -2,6 +2,7 @@ package tempuserimpl
 
 import (
 	"context"
+	"sync"
 
 	"github.com/grafana/grafana/pkg/infra/db"
 	tempuser "github.com/grafana/grafana/pkg/services/temp_user"
@@ -10,6 +11,9 @@ import (
 
 type Service struct {
 	store store
+	// signUpMu serializes the pending-signup check and insert, which a database
+	// transaction alone does not make atomic under read-committed isolation.
+	signUpMu sync.Mutex
 }
 
 func ProvideService(
@@ -35,6 +39,12 @@ func (s *Service) CreateTempUser(ctx context.Context, cmd *tempuser.CreateTempUs
 		return nil, err
 	}
 	return res, nil
+}
+
+func (s *Service) CreateSignUp(ctx context.Context, cmd *tempuser.CreateTempUserCommand) (*tempuser.TempUser, error) {
+	s.signUpMu.Lock()
+	defer s.signUpMu.Unlock()
+	return s.store.CreateSignUp(ctx, cmd)
 }
 
 func (s *Service) UpdateTempUserWithEmailSent(ctx context.Context, cmd *tempuser.UpdateTempUserWithEmailSentCommand) error {
