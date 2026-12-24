@@ -218,7 +218,7 @@ func (c *CachingServiceClient) WithQueryDataCaching(ctx context.Context, req *ba
 			startShouldCacheQuery := time.Now()
 			shouldCache := ShouldCacheQuery(resp)
 			ShouldCacheQueryHistogram.With(prometheus.Labels{
-				"datasource_type": req.PluginContext.DataSourceInstanceSettings.Type,
+				"datasource_type": getDatasourceType(req.PluginContext),
 				"cache":           string(status),
 				"shouldCache":     strconv.FormatBool(shouldCache),
 				"query_type":      getQueryType(reqCtx),
@@ -283,5 +283,7 @@ func getDatasourceType(pluginCtx backend.PluginContext) string {
 	if pluginCtx.DataSourceInstanceSettings == nil {
 		return "unknown"
 	}
-	return pluginCtx.DataSourceInstanceSettings.Name
+	// Use the plugin type rather than the user-editable display name: every
+	// distinct label value creates a histogram series that is never released.
+	return pluginCtx.DataSourceInstanceSettings.Type
 }
