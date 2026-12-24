@@ -80,6 +80,34 @@ func TestLoadingSettings(t *testing.T) {
 		require.Equal(t, filepath.Join(cfg.DataPath, "log"), cfg.LogsPath)
 	})
 
+	t.Run("Should redact certificate password overridden via environment variables", func(t *testing.T) {
+		logsPath := t.TempDir()
+		t.Setenv("GF_SERVER_PROTOCOL", "https")
+		t.Setenv("GF_SERVER_CERT_FILE", "cert.pem")
+		t.Setenv("GF_SERVER_CERT_KEY", "key.pem")
+		t.Setenv("GF_SERVER_CERT_PASS", "placeholder-cert-pass")
+		t.Setenv("GF_PATHS_LOGS", logsPath)
+		t.Setenv("GF_PATHS_DATA", t.TempDir())
+
+		cfg := NewCfg()
+		err := cfg.Load(CommandLineArgs{HomePath: "../../"})
+		require.Nil(t, err)
+		t.Cleanup(func() {
+			_ = log.Close()
+			_ = log.SetupConsoleLogger("info")
+		})
+
+		require.Equal(t, "placeholder-cert-pass", cfg.CertPassword)
+		require.Contains(t, cfg.appliedEnvOverrides, "GF_SERVER_CERT_PASS="+RedactedPassword)
+		require.Equal(t, RedactedPassword, ProvideProvider(cfg).Current()["server"]["cert_pass"])
+
+		// nolint:gosec
+		logContent, err := os.ReadFile(filepath.Join(logsPath, "grafana.log"))
+		require.NoError(t, err)
+		require.Contains(t, string(logContent), "GF_SERVER_CERT_PASS")
+		require.NotContains(t, string(logContent), "placeholder-cert-pass")
+	})
+
 	t.Run("Should be able to override via plugins.preinstall with GF_INSTALL_PLUGINS env var when GF_PLUGINS_PREINSTALL and cfg.plugins.preinstall are not set", func(t *testing.T) {
 		t.Setenv("GF_INSTALL_PLUGINS", "https://grafana.com/grafana/plugins/grafana-piechart-panel/;grafana-piechart-panel")
 
@@ -663,6 +691,30 @@ func TestRedactedValue(t *testing.T) {
 			key:      "GF_GRAFANA_COM_PROXY_TOKEN",
 			value:    "some-token",
 			expected: RedactedPassword,
+		},
+		{
+			desc:     "certificate password",
+			key:      "GF_SERVER_CERT_PASS",
+			value:    "placeholder-cert-pass",
+			expected: RedactedPassword,
+		},
+		{
+			desc:     "passwd",
+			key:      "GF_DATABASE_PASSWD",
+			value:    "placeholder",
+			expected: RedactedPassword,
+		},
+		{
+			desc:     "passphrase",
+			key:      "GF_SERVER_KEY_PASSPHRASE",
+			value:    "placeholder",
+			expected: RedactedPassword,
+		},
+		{
+			desc:     "certificate key path",
+			key:      "GF_SERVER_CERT_KEY",
+			value:    "/path/to/key.pem",
+			expected: "/path/to/key.pem",
 		},
 	}
 
