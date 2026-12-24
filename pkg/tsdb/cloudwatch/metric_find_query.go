@@ -21,6 +21,13 @@ import (
 	resourcegroupstaggingapitypes "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi/types"
 )
 
+const (
+	// maxResourceListItems bounds how many instances or tagged resources a single lookup keeps in memory.
+	maxResourceListItems               = 10000
+	ec2DescribeInstancesPageSize       = 1000
+	resourceGroupsGetResourcesPageSize = 100
+)
+
 type suggestData struct {
 	Text  string `json:"text"`
 	Value string `json:"value"`
@@ -230,13 +237,29 @@ func (ds *DataSource) ec2DescribeInstances(ctx context.Context, region string, f
 	}
 
 	resp := &ec2.DescribeInstancesOutput{}
-	pager := ec2.NewDescribeInstancesPaginator(client, params)
-	for pager.HasMorePages() {
+	pager := ec2.NewDescribeInstancesPaginator(client, params, func(o *ec2.DescribeInstancesPaginatorOptions) {
+		// EC2 rejects MaxResults when instance IDs are given; the ID list already bounds that response.
+		if len(instanceIds) == 0 {
+			o.Limit = ec2DescribeInstancesPageSize
+		}
+	})
+	instanceCount := 0
+	for pager.HasMorePages() && instanceCount < maxResourceListItems {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
 			return resp, fmt.Errorf("describe instances pager failed: %w", err)
 		}
-		resp.Reservations = append(resp.Reservations, page.Reservations...)
+		for _, reservation := range page.Reservations {
+			remaining := maxResourceListItems - instanceCount
+			if remaining <= 0 {
+				break
+			}
+			if len(reservation.Instances) > remaining {
+				reservation.Instances = reservation.Instances[:remaining]
+			}
+			instanceCount += len(reservation.Instances)
+			resp.Reservations = append(resp.Reservations, reservation)
+		}
 	}
 	return resp, nil
 }
@@ -246,6 +269,7 @@ func (ds *DataSource) resourceGroupsGetResources(ctx context.Context, region str
 	params := &resourcegroupstaggingapi.GetResourcesInput{
 		ResourceTypeFilters: resourceTypes,
 		TagFilters:          filters,
+		ResourcesPerPage:    aws.Int32(resourceGroupsGetResourcesPageSize),
 	}
 
 	client, err := ds.getRGTAClient(ctx, region)
@@ -255,12 +279,16 @@ func (ds *DataSource) resourceGroupsGetResources(ctx context.Context, region str
 
 	var resp resourcegroupstaggingapi.GetResourcesOutput
 	paginator := resourcegroupstaggingapi.NewGetResourcesPaginator(client, params)
-	for paginator.HasMorePages() {
+	for paginator.HasMorePages() && len(resp.ResourceTagMappingList) < maxResourceListItems {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("get resource groups paginator failed: %w", err)
 		}
-		resp.ResourceTagMappingList = append(resp.ResourceTagMappingList, page.ResourceTagMappingList...)
+		mappings := page.ResourceTagMappingList
+		if remaining := maxResourceListItems - len(resp.ResourceTagMappingList); len(mappings) > remaining {
+			mappings = mappings[:remaining]
+		}
+		resp.ResourceTagMappingList = append(resp.ResourceTagMappingList, mappings...)
 	}
 
 	return &resp, nil
