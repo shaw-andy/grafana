@@ -20,14 +20,15 @@ func TestTemplates(t *testing.T) {
 
 	getRotateToken := func() sqltemplate.SQLTemplate {
 		v := rotateTokenQuery{
-			SQLTemplate:   sqltemplate.New(nodb.DialectForDriver()),
-			TokenTable:    nodb.Table("user_auth_token"),
-			UserAgent:     "some-user-agent",
-			ClientIP:      "10.0.0.1",
-			AuthToken:     "hashed-token",
-			AuthTokenSeen: false,
-			RotatedAt:     1700000000,
-			TokenID:       42,
+			SQLTemplate:      sqltemplate.New(nodb.DialectForDriver()),
+			TokenTable:       nodb.Table("user_auth_token"),
+			UserAgent:        "some-user-agent",
+			ClientIP:         "10.0.0.1",
+			AuthToken:        "hashed-token",
+			AuthTokenSeen:    false,
+			RotatedAt:        1700000000,
+			TokenID:          42,
+			CurrentAuthToken: "current-hashed-token",
 		}
 		v.SQLTemplate = mocks.NewTestingSQLTemplate()
 		return &v

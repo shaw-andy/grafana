@@ -8,3 +8,5 @@ SET
   auth_token_seen = {{ .Arg .AuthTokenSeen }},
   rotated_at = {{ .Arg .RotatedAt }}
 WHERE id = {{ .Arg .TokenID }}
+  AND auth_token = {{ .Arg .CurrentAuthToken }}
+  AND revoked_at = 0

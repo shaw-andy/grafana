@@ -8,3 +8,5 @@ SET
   auth_token_seen = FALSE,
   rotated_at = 1700000000
 WHERE id = 42
+  AND auth_token = 'current-hashed-token'
+  AND revoked_at = 0
