@@ -3,7 +3,10 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
@@ -43,6 +47,8 @@ import (
 	secretsManager "github.com/grafana/grafana/pkg/services/secrets/manager"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/setting"
+	"github.com/grafana/grafana/pkg/web"
+	"github.com/grafana/grafana/pkg/web/webtest"
 )
 
 const loginCookieName = "grafana_session"
@@ -123,14 +129,13 @@ func TestLoginErrorCookieAPIEndpoint(t *testing.T) {
 
 	sc := setupScenarioContext(t, "/login")
 	cfg := setting.NewCfg()
-	secretsService := secretsManager.SetupTestService(t, fakes.NewFakeSecretsStore())
+	cfg.SecretKey = "test-secret-key"
 	promRegister, htmlHandlerRequestsDuration := setupHTMLHandlerMetrics()
 	hs := &HTTPServer{
 		Cfg:                         cfg,
 		SettingsProvider:            &setting.OSSImpl{Cfg: cfg},
 		License:                     &licensing.OSSLicensingService{},
 		SocialService:               &mockSocialService{},
-		SecretsService:              secretsService,
 		Features:                    featuremgmt.WithFeatures(),
 		promRegister:                promRegister,
 		htmlHandlerRequestsDuration: htmlHandlerRequestsDuration,
@@ -145,28 +150,133 @@ func TestLoginErrorCookieAPIEndpoint(t *testing.T) {
 	cfg.OAuthAutoLogin = true
 
 	oauthError := errors.New("User not a member of one of the required organizations")
-	encryptedError, err := hs.SecretsService.Encrypt(context.Background(), []byte(oauthError.Error()), secrets.WithoutScope())
-	require.NoError(t, err)
-	expCookiePath := "/"
-	if len(cfg.AppSubURL) > 0 {
-		expCookiePath = cfg.AppSubURL
-	}
-	cookie := http.Cookie{
-		Name:     loginErrorCookieName,
-		MaxAge:   60,
-		Value:    hex.EncodeToString(encryptedError),
-		HttpOnly: true,
-		Path:     expCookiePath,
-		Secure:   hs.Cfg.CookieSecure,
-		SameSite: hs.Cfg.CookieSameSiteMode,
-	}
+	cookie := issueLoginErrorCookie(t, hs, oauthError.Error())
+	assert.Equal(t, 60, cookie.MaxAge)
+	assert.True(t, cookie.HttpOnly)
+
 	sc.m.Get(sc.url, sc.defaultHandler)
-	sc.fakeReqNoAssertionsWithCookie("GET", sc.url, cookie).exec()
+	sc.fakeReqNoAssertionsWithCookie("GET", sc.url, *cookie).exec()
 	require.Equal(t, 200, sc.resp.Code)
 
 	responseString, err := getBody(sc.resp)
 	require.NoError(t, err)
 	assert.True(t, strings.Contains(responseString, oauthError.Error()))
+}
+
+func issueLoginErrorCookie(t *testing.T, hs *HTTPServer, message string) *http.Cookie {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	hs.setLoginErrorCookie(&contextmodel.ReqContext{
+		Context: &web.Context{Resp: web.NewResponseWriter(http.MethodGet, recorder)},
+	}, message, 60)
+	cookies := recorder.Result().Cookies()
+	require.Len(t, cookies, 1)
+	require.Equal(t, loginErrorCookieName, cookies[0].Name)
+	return cookies[0]
+}
+
+func setupLoginViewServer(t *testing.T, cfg *setting.Cfg, opts ...APITestServerOption) *webtest.Server {
+	t.Helper()
+	fakeSetIndexViewData(t)
+	fakeViewIndex(t)
+	promRegister, htmlHandlerRequestsDuration := setupHTMLHandlerMetrics()
+	return SetupAPITestServer(t, append([]APITestServerOption{func(hs *HTTPServer) {
+		hs.Cfg = cfg
+		hs.SettingsProvider = &setting.OSSImpl{Cfg: cfg}
+		hs.SocialService = &mockSocialService{}
+		hs.SecretsService = fakes.NewFakeSecretsService()
+		hs.Features = featuremgmt.WithFeatures()
+		hs.authnService = &authntest.FakeService{}
+		hs.log = log.NewNopLogger()
+		hs.promRegister = promRegister
+		hs.htmlHandlerRequestsDuration = htmlHandlerRequestsDuration
+	}}, opts...)...)
+}
+
+func getLoginViewWithCookie(t *testing.T, server *webtest.Server, cookieValue string) string {
+	t.Helper()
+	req := server.NewGetRequest("/login")
+	req.AddCookie(&http.Cookie{Name: loginErrorCookieName, Value: cookieValue})
+	resp, err := server.Send(req)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, resp.Body.Close())
+	})
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	return string(body)
+}
+
+// A secure_json_data value is encrypted with the secrets service and stored as JSON
+// text. Holding that stored blob must not be enough to read it back from the public
+// login page.
+func TestLoginViewDoesNotDiscloseSecureJsonData(t *testing.T) {
+	cfg := setting.NewCfg()
+	secretsService := secretsManager.SetupTestService(t, fakes.NewFakeSecretsStore())
+	server := setupLoginViewServer(t, cfg, func(hs *HTTPServer) {
+		hs.SecretsService = secretsService
+	})
+
+	const storedSecret = "stored-secret-placeholder"
+	encrypted, err := secretsService.EncryptJsonData(context.Background(), map[string]string{
+		"password": storedSecret,
+	}, secrets.WithoutScope())
+	require.NoError(t, err)
+
+	column, err := json.Marshal(encrypted)
+	require.NoError(t, err)
+	var stored map[string][]byte
+	require.NoError(t, json.Unmarshal(column, &stored))
+	ciphertext := stored["password"]
+	require.NotEmpty(t, ciphertext)
+
+	body := getLoginViewWithCookie(t, server, hex.EncodeToString(ciphertext))
+	require.NotContains(t, body, storedSecret)
+}
+
+func TestLoginViewIgnoresLoginErrorCookieNotIssuedByServer(t *testing.T) {
+	const message = "login-error-placeholder"
+
+	cfg := setting.NewCfg()
+	cfg.SecretKey = "test-secret-key"
+	server := setupLoginViewServer(t, cfg)
+	hs := &HTTPServer{Cfg: cfg}
+
+	valid, err := hex.DecodeString(issueLoginErrorCookie(t, hs, message).Value)
+	require.NoError(t, err)
+
+	tampered := slices.Clone(valid)
+	tampered[0] ^= 0x01
+
+	zeroed := append(make([]byte, sha256.Size), valid[sha256.Size:]...)
+
+	expiredPayload := make([]byte, 8, 8+len(message))
+	binary.BigEndian.PutUint64(expiredPayload, uint64(time.Now().Add(-time.Minute).Unix()))
+	expiredPayload = append(expiredPayload, message...)
+	expired := append(hs.loginErrorCookieMAC(expiredPayload), expiredPayload...)
+
+	otherCfg := setting.NewCfg()
+	otherCfg.SecretKey = "other-secret-key"
+	otherKey, err := hex.DecodeString(issueLoginErrorCookie(t, &HTTPServer{Cfg: otherCfg}, message).Value)
+	require.NoError(t, err)
+
+	t.Run("accepts a cookie issued by the server", func(t *testing.T) {
+		require.Contains(t, getLoginViewWithCookie(t, server, hex.EncodeToString(valid)), message)
+	})
+
+	cases := map[string][]byte{
+		"tampered signature":      tampered,
+		"zeroed signature":        zeroed,
+		"expired cookie":          expired,
+		"signed with another key": otherKey,
+	}
+	for name, value := range cases {
+		t.Run("rejects "+name, func(t *testing.T) {
+			require.NotContains(t, getLoginViewWithCookie(t, server, hex.EncodeToString(value)), message)
+		})
+	}
 }
 
 func TestLoginViewRedirect(t *testing.T) {

@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -23,15 +26,15 @@ import (
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	loginservice "github.com/grafana/grafana/pkg/services/login"
-	"github.com/grafana/grafana/pkg/services/secrets"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/util"
 )
 
 const (
-	viewIndex            = "index"
-	loginErrorCookieName = "login_error"
+	viewIndex                  = "index"
+	loginErrorCookieName       = "login_error"
+	loginErrorCookieMACContext = "grafana login_error cookie"
 )
 
 var setIndexViewData = (*HTTPServer).setIndexViewData
@@ -117,7 +120,7 @@ func (hs *HTTPServer) LoginView(c *contextmodel.ReqContext) {
 		return
 	}
 
-	if loginError, ok := hs.tryGetEncryptedCookie(c, loginErrorCookieName); ok {
+	if loginError, ok := hs.getLoginErrorCookie(c); ok {
 		// this cookie is only set whenever an OAuth login fails
 		// therefore the loginError should be passed to the view data
 		// and the view should return immediately before attempting
@@ -312,30 +315,48 @@ func (hs *HTTPServer) Logout(c *contextmodel.ReqContext) {
 	c.Redirect(redirect.URL)
 }
 
-func (hs *HTTPServer) tryGetEncryptedCookie(ctx *contextmodel.ReqContext, cookieName string) (string, bool) {
-	cookie := ctx.GetCookie(cookieName)
+// The login error cookie is signed rather than encrypted: decrypting client-supplied
+// bytes with the secrets service would turn this unauthenticated page into a
+// decryption oracle for every secret stored in the database.
+func (hs *HTTPServer) loginErrorCookieMAC(payload []byte) []byte {
+	keyMAC := hmac.New(sha256.New, []byte(hs.Cfg.SecretKey))
+	keyMAC.Write([]byte(loginErrorCookieMACContext))
+	mac := hmac.New(sha256.New, keyMAC.Sum(nil))
+	mac.Write(payload)
+	return mac.Sum(nil)
+}
+
+func (hs *HTTPServer) getLoginErrorCookie(ctx *contextmodel.ReqContext) (string, bool) {
+	cookie := ctx.GetCookie(loginErrorCookieName)
 	if cookie == "" {
 		return "", false
 	}
 
 	decoded, err := hex.DecodeString(cookie)
-	if err != nil {
+	if err != nil || len(decoded) < sha256.Size+8 {
 		return "", false
 	}
 
-	decryptedError, err := hs.SecretsService.Decrypt(ctx.Req.Context(), decoded)
-	return string(decryptedError), err == nil
-}
-
-func (hs *HTTPServer) trySetEncryptedCookie(ctx *contextmodel.ReqContext, cookieName string, value string, maxAge int) error {
-	encryptedError, err := hs.SecretsService.Encrypt(ctx.Req.Context(), []byte(value), secrets.WithoutScope())
-	if err != nil {
-		return err
+	signature, payload := decoded[:sha256.Size], decoded[sha256.Size:]
+	if !hmac.Equal(signature, hs.loginErrorCookieMAC(payload)) {
+		return "", false
 	}
 
-	cookies.WriteCookie(ctx.Resp, cookieName, hex.EncodeToString(encryptedError), maxAge, hs.CookieOptionsFromCfg)
+	expiresAt := int64(binary.BigEndian.Uint64(payload[:8]))
+	if time.Now().Unix() > expiresAt {
+		return "", false
+	}
 
-	return nil
+	return string(payload[8:]), true
+}
+
+func (hs *HTTPServer) setLoginErrorCookie(ctx *contextmodel.ReqContext, value string, maxAge int) {
+	payload := make([]byte, 8, 8+len(value))
+	binary.BigEndian.PutUint64(payload, uint64(time.Now().Add(time.Duration(maxAge)*time.Second).Unix()))
+	payload = append(payload, value...)
+
+	signed := append(hs.loginErrorCookieMAC(payload), payload...)
+	cookies.WriteCookie(ctx.Resp, loginErrorCookieName, hex.EncodeToString(signed), maxAge, hs.CookieOptionsFromCfg)
 }
 
 func (hs *HTTPServer) redirectWithError(c *contextmodel.ReqContext, err error, v ...any) {
@@ -350,10 +371,7 @@ func (hs *HTTPServer) RedirectResponseWithError(c *contextmodel.ReqContext, err 
 }
 
 func (hs *HTTPServer) redirectURLWithErrorCookie(c *contextmodel.ReqContext, err error) string {
-	if err := hs.trySetEncryptedCookie(c, loginErrorCookieName, getLoginExternalError(err), 60); err != nil {
-		hs.log.Error("Failed to set encrypted cookie", "err", err)
-	}
-
+	hs.setLoginErrorCookie(c, getLoginExternalError(err), 60)
 	return hs.Cfg.AppSubURL + "/login"
 }
 
