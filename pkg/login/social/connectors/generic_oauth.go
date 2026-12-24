@@ -643,7 +643,7 @@ func (s *SocialGenericOAuth) fetchPrivateEmail(ctx context.Context, client *http
 
 	var email = ""
 	for _, record := range records {
-		if record.Primary || record.IsPrimary {
+		if (record.Primary || record.IsPrimary) && (record.Verified || record.IsConfirmed) {
 			email = record.Email
 			break
 		}
