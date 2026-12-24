@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from 'test/test-utils';
 
 import { store } from '@grafana/data';
 import { mockComboboxRect } from '@grafana/test-utils';
+import { contextSrv } from 'app/core/services/context_srv';
 
 import { ctaClicked, solutionFilterChanged } from '../analytics/main';
 import { fetchKubernetesLabelValues, kubernetesFilterStorageKey } from '../solutions/kubernetesFilter';
@@ -131,6 +132,32 @@ describe('KubernetesFilterActions', () => {
       change: 'cleared',
       customized: '',
     });
+  });
+
+  it("does not show another user's saved filter, even one under the older org-only key", async () => {
+    const saved = JSON.stringify({
+      datasourceUid: 'other',
+      datasourceName: 'Other',
+      cluster: 'prod',
+      namespaces: ['team-a'],
+      nodes: [],
+    });
+    const userId = contextSrv.user.id;
+    window.localStorage.setItem(`grafana.home.kubernetes.filter.${contextSrv.user.orgId}`, saved);
+    try {
+      contextSrv.user.id = userId + 1;
+      window.localStorage.setItem(kubernetesFilterStorageKey(), saved);
+    } finally {
+      contextSrv.user.id = userId;
+    }
+    const { user } = render(<KubernetesFilterActions datasource={stubDatasource} attention={false} />);
+
+    expect(screen.queryByText('Filters not applied')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', OPEN_GEAR));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('combobox', { name: 'Cluster' })).toHaveDisplayValue('');
+    expect(within(dialog).queryByText('team-a')).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
   });
 
   it('keeps the dialog and draft and reports nothing when browser storage rejects the write', async () => {

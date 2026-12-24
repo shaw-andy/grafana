@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from 'test/test-utils';
 
 import { type DataSourceInstanceListItem } from '@grafana/data';
 import { mockComboboxRect } from '@grafana/test-utils';
+import { contextSrv } from 'app/core/services/context_srv';
 
 import { RecommendationExisting } from '../Recommendations/RecommendationExisting';
 import {
@@ -133,4 +134,30 @@ it('reloads both homepage cards with scoped facts after saving a filter', async 
   expect(JSON.parse(window.localStorage.getItem(kubernetesFilterStorageKey()) ?? '')).toMatchObject({
     datasourceUid: 'k8s-uid',
   });
+});
+
+it('loads the fleet-wide card for another user in the same org after a filter was saved', async () => {
+  const userId = contextSrv.user.id;
+  const first = render(<Homepage />);
+  await first.user.click(await screen.findByRole('button', { name: 'Filter by cluster, namespace, or node' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Filter Kubernetes Monitoring' });
+  const cluster = within(dialog).getByRole('combobox', { name: 'Cluster' });
+  await waitFor(() => expect(cluster).toBeEnabled());
+  await first.user.click(cluster);
+  await first.user.click(await screen.findByRole('option', { name: 'prod' }));
+  await first.user.click(within(dialog).getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('button', { name: 'Edit filters (Cluster: prod)' })).toBeInTheDocument();
+  first.unmount();
+  mockFetchInventory.mockClear();
+
+  try {
+    contextSrv.user.id = userId + 1;
+    render(<Homepage />);
+
+    expect(await screen.findAllByText('2 clusters')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Filter by cluster, namespace, or node' })).toBeInTheDocument();
+    expect(mockFetchInventory.mock.calls).toEqual([[datasource, null]]);
+  } finally {
+    contextSrv.user.id = userId;
+  }
 });
