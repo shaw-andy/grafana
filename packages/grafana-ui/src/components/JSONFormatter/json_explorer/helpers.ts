@@ -77,6 +77,36 @@ export function getValuePreview(object: object, value: string): string {
 }
 
 /*
+ * Returns the address an http(s) link to another host should point to, or undefined
+ * when the value must stay plain text. Addresses on the current host are rejected:
+ * they load with the viewer's session, and some GET routes (logout, org switch) change it.
+ */
+export function getExternalLinkHref(value: string): string | undefined {
+  if (typeof window === 'undefined') {
+    return undefined;
+  }
+
+  let url: URL;
+  try {
+    // Resolve against the page, as the browser does, so forms like `http:/logout` count as the current host.
+    url = new URL(value, window.location.href);
+  } catch {
+    return undefined;
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return undefined;
+  }
+
+  const normalizeHost = (host: string) => host.toLowerCase().replace(/\.+$/, '');
+  if (normalizeHost(url.hostname) === normalizeHost(window.location.hostname)) {
+    return undefined;
+  }
+
+  return url.href;
+}
+
+/*
  * Generates a prefixed CSS class name
  */
 export function cssClass(className: string): string {

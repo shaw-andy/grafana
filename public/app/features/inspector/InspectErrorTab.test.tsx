@@ -91,6 +91,25 @@ describe('InspectErrorTab', () => {
     expect(screen.getByText(/Status: 400/)).toBeInTheDocument();
   });
 
+  it('should show addresses on the current host as text and keep other hosts as links', () => {
+    const logoutUrl = `${window.location.origin}/logout`;
+    const error = {
+      data: {
+        logout: logoutUrl,
+        switchOrg: `${window.location.origin}/profile/switch-org/2?orgId=2`,
+        docs: 'https://example.com/docs',
+      },
+    };
+    render(<InspectErrorTab errors={[error]} />);
+
+    expect(screen.getByText(`"${logoutUrl}"`)).not.toHaveAttribute('href');
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    expect(screen.getByRole('link', { name: '"https://example.com/docs"' })).toHaveAttribute(
+      'href',
+      'https://example.com/docs'
+    );
+  });
+
   it('should return multiple errors', () => {
     const errors = [
       {
