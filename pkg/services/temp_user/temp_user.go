@@ -7,6 +7,9 @@ import (
 type Service interface {
 	UpdateTempUserStatus(ctx context.Context, cmd *UpdateTempUserStatusCommand) error
 	CreateTempUser(ctx context.Context, cmd *CreateTempUserCommand) (*TempUser, error)
+	// CreateSignUp stores a self-service signup for cmd.Email, or returns ErrSignUpAlreadyPending
+	// when an unexpired signup for the same email (case-insensitive) is already stored.
+	CreateSignUp(ctx context.Context, cmd *CreateTempUserCommand) (*TempUser, error)
 	UpdateTempUserWithEmailSent(ctx context.Context, cmd *UpdateTempUserWithEmailSentCommand) error
 	GetTempUsersQuery(ctx context.Context, query *GetTempUsersQuery) ([]*TempUserDTO, error)
 	GetTempUserByCode(ctx context.Context, query *GetTempUserByCodeQuery) (*TempUserDTO, error)
