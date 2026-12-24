@@ -114,6 +114,7 @@ type fakeRuleAccessControlService struct {
 	AuthorizeAccessToRuleGroupFunc func(ctx context.Context, user identity.Requester, rules models.RulesGroup) error
 	AuthorizeAccessInFolderFunc    func(ctx context.Context, user identity.Requester, namespaced models.Namespaced) error
 	AuthorizeRuleChangesFunc       func(ctx context.Context, user identity.Requester, change *store.GroupDelta) error
+	AuthorizeNotificationsFunc     func(ctx context.Context, user identity.Requester, settings *models.NotificationSettings) error
 	CanReadAllRulesFunc            func(ctx context.Context, user identity.Requester) (bool, error)
 	CanWriteAllRulesFunc           func(ctx context.Context, user identity.Requester) (bool, error)
 	HasAccessInFolderFunc          func(ctx context.Context, user identity.Requester, folder models.Namespaced) (bool, error)
@@ -151,6 +152,14 @@ func (s *fakeRuleAccessControlService) AuthorizeRuleGroupWrite(ctx context.Conte
 	s.RecordCall("AuthorizeRuleGroupWrite", ctx, user, change)
 	if s.AuthorizeRuleChangesFunc != nil {
 		return s.AuthorizeRuleChangesFunc(ctx, user, change)
+	}
+	return nil
+}
+
+func (s *fakeRuleAccessControlService) AuthorizeNotificationSettingsWrite(ctx context.Context, user identity.Requester, settings *models.NotificationSettings) error {
+	s.RecordCall("AuthorizeNotificationSettingsWrite", ctx, user, settings)
+	if s.AuthorizeNotificationsFunc != nil {
+		return s.AuthorizeNotificationsFunc(ctx, user, settings)
 	}
 	return nil
 }

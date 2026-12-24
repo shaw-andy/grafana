@@ -34,6 +34,7 @@ type FakeRuleService struct {
 	HasAccessInFolderFunc                     func(context.Context, identity.Requester, models.Namespaced) (bool, error)
 	AuthorizeAccessInFolderFunc               func(context.Context, identity.Requester, models.Namespaced) error
 	AuthorizeRuleChangesFunc                  func(context.Context, identity.Requester, *store.GroupDelta) error
+	AuthorizeNotificationSettingsFunc         func(context.Context, identity.Requester, *models.NotificationSettings) error
 	CanReadAllRulesFunc                       func(context.Context, identity.Requester) (bool, error)
 
 	Calls []Call
@@ -107,6 +108,14 @@ func (s *FakeRuleService) AuthorizeRuleChanges(ctx context.Context, user identit
 	s.Calls = append(s.Calls, Call{"AuthorizeRuleGroupWrite", []interface{}{ctx, user, change}})
 	if s.AuthorizeRuleChangesFunc != nil {
 		return s.AuthorizeRuleChangesFunc(ctx, user, change)
+	}
+	return nil
+}
+
+func (s *FakeRuleService) AuthorizeNotificationSettings(ctx context.Context, user identity.Requester, settings *models.NotificationSettings) error {
+	s.Calls = append(s.Calls, Call{"AuthorizeNotificationSettings", []interface{}{ctx, user, settings}})
+	if s.AuthorizeNotificationSettingsFunc != nil {
+		return s.AuthorizeNotificationSettingsFunc(ctx, user, settings)
 	}
 	return nil
 }
