@@ -65,6 +65,13 @@ func TestLoadSmtpStaticHeaders(t *testing.T) {
 	})
 }
 
+func TestLoadSmtpDefaultStartTLSPolicy(t *testing.T) {
+	cfg := NewCfg()
+	require.NoError(t, cfg.Load(CommandLineArgs{HomePath: "../../"}))
+
+	assert.Equal(t, "MandatoryStartTLS", cfg.Smtp.StartTLSPolicy)
+}
+
 func TestSmtpHeaderValidation(t *testing.T) {
 	testCases := []struct {
 		input    string

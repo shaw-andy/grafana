@@ -192,14 +192,17 @@ func (sc *SmtpClient) createDialer() (*gomail.Dialer, error) {
 	return d, nil
 }
 
+// getStartTLSPolicy falls back to MandatoryStartTLS for blank or unknown values so that a
+// peer stripping STARTTLS from the EHLO reply cannot downgrade the session to cleartext.
+// Cleartext delivery is only possible when explicitly configured.
 func getStartTLSPolicy(policy string) gomail.StartTLSPolicy {
 	switch policy {
 	case "NoStartTLS":
-		return -1
-	case "MandatoryStartTLS":
-		return 1
+		return gomail.NoStartTLS
+	case "OpportunisticStartTLS":
+		return gomail.OpportunisticStartTLS
 	default:
-		return 0
+		return gomail.MandatoryStartTLS
 	}
 }
 
