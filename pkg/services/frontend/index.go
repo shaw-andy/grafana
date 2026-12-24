@@ -215,9 +215,9 @@ func (p *IndexProvider) HandleRequest(writer http.ResponseWriter, request *http.
 	}
 
 	// Check for login_error cookie. Two writers exist:
-	//  1. OSS HTTPServer writes hex-encoded encrypted values (trySetEncryptedCookie).
+	//  1. OSS HTTPServer writes hex-encoded signed values (setLoginErrorCookie).
 	//  2. The multi-tenant authn-service writes plain-text error messages.
-	// If the value is valid hex, it's the encrypted form and we can't decrypt it here,
+	// If the value is valid hex, it's the signed form and we can't verify it here,
 	// so we fall back to the generic OAuthLoginErrorMessage. Otherwise, use the
 	// plain-text value directly.
 	if cookie, err := request.Cookie("login_error"); err == nil && cookie.Value != "" {

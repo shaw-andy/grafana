@@ -219,7 +219,7 @@ func TestFrontendService_LoginErrorCookie(t *testing.T) {
 		service.registerRoutes(mux)
 
 		req := httptest.NewRequest("GET", "/", nil)
-		// Valid hex string simulates the encrypted cookie written by OSS trySetEncryptedCookie.
+		// Valid hex string simulates the signed cookie written by OSS setLoginErrorCookie.
 		req.AddCookie(&http.Cookie{
 			Name:  "login_error",
 			Value: "deadbeef0123456789abcdef",
