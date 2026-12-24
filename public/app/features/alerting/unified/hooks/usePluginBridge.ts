@@ -2,6 +2,7 @@ import { useAsync } from 'react-use';
 
 import { OrgRole, type PluginMeta } from '@grafana/data';
 import { contextSrv } from 'app/core/services/context_srv';
+import { findPluginIncludeForPath } from 'app/features/plugins/pluginIncludePath';
 
 import { type PluginID } from '../components/PluginBridge';
 import { SupportedPlugin } from '../types/pluginBridges';
@@ -51,8 +52,7 @@ export interface PluginBridgeResult {
  * semantics as the core app plugin route guard.
  */
 export function canAccessPluginPage(settings: PluginMeta<{}>, pluginPagePath: string): boolean {
-  const requestedPath = pluginPagePath.split('?')[0];
-  const pluginInclude = settings.includes?.find((include) => include.path === requestedPath);
+  const pluginInclude = findPluginIncludeForPath(settings.includes, pluginPagePath);
 
   if (!pluginInclude) {
     return true;

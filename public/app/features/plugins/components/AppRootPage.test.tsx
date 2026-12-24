@@ -12,6 +12,7 @@ import { getPluginSettings } from '@grafana/runtime/unstable';
 import { GrafanaRouteWrapper } from 'app/core/navigation/GrafanaRoute';
 import { contextSrv } from 'app/core/services/context_srv';
 import { Echo } from 'app/core/services/echo/Echo';
+import { configureStore } from 'app/store/configureStore';
 
 import { ExtensionRegistriesProvider } from '../extensions/ExtensionRegistriesContext';
 import { AddedComponentsRegistry } from '../extensions/registry/AddedComponentsRegistry';
@@ -19,6 +20,7 @@ import { AddedFunctionsRegistry } from '../extensions/registry/AddedFunctionsReg
 import { AddedLinksRegistry } from '../extensions/registry/AddedLinksRegistry';
 import { ExposedComponentsRegistry } from '../extensions/registry/ExposedComponentsRegistry';
 import { pluginImporter } from '../importer/pluginImporter';
+import { getAppPluginRoutes } from '../routes';
 
 import AppRootPage from './AppRootPage';
 
@@ -595,5 +597,154 @@ describe('AppRootPage', () => {
         });
       });
     });
+  });
+});
+
+const RESTRICTED_PAGE = 'Restricted plugin controls';
+const PERMISSION_GATED_PAGE = 'Permission gated controls';
+const PUBLIC_PLUGIN_PAGE = 'Public plugin page';
+const EXTENSIONS_APP_ID = 'grafana-extensionstest-app';
+
+function ExtensionTestApp() {
+  return (
+    <Routes>
+      <Route path="exposed-components" element={<p>{RESTRICTED_PAGE}</p>} />
+      <Route path="added-links" element={<p>{PERMISSION_GATED_PAGE}</p>} />
+      <Route path="*" element={<p>{PUBLIC_PLUGIN_PAGE}</p>} />
+    </Routes>
+  );
+}
+
+describe('App plugin page role and permission checks', () => {
+  const previousRole = contextSrv.user.orgRole;
+  const previousPermissions = contextSrv.user.permissions;
+  const previousIsEditor = contextSrv.isEditor;
+  const previousIsGrafanaAdmin = contextSrv.isGrafanaAdmin;
+
+  const pluginNavItem: NavModelItem = {
+    id: `plugin-page-${EXTENSIONS_APP_ID}`,
+    text: 'Extensions test app',
+    url: `/a/${EXTENSIONS_APP_ID}`,
+    pluginId: EXTENSIONS_APP_ID,
+    parentItem: { id: 'home', text: 'Home' },
+  };
+
+  beforeEach(() => {
+    contextSrv.user.orgRole = OrgRole.Viewer;
+    contextSrv.user.permissions = {};
+    contextSrv.isEditor = false;
+    contextSrv.isGrafanaAdmin = false;
+
+    const pluginMetaWithIncludes = getMockPlugin({
+      id: EXTENSIONS_APP_ID,
+      type: PluginType.app,
+      enabled: true,
+      includes: [
+        {
+          type: PluginIncludeType.page,
+          name: 'Exposed components',
+          path: `/a/${EXTENSIONS_APP_ID}/exposed-components`,
+          role: OrgRole.Admin,
+          addToNav: true,
+        },
+        {
+          type: PluginIncludeType.page,
+          name: 'Added links',
+          path: `/a/${EXTENSIONS_APP_ID}/added-links`,
+          action: 'grafana-extensionstest-app.links:read',
+          addToNav: true,
+        },
+      ],
+    });
+
+    getPluginSettingsMock.mockResolvedValue(pluginMetaWithIncludes);
+    const plugin = new AppPlugin();
+    plugin.meta = pluginMetaWithIncludes;
+    plugin.root = ExtensionTestApp;
+    importAppPluginMock.mockResolvedValue(plugin);
+  });
+
+  afterEach(() => {
+    contextSrv.user.orgRole = previousRole;
+    contextSrv.user.permissions = previousPermissions;
+    contextSrv.isEditor = previousIsEditor;
+    contextSrv.isGrafanaAdmin = previousIsGrafanaAdmin;
+  });
+
+  function renderAt(url: string) {
+    const store = configureStore({
+      navIndex: {
+        [pluginNavItem.id!]: pluginNavItem,
+      },
+    });
+    const registries = {
+      addedComponentsRegistry: new AddedComponentsRegistry([]),
+      exposedComponentsRegistry: new ExposedComponentsRegistry([]),
+      addedLinksRegistry: new AddedLinksRegistry([]),
+      addedFunctionsRegistry: new AddedFunctionsRegistry([]),
+    };
+
+    return render(
+      <ExtensionRegistriesProvider registries={registries}>
+        <Routes>
+          {getAppPluginRoutes().map((route) => (
+            <Route
+              key={route.path}
+              path={route.path}
+              caseSensitive={route.sensitive === undefined ? false : route.sensitive}
+              element={<GrafanaRouteWrapper route={route} />}
+            />
+          ))}
+        </Routes>
+      </ExtensionRegistriesProvider>,
+      {
+        store,
+        historyOptions: { initialEntries: [url] },
+      }
+    );
+  }
+
+  it.each([
+    ['the declared admin path', `/a/${EXTENSIONS_APP_ID}/exposed-components`],
+    ['a different letter case', `/a/${EXTENSIONS_APP_ID}/Exposed-Components`],
+    ['a trailing slash', `/a/${EXTENSIONS_APP_ID}/exposed-components/`],
+    ['different letter case and a trailing slash', `/a/${EXTENSIONS_APP_ID}/Exposed-Components/`],
+    ['a query string on a different letter case', `/a/${EXTENSIONS_APP_ID}/Exposed-Components?view=1`],
+    ['percent-encoded letters', `/a/${EXTENSIONS_APP_ID}/%45xposed-component%73`],
+    ['repeated trailing slashes', `/a/${EXTENSIONS_APP_ID}/exposed-components//`],
+  ])('denies a viewer %s for an admin-only plugin page', async (_label, url) => {
+    renderAt(url);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Access denied');
+    expect(screen.queryByText(RESTRICTED_PAGE)).not.toBeInTheDocument();
+    expect(screen.queryByText(PUBLIC_PLUGIN_PAGE)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['the declared path', `/a/${EXTENSIONS_APP_ID}/added-links`],
+    ['a different letter case', `/a/${EXTENSIONS_APP_ID}/Added-Links`],
+    ['a trailing slash', `/a/${EXTENSIONS_APP_ID}/added-links/`],
+  ])('denies a viewer without the include action %s', async (_label, url) => {
+    renderAt(url);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Access denied');
+    expect(screen.queryByText(PERMISSION_GATED_PAGE)).not.toBeInTheDocument();
+  });
+
+  it('still renders a plugin path that the manifest does not restrict', async () => {
+    renderAt(`/a/${EXTENSIONS_APP_ID}/public-page`);
+
+    expect(await screen.findByText(PUBLIC_PLUGIN_PAGE)).toBeVisible();
+    expect(screen.queryByText(RESTRICTED_PAGE)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows the admin page to an org admin on the canonical path', async () => {
+    contextSrv.user.orgRole = OrgRole.Admin;
+
+    renderAt(`/a/${EXTENSIONS_APP_ID}/exposed-components`);
+
+    expect(await screen.findByText(RESTRICTED_PAGE)).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
