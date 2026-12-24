@@ -18,11 +18,14 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 	"github.com/grafana/grafana/pkg/components/simplejson"
 	"github.com/grafana/grafana/pkg/services/dashboards"
+	"github.com/grafana/grafana/pkg/services/featuremgmt"
+	"github.com/grafana/grafana/pkg/services/licensing/licensingtest"
 	publicdashboards "github.com/grafana/grafana/pkg/services/publicdashboards/internal"
 	"github.com/grafana/grafana/pkg/services/publicdashboards/internal/models"
 	"github.com/grafana/grafana/pkg/services/publicdashboards/internal/service/intervalv2"
 	"github.com/grafana/grafana/pkg/services/publicdashboards/internal/validation"
 	"github.com/grafana/grafana/pkg/services/user"
+	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/tests/testsuite"
 	"github.com/grafana/grafana/pkg/util"
 	"github.com/grafana/grafana/pkg/util/testutil"
@@ -558,6 +561,36 @@ func TestIntegrationGetPublicDashboardForView(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGetPublicDashboardForViewRemovesQueriesFromRowPanels(t *testing.T) {
+	accessToken := "an-access-token"
+	fakeStore := &publicdashboards.FakePublicDashboardStore{}
+	fakeStore.On("FindByAccessToken", mock.Anything, accessToken).Return(
+		&models.PublicDashboard{AccessToken: accessToken, DashboardUid: "rows", OrgId: 1, IsEnabled: true, Share: models.PublicShareType}, nil,
+	)
+	fakeDashboardService := &dashboards.FakeDashboardService{}
+	fakeDashboardService.On("GetDashboard", mock.Anything, mock.Anything).Return(
+		func(context.Context, *dashboards.GetDashboardQuery) (*dashboards.Dashboard, error) {
+			data, err := simplejson.NewJson([]byte(dashboardWithQueriesInRows))
+			return &dashboards.Dashboard{UID: "rows", OrgID: 1, Data: data, APIVersion: "v0alpha1"}, err
+		},
+	)
+	license := licensingtest.NewFakeLicensing()
+	license.On("FeatureEnabled", mock.Anything).Return(false)
+	service := ProvideService(setting.NewCfg(), featuremgmt.WithFeatures(), fakeStore, nil, nil, nil, nil, fakeDashboardService, license)
+
+	view, err := service.GetPublicDashboardForView(context.Background(), accessToken)
+	require.NoError(t, err)
+	body, err := view.Dashboard.MarshalJSON()
+	require.NoError(t, err)
+
+	for _, queryText := range []string{
+		"top_level_expr", "expanded_expr", "expanded_query", "SELECT expanded", "no_flag_expr", "SELECT no_flag",
+		"inner_row_expr", "row_target_expr", "collapsed_expr", "SELECT collapsed",
+	} {
+		assert.NotContains(t, string(body), queryText)
 	}
 }
 

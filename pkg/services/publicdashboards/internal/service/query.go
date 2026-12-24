@@ -447,12 +447,9 @@ func sanitizeData(data *simplejson.Json) {
 	for _, panelObj := range data.Get("panels").MustArray() {
 		panel := simplejson.NewFromAny(panelObj)
 
-		// if the panel is a row and it is collapsed, get the queries from the panels inside the row
-		if panel.Get("type").MustString() == "row" && panel.Get("collapsed").MustBool() {
-			// recursive call to get queries from panels inside a row
-			sanitizeData(panel)
-			continue
-		}
+		// Nested panels are walked regardless of panel type or the collapsed flag:
+		// saved dashboards can keep panels (and their queries) inside expanded rows.
+		sanitizeData(panel)
 
 		for _, targetObj := range panel.Get("targets").MustArray() {
 			target := simplejson.NewFromAny(targetObj)
