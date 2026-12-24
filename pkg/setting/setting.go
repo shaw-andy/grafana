@@ -986,6 +986,9 @@ func RedactedValue(key, value string) string {
 	// Sensitive information: password, secrets etc
 	for _, pattern := range []string{
 		"PASSWORD",
+		"PASSWD",
+		"PASSPHRASE",
+		"PASS$",
 		"SECRET",
 		"PROVIDER_CONFIG",
 		"PRIVATE_KEY",

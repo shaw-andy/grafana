@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"testing"
@@ -167,4 +168,23 @@ func confirmFilesInTar(t *testing.T, tarBytes []byte) {
 	}
 
 	assert.ElementsMatch(t, []string{"/bundle/basic.json"}, files)
+}
+
+func TestSettingsCollector_RedactsCertPass(t *testing.T) {
+	cfg := setting.NewCfg()
+	server, err := cfg.Raw.NewSection("server")
+	require.NoError(t, err)
+	_, err = server.NewKey("protocol", "https")
+	require.NoError(t, err)
+	_, err = server.NewKey("cert_pass", "placeholder-cert-pass")
+	require.NoError(t, err)
+
+	item, err := settingsCollector(setting.ProvideProvider(cfg)).Fn(context.Background())
+	require.NoError(t, err)
+
+	var settings setting.SettingsBag
+	require.NoError(t, json.Unmarshal(item.FileBytes, &settings))
+	assert.Equal(t, "https", settings["server"]["protocol"])
+	assert.Equal(t, setting.RedactedPassword, settings["server"]["cert_pass"])
+	assert.NotContains(t, string(item.FileBytes), "placeholder-cert-pass")
 }

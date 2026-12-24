@@ -171,3 +171,29 @@ func TestAdmin_AccessControl(t *testing.T) {
 		})
 	}
 }
+
+func TestAPI_AdminGetSettings_RedactsCertPass(t *testing.T) {
+	cfg := setting.NewCfg()
+	cfg.Raw.DeleteSection("DEFAULT")
+	server, err := cfg.Raw.NewSection("server")
+	require.NoError(t, err)
+	_, err = server.NewKey("protocol", "https")
+	require.NoError(t, err)
+	_, err = server.NewKey("cert_pass", "placeholder-cert-pass")
+	require.NoError(t, err)
+
+	api := SetupAPITestServer(t, func(hs *HTTPServer) {
+		hs.Cfg = cfg
+		hs.SettingsProvider = setting.ProvideProvider(hs.Cfg)
+	})
+
+	res, err := api.Send(webtest.RequestWithSignedInUser(api.NewGetRequest("/api/admin/settings"), userWithPermissions(1, []accesscontrol.Permission{
+		{Action: accesscontrol.ActionSettingsRead, Scope: accesscontrol.ScopeSettingsAll},
+	})))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	assert.JSONEq(t, `{"server":{"cert_pass":"`+setting.RedactedPassword+`","protocol":"https"}}`, string(body))
+}
