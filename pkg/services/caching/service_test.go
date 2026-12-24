@@ -10,6 +10,9 @@ import (
 	"github.com/grafana/grafana/pkg/services/contexthandler/ctxkey"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
 	"github.com/grafana/grafana/pkg/web"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,6 +64,60 @@ func TestWithQueryDataCaching(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, fakeResponse, response)
+	})
+
+	t.Run("request duration is labelled by datasource type, not datasource name", func(t *testing.T) {
+		fakeCachingService := NewFakeOSSCachingService()
+		fakeCachingService.ReturnStatus = StatusMiss
+		client := ProvideCachingServiceClient(fakeCachingService, nil)
+
+		reqCtx := &contextmodel.ReqContext{
+			Context: &web.Context{
+				Resp: web.NewResponseWriter("", httptest.NewRecorder()),
+			},
+		}
+		ctx := context.WithValue(t.Context(), ctxkey.Key{}, reqCtx)
+
+		typeLabels := prometheus.Labels{
+			"datasource_type": "prometheus",
+			"cache":           string(StatusMiss),
+			"query_type":      QueryDashboard,
+		}
+		sampleCount := func() uint64 {
+			var m dto.Metric
+			require.NoError(t, QueryCachingRequestHistogram.With(typeLabels).(prometheus.Histogram).Write(&m))
+			return m.GetHistogram().GetSampleCount()
+		}
+
+		before := testutil.CollectAndCount(QueryCachingRequestHistogram)
+		samplesBefore := sampleCount()
+		names := []string{"renamed-ds-0", "renamed-ds-1", "renamed-ds-2", "renamed-ds-3", "renamed-ds-4"}
+		for _, name := range names {
+			req := backend.QueryDataRequest{
+				PluginContext: backend.PluginContext{
+					PluginID: "prometheus",
+					DataSourceInstanceSettings: &backend.DataSourceInstanceSettings{
+						UID:  "ds-uid",
+						Name: name,
+						Type: "prometheus",
+					},
+				},
+			}
+			_, err := client.WithQueryDataCaching(ctx, &req, func() (*backend.QueryDataResponse, error) {
+				return &backend.QueryDataResponse{}, nil
+			})
+			require.NoError(t, err)
+		}
+
+		require.LessOrEqual(t, testutil.CollectAndCount(QueryCachingRequestHistogram)-before, 1)
+		require.Equal(t, uint64(len(names)), sampleCount()-samplesBefore)
+		for _, name := range names {
+			require.False(t, QueryCachingRequestHistogram.Delete(prometheus.Labels{
+				"datasource_type": name,
+				"cache":           string(StatusMiss),
+				"query_type":      QueryDashboard,
+			}), "found a series labelled with datasource name %q", name)
+		}
 	})
 }
 
@@ -122,9 +179,10 @@ func TestGetDatasourceType(t *testing.T) {
 	t.Parallel()
 
 	require.Equal(t, "unknown", getDatasourceType(backend.PluginContext{}))
-	require.Equal(t, "name", getDatasourceType(backend.PluginContext{
+	require.Equal(t, "prometheus", getDatasourceType(backend.PluginContext{
 		DataSourceInstanceSettings: &backend.DataSourceInstanceSettings{
-			Name: "name",
+			Name: "My Prometheus",
+			Type: "prometheus",
 		},
 	}))
 }
