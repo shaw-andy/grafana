@@ -96,27 +96,25 @@ func TestEmbeddedKeyService_GetOrCreatePrivateKey(t *testing.T) {
 	wantedKeyID := keyMonthScopedID("test", jose.ES256)
 	assert.Equal(t, wantedKeyID, fmt.Sprintf("test-%s-es256", time.Now().UTC().Format("2006-01")))
 
-	err := cacheStorage.Set(context.Background(), jwksCacheKey, []byte("invalid"), 0)
+	jwks, err := svc.GetJWKS(context.Background())
 	require.NoError(t, err)
+	require.Empty(t, jwks.Keys)
 
 	// only ES256 is supported
 	_, _, err = svc.GetOrCreatePrivateKey(context.Background(), "test", jose.RS256)
 	require.Error(t, err)
-
-	_, err = cacheStorage.Get(context.Background(), jwksCacheKey)
-	require.NoError(t, err)
-	require.Len(t, cacheStorage.Storage, 1)
 
 	// first call should generate a key
 	_, key, err := svc.GetOrCreatePrivateKey(context.Background(), "test", jose.ES256)
 	require.NoError(t, err)
 	require.NotNil(t, key)
 
-	// new key is generated, so jwks cache should be voided
-	require.Len(t, cacheStorage.Storage, 0)
-
-	err = cacheStorage.Set(context.Background(), jwksCacheKey, []byte("invalid"), 0)
+	// the key set cached before the key was generated must not be served anymore
+	jwks, err = svc.GetJWKS(context.Background())
 	require.NoError(t, err)
+	require.Len(t, jwks.Keys, 1)
+	require.Equal(t, wantedKeyID, jwks.Keys[0].KeyID)
+	require.Len(t, cacheStorage.Storage, 2)
 
 	// second call should return the same key
 	id, key2, err := svc.GetOrCreatePrivateKey(context.Background(), "test", jose.ES256)
@@ -125,8 +123,90 @@ func TestEmbeddedKeyService_GetOrCreatePrivateKey(t *testing.T) {
 	require.Equal(t, key, key2)
 	require.Equal(t, wantedKeyID, id)
 
-	// no new key is generated, so jwks cache should not be voided
-	require.Len(t, cacheStorage.Storage, 1)
+	// no new key is generated, so the cached key set is reused
+	_, err = svc.GetJWKS(context.Background())
+	require.NoError(t, err)
+	require.Len(t, cacheStorage.Storage, 2)
+}
+
+func TestEmbeddedKeyService_GetJWKS_IgnoresKeySetCachedBeforeKeyCreation(t *testing.T) {
+	store := signingkeystore.NewFakeStore()
+	cacheStorage := remotecache.NewFakeCacheStorage()
+	svc := &Service{
+		log:            log.NewNopLogger(),
+		store:          store,
+		secretsService: secretstest.NewFakeSecretsService(),
+		remoteCache:    cacheStorage,
+		localCache:     localcache.New(privateKeyTTL, 10*time.Hour),
+	}
+
+	// A fill that listed the keys before the key below existed stores its result after the key was added.
+	staleKeys, err := store.List(context.Background())
+	require.NoError(t, err)
+
+	keyID, _, err := svc.GetOrCreatePrivateKey(context.Background(), "test", jose.ES256)
+	require.NoError(t, err)
+
+	staleJWKS, err := json.Marshal(jose.JSONWebKeySet{})
+	require.NoError(t, err)
+	require.NoError(t, cacheStorage.Set(context.Background(), jwksCacheKey(staleKeys), staleJWKS, jwksTTL))
+
+	jwks, err := svc.GetJWKS(context.Background())
+	require.NoError(t, err)
+	require.Len(t, jwks.Keys, 1)
+	require.Equal(t, keyID, jwks.Keys[0].KeyID)
+}
+
+// pausingStore pauses the first List after it has read the keys, so a key can be added
+// before that caller builds and caches its key set.
+type pausingStore struct {
+	*signingkeystore.FakeStore
+	listed  chan struct{}
+	resume  chan struct{}
+	started bool
+}
+
+func (s *pausingStore) List(ctx context.Context) ([]signingkeys.SigningKey, error) {
+	keys, err := s.FakeStore.List(ctx)
+	if !s.started {
+		s.started = true
+		close(s.listed)
+		<-s.resume
+	}
+	return keys, err
+}
+
+func TestEmbeddedKeyService_GetJWKS_InFlightFetchDoesNotHideNewKey(t *testing.T) {
+	store := &pausingStore{FakeStore: signingkeystore.NewFakeStore(), listed: make(chan struct{}), resume: make(chan struct{})}
+	svc := &Service{
+		log:            log.NewNopLogger(),
+		store:          store,
+		secretsService: secretstest.NewFakeSecretsService(),
+		remoteCache:    remotecache.NewFakeCacheStorage(),
+		localCache:     localcache.New(privateKeyTTL, 10*time.Hour),
+	}
+
+	inFlight := make(chan error, 1)
+	go func() {
+		_, err := svc.GetJWKS(context.Background())
+		inFlight <- err
+	}()
+	<-store.listed
+
+	keyID, _, err := svc.GetOrCreatePrivateKey(context.Background(), "test", jose.ES256)
+	require.NoError(t, err)
+
+	jwks, err := svc.GetJWKS(context.Background())
+	require.NoError(t, err)
+	require.Len(t, jwks.Keys, 1)
+
+	close(store.resume)
+	require.NoError(t, <-inFlight)
+
+	jwks, err = svc.GetJWKS(context.Background())
+	require.NoError(t, err)
+	require.Len(t, jwks.Keys, 1)
+	require.Equal(t, keyID, jwks.Keys[0].KeyID)
 }
 
 func TestExposeJWKS(t *testing.T) {
@@ -172,5 +252,7 @@ func TestExposeJWKS(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, expected, string(body), string(body))
 	require.NoError(t, res.Body.Close())
-	assert.Contains(t, cacheStorage.Storage, jwksCacheKey)
+	keys, err := mockStore.List(context.Background())
+	require.NoError(t, err)
+	assert.Contains(t, cacheStorage.Storage, jwksCacheKey(keys))
 }
