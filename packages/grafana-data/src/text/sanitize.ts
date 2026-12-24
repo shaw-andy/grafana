@@ -15,6 +15,74 @@ XSSWL.iframe = ['src', 'width', 'height'];
 // Event handlers (onclick etc.) are stripped by the xss library automatically.
 XSSWL.button = ['class', 'style', 'type', 'disabled'];
 
+// Any other CSS function is rejected: url(), image-set(), cross-fade() and similar make the viewer's browser
+// fetch an address with their session cookie as soon as the content is rendered.
+const textPanelCSSFunctions = new Set([
+  'calc',
+  'clamp',
+  'color',
+  'color-mix',
+  'conic-gradient',
+  'cubic-bezier',
+  'fit-content',
+  'hsl',
+  'hsla',
+  'hwb',
+  'lab',
+  'lch',
+  'linear-gradient',
+  'matrix',
+  'matrix3d',
+  'max',
+  'min',
+  'minmax',
+  'oklab',
+  'oklch',
+  'perspective',
+  'radial-gradient',
+  'repeat',
+  'repeating-conic-gradient',
+  'repeating-linear-gradient',
+  'repeating-radial-gradient',
+  'rgb',
+  'rgba',
+  'rotate',
+  'rotate3d',
+  'rotatex',
+  'rotatey',
+  'rotatez',
+  'scale',
+  'scale3d',
+  'scalex',
+  'scaley',
+  'scalez',
+  'skew',
+  'skewx',
+  'skewy',
+  'steps',
+  'translate',
+  'translate3d',
+  'translatex',
+  'translatey',
+  'translatez',
+  'var',
+]);
+
+function safeTextPanelCSSValue(_name: string, value: string): string {
+  // CSS escapes and HTML character references can spell a function name the check below would not see.
+  if (/[\\&]/.test(value)) {
+    return '';
+  }
+
+  for (const [, fn] of value.matchAll(/([\w-]*)\s*\(/g)) {
+    if (fn && !textPanelCSSFunctions.has(fn.toLowerCase())) {
+      return '';
+    }
+  }
+
+  return value;
+}
+
 const sanitizeTextPanelWhitelist = new xss.FilterXSS({
   // Add sandbox attribute to iframe tags if an attribute is allowed.
   onTagAttr(tag, name, value, isWhiteAttr) {
@@ -50,6 +118,7 @@ const sanitizeTextPanelWhitelist = new xss.FilterXSS({
       'align-content': true,
       'align-self': true,
     },
+    safeAttrValue: safeTextPanelCSSValue,
   },
 });
 
