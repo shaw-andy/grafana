@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -22,6 +23,27 @@ const GrafanaRequestID = "X-Grafana-Request-Id"
 const GrafanaSignedRequestID = "X-Grafana-Signed-Request-Id"
 const XRealIPHeader = "X-Real-Ip"
 const GrafanaInternalRequest = "X-Grafana-Internal-Request"
+
+// ipRangeACHeaders are the headers used for IP range access control. The signature only
+// covers the request ID, so these headers must never reach a host that is not allow-listed.
+var ipRangeACHeaders = []string{GrafanaRequestID, GrafanaSignedRequestID, XRealIPHeader, GrafanaInternalRequest}
+
+// IsIPRangeACHeader reports whether name is one of the IP range access control headers.
+func IsIPRangeACHeader(name string) bool {
+	for _, h := range ipRangeACHeaders {
+		if strings.EqualFold(h, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// DeleteIPRangeACHeaders removes all IP range access control headers from h.
+func DeleteIPRangeACHeaders(h http.Header) {
+	for _, name := range ipRangeACHeaders {
+		h.Del(name)
+	}
+}
 
 // NewHostedGrafanaACHeaderMiddleware creates a new backend.HandlerMiddleware that will
 // generate a random request ID, sign it using internal key and populate X-Grafana-Request-ID with the request ID
