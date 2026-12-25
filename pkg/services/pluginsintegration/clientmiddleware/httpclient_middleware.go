@@ -54,6 +54,11 @@ func (m *HTTPClientMiddleware) applyHeaders(ctx context.Context, pReq any) conte
 
 			if h, ok := pReq.(backend.ForwardHTTPHeaders); ok {
 				for k, v := range h.GetHTTPHeaders() {
+					// IP range access control headers are added by the outgoing HTTP client for
+					// allow-listed URLs only and must not be copied to arbitrary requests.
+					if IsIPRangeACHeader(k) {
+						continue
+					}
 					// Only set a header if it is not already set.
 					if req.Header.Get(k) == "" {
 						req.Header[k] = v

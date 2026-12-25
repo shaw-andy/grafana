@@ -331,6 +331,32 @@ func TestHTTPClientMiddleware(t *testing.T) {
 				require.Equal(t, "cookie2", reqClone.Cookies()[1].Name)
 				require.Equal(t, "cookie3", reqClone.Cookies()[2].Name)
 			})
+
+			t.Run("Should not forward IP range access control headers", func(t *testing.T) {
+				_, err = cdt.MiddlewareHandler.QueryData(req.Context(), &backend.QueryDataRequest{
+					PluginContext: pluginCtx,
+					Headers: map[string]string{
+						"http_" + GrafanaRequestID:       "request-id",
+						"http_" + GrafanaSignedRequestID: "signature",
+						"http_" + XRealIPHeader:          "1.2.3.4",
+						"http_" + GrafanaInternalRequest: "true",
+						otherHeader:                      "val",
+					},
+				})
+				require.NoError(t, err)
+
+				middlewares := httpclient.ContextualMiddlewareFromContext(cdt.QueryDataCtx)
+				require.Len(t, middlewares, 1)
+
+				reqClone := req.Clone(req.Context())
+				res, err := middlewares[0].CreateMiddleware(httpclient.Options{}, finalRoundTripper).RoundTrip(reqClone)
+				require.NoError(t, err)
+				require.NoError(t, res.Body.Close())
+				require.Empty(t, reqClone.Header.Get(GrafanaRequestID))
+				require.Empty(t, reqClone.Header.Get(GrafanaSignedRequestID))
+				require.Empty(t, reqClone.Header.Get(XRealIPHeader))
+				require.Empty(t, reqClone.Header.Get(GrafanaInternalRequest))
+			})
 		})
 	})
 }
