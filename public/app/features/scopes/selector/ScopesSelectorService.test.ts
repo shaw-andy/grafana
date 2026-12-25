@@ -1,12 +1,12 @@
 import { type Scope, type ScopeNode, type Store } from '@grafana/data';
-import { locationService } from '@grafana/runtime';
+import { config, locationService } from '@grafana/runtime';
 
 import { type ScopesApiClient } from '../ScopesApiClient';
 import { type ScopesDashboardsService } from '../dashboards/ScopesDashboardsService';
 import { type ScopeNavigation } from '../dashboards/types';
 
 import { ScopesSelectorService } from './ScopesSelectorService';
-import { RECENT_SCOPES_KEY } from './recentScopesStorage';
+import { RECENT_SCOPES_KEY, readStoredRecentScopes } from './recentScopesStorage';
 
 // Mock locationService
 jest.mock('@grafana/runtime', () => ({
@@ -18,8 +18,14 @@ jest.mock('@grafana/runtime', () => ({
   config: {
     ...jest.requireActual('@grafana/runtime').config,
     buildInfo: { version: 'test-version' },
+    bootData: {
+      ...jest.requireActual('@grafana/runtime').config.bootData,
+      user: { id: 1, uid: 'user-1', orgId: 1, isSignedIn: true },
+    },
   },
 }));
+
+const USER_RECENT_SCOPES_KEY = `${RECENT_SCOPES_KEY}.1.user-1`;
 
 describe('ScopesSelectorService', () => {
   let service: ScopesSelectorService;
@@ -143,7 +149,7 @@ describe('ScopesSelectorService', () => {
 
     it('should not write recent scopes on selectScope (only on applyScopes)', async () => {
       await service.selectScope('test-scope-node');
-      expect(storeValue[RECENT_SCOPES_KEY]).toBeUndefined();
+      expect(storeValue[USER_RECENT_SCOPES_KEY]).toBeUndefined();
     });
   });
 
@@ -177,9 +183,25 @@ describe('ScopesSelectorService', () => {
 
     it('should store minimal scope format in localStorage', async () => {
       await service.changeScopes(['test-scope']);
-      expect(JSON.parse(storeValue[RECENT_SCOPES_KEY] as string)).toEqual([
+      expect(JSON.parse(storeValue[USER_RECENT_SCOPES_KEY] as string)).toEqual([
         { scopeIds: ['test-scope'], version: 'test-version' },
       ]);
+    });
+
+    it('should not return recent scopes to a different user or organization', async () => {
+      const signedInUser = config.bootData.user;
+      await service.changeScopes(['test-scope'], undefined, 'scope-node-1');
+      expect(readStoredRecentScopes(store)).toHaveLength(1);
+
+      try {
+        config.bootData.user = { ...signedInUser, id: 2, uid: 'user-2' };
+        expect(readStoredRecentScopes(store)).toEqual([]);
+
+        config.bootData.user = { ...signedInUser, orgId: 2 };
+        expect(readStoredRecentScopes(store)).toEqual([]);
+      } finally {
+        config.bootData.user = signedInUser;
+      }
     });
 
     it('should omit scopeNodeId when scope has defaultPath', async () => {
@@ -191,7 +213,7 @@ describe('ScopesSelectorService', () => {
 
       await service.changeScopes(['default-path-scope'], undefined, 'leaf');
 
-      const stored = JSON.parse(storeValue[RECENT_SCOPES_KEY] as string);
+      const stored = JSON.parse(storeValue[USER_RECENT_SCOPES_KEY] as string);
       expect(stored[0].scopeNodeId).toBeUndefined();
       expect(stored[0].scopeIds).toEqual(['default-path-scope']);
     });
@@ -199,7 +221,7 @@ describe('ScopesSelectorService', () => {
     it('should store scopeNodeId when scope lacks defaultPath', async () => {
       await service.changeScopes(['test-scope'], undefined, 'scope-node-1');
 
-      const stored = JSON.parse(storeValue[RECENT_SCOPES_KEY] as string);
+      const stored = JSON.parse(storeValue[USER_RECENT_SCOPES_KEY] as string);
       expect(stored[0].scopeNodeId).toBe('scope-node-1');
     });
 

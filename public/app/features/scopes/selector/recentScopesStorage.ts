@@ -11,10 +11,26 @@ export interface StoredRecentScopeSet {
   version: string;
 }
 
+// Local storage is shared by everyone using the same browser profile, so recent scopes are
+// stored per organization and user to keep them from showing up in another session.
+export function getRecentScopesKey(): string | undefined {
+  const user = config.bootData?.user;
+  const userKey = user?.isSignedIn ? user.uid || (user.id ? String(user.id) : '') : 'anonymous';
+  if (!userKey || !user?.orgId) {
+    return undefined;
+  }
+  return `${RECENT_SCOPES_KEY}.${user.orgId}.${userKey}`;
+}
+
 export function readStoredRecentScopes(store: Store): StoredRecentScopeSet[] {
+  const key = getRecentScopesKey();
+  if (!key) {
+    return [];
+  }
+
   let parsed: unknown;
   try {
-    const content = store.get(RECENT_SCOPES_KEY);
+    const content = store.get(key);
     parsed = JSON.parse(content || '[]');
   } catch {
     return [];
@@ -52,7 +68,8 @@ export function readStoredRecentScopes(store: Store): StoredRecentScopeSet[] {
 }
 
 export function writeRecentScope(store: Store, scopes: Scope[], scopeNodeId?: string): void {
-  if (scopes.length === 0) {
+  const key = getRecentScopesKey();
+  if (scopes.length === 0 || !key) {
     return;
   }
 
@@ -71,12 +88,12 @@ export function writeRecentScope(store: Store, scopes: Scope[], scopeNodeId?: st
   const updated = [entry, ...current].slice(0, RECENT_SCOPES_MAX);
 
   try {
-    store.set(RECENT_SCOPES_KEY, JSON.stringify(updated));
+    store.set(key, JSON.stringify(updated));
   } catch (e) {
     if (e instanceof DOMException && e.name === 'QuotaExceededError' && updated.length > 1) {
       // Retry once with the oldest entry dropped to reclaim space
       try {
-        store.set(RECENT_SCOPES_KEY, JSON.stringify(updated.slice(0, -1)));
+        store.set(key, JSON.stringify(updated.slice(0, -1)));
       } catch {
         return;
       }
@@ -86,5 +103,19 @@ export function writeRecentScope(store: Store, scopes: Scope[], scopeNodeId?: st
     }
   }
   // Dispatch outside the try so a throwing event listener isn't silently swallowed
+  window.dispatchEvent(new Event(RECENT_SCOPES_CHANGED_EVENT));
+}
+
+export function clearRecentScopes(store: Store): void {
+  const key = getRecentScopesKey();
+  try {
+    // Also drop the unscoped entry written by earlier versions
+    store.delete(RECENT_SCOPES_KEY);
+    if (key) {
+      store.delete(key);
+    }
+  } catch {
+    return;
+  }
   window.dispatchEvent(new Event(RECENT_SCOPES_CHANGED_EVENT));
 }
