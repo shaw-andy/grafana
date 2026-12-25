@@ -116,7 +116,9 @@ func (s *OAuthTokenSync) SyncOauthTokenHook(ctx context.Context, id *authn.Ident
 			return nil, refreshErr
 		}
 
-		s.cache.Set(cacheKey, true, getOAuthTokenCacheTTL(token))
+		if ttl := getOAuthTokenCacheTTL(token); ttl > 0 {
+			s.cache.Set(cacheKey, true, ttl)
+		}
 		return nil, nil
 	})
 
@@ -127,6 +129,12 @@ func (s *OAuthTokenSync) SyncOauthTokenHook(ctx context.Context, id *authn.Ident
 	return nil
 }
 
+// getOAuthTokenCacheTTL returns how long a successful token check may be cached,
+// capped at maxOAuthTokenCacheTTL. It returns 0 when the token is already inside
+// the expiry skew, including an ID token without an exp claim, which
+// oauthtoken.GetIDTokenExpiry reports as the Unix epoch. The check must not be
+// cached then, because the local cache treats a zero duration as its default
+// expiration and a negative one as never expiring.
 func getOAuthTokenCacheTTL(token *oauth2.Token) time.Duration {
 	ttl := maxOAuthTokenCacheTTL
 	if token == nil {
@@ -148,5 +156,8 @@ func getOAuthTokenCacheTTL(token *oauth2.Token) time.Duration {
 		}
 	}
 
+	if ttl <= 0 {
+		return 0
+	}
 	return ttl
 }
