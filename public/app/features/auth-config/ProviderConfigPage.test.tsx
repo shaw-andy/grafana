@@ -3,6 +3,7 @@ import { of } from 'rxjs';
 import { render, screen, waitFor } from 'test/test-utils';
 
 import { setBackendSrv } from '@grafana/runtime';
+import { appEvents } from 'app/core/app_events';
 import { BackendSrv, type BackendSrvDependencies } from 'app/core/services/backend_srv';
 import { contextSrv } from 'app/core/services/context_srv';
 
@@ -16,7 +17,7 @@ function setupBackend() {
     requestedPaths.push(new URL(url, document.baseURI).pathname);
     return of(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
   };
-  setBackendSrv(new BackendSrv({ fromFetch, contextSrv, logout: jest.fn() }));
+  setBackendSrv(new BackendSrv({ fromFetch, appEvents, contextSrv, logout: jest.fn() }));
   return requestedPaths;
 }
 
