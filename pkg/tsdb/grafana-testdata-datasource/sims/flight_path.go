@@ -1,6 +1,7 @@
 package sims
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -41,7 +42,15 @@ func (s *flightSim) GetState() simulationState {
 }
 
 func (s *flightSim) SetConfig(vals map[string]any) error {
-	return updateConfigObjectFromJSON(&s.cfg, vals)
+	cfg := s.cfg
+	if err := updateConfigObjectFromJSON(&cfg, vals); err != nil {
+		return err
+	}
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	s.cfg = cfg
+	return nil
 }
 
 func (s *flightSim) NewFrame(size int) *data.Frame {
@@ -108,16 +117,40 @@ func newFlightSimInfo() simulationInfo {
 				key: cfg.Key,
 				cfg: sf, // default value
 			}
-			err := updateConfigObjectFromJSON(&s.cfg, cfg.Config) // override any fields
-			return s, err
+			if err := updateConfigObjectFromJSON(&s.cfg, cfg.Config); err != nil { // override any fields
+				return nil, err
+			}
+			if err := s.cfg.validate(); err != nil {
+				return nil, err
+			}
+			return s, nil
 		},
 	}
 }
 
+// periodNanos returns the period in whole nanoseconds, or 0 when the period
+// cannot be used as a modulus (not positive, below 1ns, or out of int64 range).
+func (f *flightConfig) periodNanos() int64 {
+	ns := f.Period * float64(time.Second)
+	if !(ns >= 1 && ns < math.MaxInt64) {
+		return 0
+	}
+	return int64(ns)
+}
+
+func (f *flightConfig) validate() error {
+	if f.periodNanos() == 0 {
+		return fmt.Errorf("invalid period %v: must be a positive number of seconds", f.Period)
+	}
+	return nil
+}
+
 func (f *flightConfig) getNextPoint(t time.Time) flightDataPoint {
-	periodNS := int64(f.Period * float64(time.Second))
-	ms := t.UnixNano() % periodNS
-	per := float64(ms) / float64(periodNS)
+	per := 0.0
+	if periodNS := f.periodNanos(); periodNS > 0 {
+		ns := t.UnixNano() % periodNS
+		per = float64(ns) / float64(periodNS)
+	}
 	rad := per * 2.0 * math.Pi // 0 >> 2Pi
 	delta := f.AltitudeMax - f.AltitudeMin
 

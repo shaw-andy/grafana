@@ -127,6 +127,24 @@ func Test_runConcurrentlyIfNeeded_NoConcurrency(t *testing.T) {
 	}
 }
 
+func Test_runConcurrentlyIfNeeded_RecoversPanic(t *testing.T) {
+	for _, semaphore := range []chan struct{}{make(chan struct{}, 2), nil} {
+		doneCh := make(chan struct{})
+		f := func() {
+			defer close(doneCh)
+			panic("handler failure")
+		}
+		err := runConcurrentlyIfNeeded(context.Background(), semaphore, f)
+		require.NoError(t, err)
+
+		select {
+		case <-doneCh:
+		case <-time.After(time.Second):
+			t.Fatal("timeout waiting for function execution")
+		}
+	}
+}
+
 func Test_runConcurrentlyIfNeeded_DeadlineExceeded(t *testing.T) {
 	f := func() {}
 	semaphore := make(chan struct{}, 2)

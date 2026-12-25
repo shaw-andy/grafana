@@ -52,3 +52,19 @@ func TestFlightPathQuery(t *testing.T) {
 		}
 	})
 }
+
+func TestFlightSetConfigRejectsUnusablePeriod(t *testing.T) {
+	s, err := NewSimulationEngine()
+	require.NoError(t, err)
+	sim, err := s.Lookup(simulationState{Key: simulationKey{Type: "flight", TickHZ: 1}})
+	require.NoError(t, err)
+
+	err = sim.SetConfig(map[string]any{"period": 0, "radius": 0.5})
+	require.ErrorContains(t, err, "invalid period")
+	require.Equal(t, 10.0, sim.GetState().Config.(flightConfig).Period)
+	require.Equal(t, 0.01, sim.GetState().Config.(flightConfig).Radius)
+
+	require.NoError(t, sim.SetConfig(map[string]any{"period": 20}))
+	require.Equal(t, 20.0, sim.GetState().Config.(flightConfig).Period)
+	require.NotPanics(t, func() { sim.GetValues(time.Now()) })
+}

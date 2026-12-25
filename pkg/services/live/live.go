@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -656,13 +657,24 @@ func runConcurrentlyIfNeeded(ctx context.Context, semaphore chan struct{}, fn fu
 		}
 		go func() {
 			defer func() { <-semaphore }()
-			fn()
+			runRecovered(fn)
 		}()
 	} else {
 		// No need in separate goroutines.
-		fn()
+		runRecovered(fn)
 	}
 	return nil
+}
+
+// runRecovered keeps a panic in a single client handler from exiting the
+// whole process, which is what happens for an unrecovered panic on a goroutine.
+func runRecovered(fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("Recovered from panic in live client handler", "error", r, "stack", string(debug.Stack()))
+		}
+	}()
+	fn()
 }
 
 func (g *GrafanaLive) checkIDTokenExpirationAndRefresh(user identity.Requester, client *centrifuge.Client) bool {
