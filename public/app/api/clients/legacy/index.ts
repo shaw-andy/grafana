@@ -5,6 +5,8 @@ import {
 } from '@grafana/api-clients/internal/rtkq/legacy';
 import { type RequestOptions } from '@grafana/api-clients/rtkq';
 
+import { encodePathSegment } from '../encodePathSegment';
+
 /**
  * Adds a check to the endpoint that will pass on the showSuccessAlert property to the backend_srv. This way it's
  * possible to disable the automatic toast that some of the legacy endpoints produce.
@@ -38,6 +40,17 @@ export const legacyAPI = generatedAPI.enhanceEndpoints({
     },
     setTeamRoles: (endpointDefinition) => {
       withSuccessAlertCheck<SetTeamRolesApiArg, typeof endpointDefinition>(endpointDefinition);
+    },
+    getTeamById: (endpointDefinition) => {
+      const originalQuery = endpointDefinition.query;
+      if (!originalQuery) {
+        return;
+      }
+      // Team ids can come from stored data such as folder owner references.
+      endpointDefinition.query = (queryArg) => ({
+        ...originalQuery({ ...queryArg, teamId: encodePathSegment(queryArg.teamId) }),
+        validatePath: true,
+      });
     },
   },
 });

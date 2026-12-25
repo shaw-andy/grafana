@@ -10,7 +10,8 @@ import { selectors } from '@grafana/e2e-selectors';
 import { config, setBackendSrv } from '@grafana/runtime';
 import { mockComboboxRect } from '@grafana/test-utils';
 import server, { setupMockServer } from '@grafana/test-utils/server';
-import { getFolderFixtures, setTestFlags } from '@grafana/test-utils/unstable';
+import { getFolderFixtures, MOCK_TEAMS, setTestFlags } from '@grafana/test-utils/unstable';
+import { BASE_URL as IAM_BASE_URL } from 'app/api/clients/iam/v0alpha1';
 import { backendSrv } from 'app/core/services/backend_srv';
 import { contextSrv } from 'app/core/services/context_srv';
 
@@ -500,4 +501,95 @@ describe('browse-dashboards BrowseDashboardsPage', () => {
       expect(await screen.findByRole('heading', { name: 'Starred' })).toBeInTheDocument();
     });
   });
+
+  describe('folder team owner', () => {
+    const requestedPaths: string[] = [];
+    const recordRequest = ({ request }: { request: Request }) => {
+      requestedPaths.push(new URL(request.url).pathname);
+    };
+
+    beforeEach(() => {
+      requestedPaths.length = 0;
+      // Mirrors the <base> tag of index.html, which relative API URLs resolve against.
+      const base = document.createElement('base');
+      base.href = '/';
+      document.head.appendChild(base);
+      server.events.on('request:start', recordRequest);
+      (useParams as jest.Mock).mockReturnValue({ uid: folderA.item.uid });
+    });
+
+    afterEach(async () => {
+      server.events.removeListener('request:start', recordRequest);
+      document.head.querySelector('base')?.remove();
+      await act(async () => {
+        setTestFlags({});
+      });
+    });
+
+    it.each([{ kubernetesTeamsApi: false }, { kubernetesTeamsApi: true }])(
+      'shows the owning team (kubernetesTeamsApi=$kubernetesTeamsApi)',
+      async ({ kubernetesTeamsApi }) => {
+        setTestFlags({ foldersAppPlatformAPI: true, kubernetesTeamsApi });
+
+        render(<BrowseDashboardsPage queryParams={{}} />);
+
+        expect(await screen.findByText('Owned by:')).toBeInTheDocument();
+        expect(screen.getByText(MOCK_TEAMS[0].spec.title)).toBeInTheDocument();
+      }
+    );
+
+    it.each([
+      { kubernetesTeamsApi: false, baseURL: '/api', target: 'logout' },
+      { kubernetesTeamsApi: false, baseURL: '/api', target: 'profile/switch-org/2' },
+      { kubernetesTeamsApi: false, baseURL: '/api', target: '.' },
+      { kubernetesTeamsApi: true, baseURL: IAM_BASE_URL, target: 'logout' },
+      { kubernetesTeamsApi: true, baseURL: IAM_BASE_URL, target: 'profile/switch-org/2' },
+      { kubernetesTeamsApi: true, baseURL: IAM_BASE_URL, target: '.' },
+    ])(
+      'keeps the team lookup inside $baseURL/teams when the owner uid points to $target',
+      async ({ kubernetesTeamsApi, baseURL, target }) => {
+        setTestFlags({ foldersAppPlatformAPI: true, kubernetesTeamsApi });
+        const ownerUID = target === '.' ? '.' : relativeToRoot(`${baseURL}/teams`, target);
+        server.use(folderWithTeamOwner(folderA.item.uid, folderA.item.title, ownerUID));
+
+        render(<BrowseDashboardsPage queryParams={{}} />);
+
+        expect(await screen.findByRole('heading', { name: folderA.item.title })).toBeInTheDocument();
+        await waitFor(() => {
+          expect(requestedPaths.some((path) => path.includes('/teams/'))).toBe(true);
+        });
+        expect(requestedPaths.filter((path) => !path.startsWith('/api/') && !path.startsWith('/apis/'))).toEqual([]);
+        expect(requestedPaths).not.toContain(`${baseURL}/teams/`);
+      }
+    );
+  });
 });
+
+function relativeToRoot(fromPath: string, target: string) {
+  const depth = fromPath.split('/').filter(Boolean).length;
+  return `${'../'.repeat(depth)}${target}`;
+}
+
+function folderWithTeamOwner(uid: string, title: string, ownerUID: string) {
+  return http.get(`/apis/folder.grafana.app/v1beta1/namespaces/:namespace/folders/${uid}`, () =>
+    HttpResponse.json({
+      kind: 'Folder',
+      apiVersion: 'folder.grafana.app/v1beta1',
+      metadata: {
+        name: uid,
+        namespace: 'default',
+        uid,
+        creationTimestamp: '2023-01-01T00:00:00Z',
+        annotations: {
+          'grafana.app/createdBy': 'user:1',
+          'grafana.app/updatedBy': 'user:2',
+          'grafana.app/managedBy': 'user',
+          'grafana.app/updatedTimestamp': '2024-01-01T00:00:00Z',
+        },
+        labels: { 'grafana.app/deprecatedInternalID': '123' },
+        ownerReferences: [{ apiVersion: 'iam.grafana.app/v0alpha1', kind: 'Team', name: 'engineering', uid: ownerUID }],
+      },
+      spec: { title, description: '' },
+    })
+  );
+}
