@@ -1,17 +1,28 @@
 package api
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/grafana/pkg/api/webassets"
+	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/web"
@@ -450,4 +461,137 @@ func TestHTTPServer_mapStaticBuildDir(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHTTPServer_getDefaultCiphers(t *testing.T) {
+	hs := &HTTPServer{}
+
+	for _, protocol := range []string{"https", "h2"} {
+		t.Run(protocol, func(t *testing.T) {
+			ciphers := hs.getDefaultCiphers(tls.VersionTLS12, protocol)
+			require.NotEmpty(t, ciphers)
+			for _, id := range ciphers {
+				name := tls.CipherSuiteName(id)
+				if strings.HasPrefix(name, "TLS_AES_") || strings.HasPrefix(name, "TLS_CHACHA20_") {
+					continue
+				}
+				assert.True(t, strings.HasPrefix(name, "TLS_ECDHE_"), "%s does not use ECDHE key exchange", name)
+				assert.True(t, strings.Contains(name, "_GCM_") || strings.Contains(name, "_CHACHA20_"), "%s is not an AEAD suite", name)
+			}
+		})
+	}
+
+	t.Run("tls13 uses go defaults", func(t *testing.T) {
+		assert.Nil(t, hs.getDefaultCiphers(tls.VersionTLS13, "https"))
+	})
+}
+
+func TestHTTPServer_configureTLS_HTTPS(t *testing.T) {
+	addr := startHTTPSServer(t)
+
+	t.Run("serves TLS 1.3 clients", func(t *testing.T) {
+		conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13})
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+
+		_, err = conn.Write([]byte("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+		require.NoError(t, err)
+		body, err := io.ReadAll(conn)
+		require.NoError(t, err)
+		require.Contains(t, string(body), "ok")
+	})
+
+	t.Run("serves TLS 1.2 clients with ECDHE", func(t *testing.T) {
+		conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, MaxVersion: tls.VersionTLS12})
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+		require.Equal(t, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, conn.ConnectionState().CipherSuite)
+	})
+
+	for _, suite := range []uint16{
+		tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
+		tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_RSA_WITH_AES_128_CBC_SHA,
+		tls.TLS_RSA_WITH_AES_256_CBC_SHA,
+		tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+		tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+	} {
+		t.Run("rejects "+tls.CipherSuiteName(suite), func(t *testing.T) {
+			conn, err := tls.Dial("tcp", addr, &tls.Config{
+				InsecureSkipVerify: true,
+				MaxVersion:         tls.VersionTLS12,
+				CipherSuites:       []uint16{suite},
+			})
+			if err == nil {
+				_ = conn.Close()
+				t.Fatalf("handshake negotiated %s", tls.CipherSuiteName(conn.ConnectionState().CipherSuite))
+			}
+		})
+	}
+}
+
+// startHTTPSServer loads conf/defaults.ini with protocol = https and serves the TLS config
+// that configureTLS installs.
+func startHTTPSServer(t *testing.T) string {
+	t.Helper()
+
+	certFile, keyFile := writeSelfSignedRSACertificate(t)
+	custom := filepath.Join(t.TempDir(), "custom.ini")
+	contents := fmt.Sprintf("[server]\nprotocol = https\ncert_file = %s\ncert_key = %s\n", certFile, keyFile)
+	require.NoError(t, os.WriteFile(custom, []byte(contents), 0o600))
+
+	// cfg.Load overwrites these package-level values, which other tests depend on.
+	prevAppURL, prevAppSubURL := setting.AppUrl, setting.AppSubUrl
+	prevCookieSecure, prevCookieSameSiteDisabled, prevCookieSameSiteMode := setting.CookieSecure, setting.CookieSameSiteDisabled, setting.CookieSameSiteMode
+	t.Cleanup(func() {
+		setting.AppUrl, setting.AppSubUrl = prevAppURL, prevAppSubURL
+		setting.CookieSecure, setting.CookieSameSiteDisabled, setting.CookieSameSiteMode = prevCookieSecure, prevCookieSameSiteDisabled, prevCookieSameSiteMode
+	})
+
+	cfg := setting.NewCfg()
+	require.NoError(t, cfg.Load(setting.CommandLineArgs{HomePath: filepath.Join("..", ".."), Config: custom}))
+	require.Equal(t, setting.HTTPSScheme, cfg.Protocol)
+
+	hs := &HTTPServer{
+		Cfg: cfg,
+		log: log.NewNopLogger(),
+		httpSrv: &http.Server{
+			ReadHeaderTimeout: 5 * time.Second,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("ok"))
+			}),
+		},
+	}
+	require.NoError(t, hs.configureTLS())
+	require.Equal(t, uint16(tls.VersionTLS12), hs.httpSrv.TLSConfig.MinVersion)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = hs.httpSrv.ServeTLS(ln, "", "") }()
+	t.Cleanup(func() { _ = hs.httpSrv.Close() })
+	return ln.Addr().String()
+}
+
+func writeSelfSignedRSACertificate(t *testing.T) (string, string) {
+	t.Helper()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"localhost"},
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "cert.pem")
+	keyFile := filepath.Join(dir, "key.pem")
+	require.NoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600))
+	return certFile, keyFile
 }

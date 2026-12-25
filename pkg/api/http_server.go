@@ -894,14 +894,14 @@ func (hs *HTTPServer) getDefaultCiphers(tlsVersion uint16, protocol string) []ui
 		return nil
 	}
 	if protocol == "https" {
+		// Only forward-secret ECDHE AEAD suites. Static RSA key transport lets anyone holding
+		// the certificate key decrypt recorded sessions, and an explicit list keeps those suites
+		// out even when GODEBUG settings re-enable them in Go's defaults.
 		return []uint16{
 			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
 			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
 			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
-			tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
 		}
 	}
 	if protocol == "h2" || protocol == "socket_h2" {
