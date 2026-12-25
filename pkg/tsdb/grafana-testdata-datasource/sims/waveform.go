@@ -1,6 +1,7 @@
 package sims
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"time"
@@ -47,12 +48,28 @@ func (s *waveformSim) NewFrame(size int) *data.Frame {
 	return frame
 }
 
+// periodMillis returns the period in whole milliseconds, or 0 when the period
+// cannot be used as a modulus (not positive, below 1ms, or out of int64 range).
+func (c *waveformConfig) periodMillis() int64 {
+	ms := c.Period * 1000
+	if !(ms >= 1 && ms < math.MaxInt64) {
+		return 0
+	}
+	return int64(ms)
+}
+
+func (c *waveformConfig) validate() error {
+	if c.periodMillis() == 0 {
+		return fmt.Errorf("invalid period %v: must be at least 0.001 seconds", c.Period)
+	}
+	return nil
+}
+
 func (s *waveformSim) GetValues(t time.Time) map[string]any {
 	x := 0.0
-	if s.cfg.Period > 0 {
-		periodMS := s.cfg.Period * 1000
-		ms := t.UnixMilli() % int64(periodMS)
-		x = ((float64(ms) / periodMS) * 2 * math.Pi) // 0 >> 2Pi
+	if periodMS := s.cfg.periodMillis(); periodMS > 0 {
+		ms := t.UnixMilli() % periodMS
+		x = ((float64(ms) / (s.cfg.Period * 1000)) * 2 * math.Pi) // 0 >> 2Pi
 	}
 
 	v := s.calculator(x, &s.cfg)
@@ -104,8 +121,13 @@ func newSinewaveInfo() simulationInfo {
 				cfg:        sf, // default value
 				calculator: sinewaveCalculator,
 			}
-			err := updateConfigObjectFromJSON(&s.cfg, cfg.Config) // override any fields
-			return s, err
+			if err := updateConfigObjectFromJSON(&s.cfg, cfg.Config); err != nil { // override any fields
+				return nil, err
+			}
+			if err := s.cfg.validate(); err != nil {
+				return nil, err
+			}
+			return s, nil
 		},
 	}
 }
