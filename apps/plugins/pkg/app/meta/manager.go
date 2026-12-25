@@ -13,6 +13,8 @@ import (
 
 const (
 	defaultCleanupInterval = 10 * time.Minute
+	defaultMaxCacheEntries = 10000
+	maxPluginVersionLength = 256
 )
 
 // cachedMeta represents a cached metadata entry with expiration time
@@ -26,9 +28,10 @@ type cachedMeta struct {
 // results with per-provider TTLs.
 // It implements app.Runnable to manage the cleanup goroutine lifecycle.
 type ProviderManager struct {
-	providers []Provider
-	cache     map[string]*cachedMeta
-	cacheMu   sync.RWMutex
+	providers       []Provider
+	cache           map[string]*cachedMeta
+	cacheMu         sync.RWMutex
+	maxCacheEntries int
 }
 
 // NewProviderManager creates a new ProviderManager that chains the given providers
@@ -39,8 +42,9 @@ func NewProviderManager(providers ...Provider) *ProviderManager {
 	}
 
 	return &ProviderManager{
-		providers: providers,
-		cache:     make(map[string]*cachedMeta),
+		providers:       providers,
+		cache:           make(map[string]*cachedMeta),
+		maxCacheEntries: defaultMaxCacheEntries,
 	}
 }
 
@@ -64,7 +68,10 @@ func (pm *ProviderManager) Run(ctx context.Context) error {
 // Returns ErrMetaNotFound only if all providers return ErrMetaNotFound.
 // Otherwise, returns the last non-ErrMetaNotFound error if all providers fail.
 func (pm *ProviderManager) GetMeta(ctx context.Context, ref PluginRef) (*Result, error) {
-	metrics.MetaRequestsTotal.WithLabelValues(ref.ID, ref.Version).Inc()
+	if len(ref.Version) > maxPluginVersionLength {
+		recordMetaRequest(nil)
+		return nil, ErrMetaNotFound
+	}
 
 	cacheKey := pm.cacheKey(ref)
 
@@ -75,6 +82,7 @@ func (pm *ProviderManager) GetMeta(ctx context.Context, ref PluginRef) (*Result,
 
 	if exists && time.Now().Before(cached.expiresAt) {
 		metrics.MetaCacheLookupTotal.WithLabelValues("hit").Inc()
+		recordMetaRequest(&cached.meta)
 		return &Result{
 			Meta: cached.meta,
 			TTL:  cached.ttl,
@@ -92,6 +100,7 @@ func (pm *ProviderManager) GetMeta(ctx context.Context, ref PluginRef) (*Result,
 
 		if err == nil {
 			metrics.MetaFetchDurationSeconds.WithLabelValues(provider.Name(), "success").Observe(duration.Seconds())
+			recordMetaRequest(&result.Meta)
 
 			// Don't cache results with a zero TTL
 			if result.TTL == 0 {
@@ -99,12 +108,17 @@ func (pm *ProviderManager) GetMeta(ctx context.Context, ref PluginRef) (*Result,
 			}
 
 			pm.cacheMu.Lock()
-			pm.cache[cacheKey] = &cachedMeta{
-				meta:      result.Meta,
-				ttl:       result.TTL,
-				expiresAt: time.Now().Add(result.TTL),
+			_, replacing := pm.cache[cacheKey]
+			// Refs come from user-created plugin records, so a full cache skips new entries
+			// rather than growing until expired entries are cleaned up.
+			if replacing || len(pm.cache) < pm.maxCacheEntries {
+				pm.cache[cacheKey] = &cachedMeta{
+					meta:      result.Meta,
+					ttl:       result.TTL,
+					expiresAt: time.Now().Add(result.TTL),
+				}
+				metrics.MetaCacheSize.Set(float64(len(pm.cache)))
 			}
-			metrics.MetaCacheSize.Set(float64(len(pm.cache)))
 			pm.cacheMu.Unlock()
 
 			return result, nil
@@ -120,11 +134,23 @@ func (pm *ProviderManager) GetMeta(ctx context.Context, ref PluginRef) (*Result,
 		lastErr = err
 	}
 
+	recordMetaRequest(nil)
 	if lastErr != nil {
 		return nil, fmt.Errorf("failed to fetch plugin metadata from any provider: %w", lastErr)
 	}
 
 	return nil, ErrMetaNotFound
+}
+
+// recordMetaRequest labels the request with the resolved plugin instead of the requested ref,
+// so the metric's cardinality is bounded by real plugin versions rather than caller input.
+// Unresolved requests are recorded with empty labels.
+func recordMetaRequest(resolved *pluginsv0alpha1.MetaSpec) {
+	var id, version string
+	if resolved != nil {
+		id, version = resolved.PluginJson.Id, resolved.PluginJson.Info.Version
+	}
+	metrics.MetaRequestsTotal.WithLabelValues(id, version).Inc()
 }
 
 // cleanupExpired removes expired entries from the cache.

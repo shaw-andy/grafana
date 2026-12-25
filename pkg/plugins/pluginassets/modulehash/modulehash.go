@@ -55,7 +55,10 @@ func (c *Calculator) ModuleHash(ctx context.Context, pluginID, pluginVersion str
 		c.log.Error("Failed to calculate module hash as plugin is not registered", "pluginId", pluginID)
 		return ""
 	}
-	k := c.moduleHashCacheKey(pluginID, pluginVersion)
+	// The registry can resolve a plugin without matching the requested version, so the
+	// cache is keyed by the resolved plugin. Keying by the requested values would let
+	// callers grow the cache without bound.
+	k := c.moduleHashCacheKey(p.ID, p.Info.Version)
 	if cachedValue, ok := c.moduleHashCache.Load(k); ok {
 		return cachedValue.(string)
 	}
@@ -64,8 +67,8 @@ func (c *Calculator) ModuleHash(ctx context.Context, pluginID, pluginVersion str
 	// so span volume stays proportional to real work, even though ModuleHash is
 	// called once per plugin on every index/bootdata request.
 	ctx, span := c.tracer.Start(ctx, "modulehash.compute", trace.WithAttributes(
-		attribute.String("plugin.id", pluginID),
-		attribute.String("plugin.version", pluginVersion),
+		attribute.String("plugin.id", p.ID),
+		attribute.String("plugin.version", p.Info.Version),
 	))
 	defer span.End()
 

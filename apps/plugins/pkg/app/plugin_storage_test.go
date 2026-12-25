@@ -24,6 +24,15 @@ import (
 	pluginsv0alpha1 "github.com/grafana/grafana/apps/plugins/pkg/apis/plugins/v0alpha1"
 	"github.com/grafana/grafana/apps/plugins/pkg/app/install"
 	"github.com/grafana/grafana/apps/plugins/pkg/app/meta"
+	"github.com/grafana/grafana/apps/plugins/pkg/app/metrics"
+	"github.com/grafana/grafana/pkg/plugins"
+	"github.com/grafana/grafana/pkg/plugins/config"
+	"github.com/grafana/grafana/pkg/plugins/manager/registry"
+	"github.com/grafana/grafana/pkg/plugins/manager/signature"
+	"github.com/grafana/grafana/pkg/plugins/manager/signature/statickey"
+	"github.com/grafana/grafana/pkg/plugins/pluginassets/modulehash"
+	"github.com/grafana/grafana/pkg/plugins/pluginscdn"
+	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginstore"
 )
 
 func TestPluginStorage_CreateCreatesChildren(t *testing.T) {
@@ -772,6 +781,56 @@ func TestPluginStorage_DecoratorRunsForNonAppPlugin(t *testing.T) {
 		"afterDelete",
 	}, provider.calls,
 		"decorating after-hooks must run for non-app plugins even though child reconciliation is skipped")
+}
+
+func TestPluginStorage_CreateWithUninstalledVersionDoesNotRetainRequestedVersion(t *testing.T) {
+	const (
+		pluginID         = "sample-panel"
+		installedVersion = "1.2.3"
+	)
+	ctx := request.WithNamespace(context.Background(), "default")
+	installed := &plugins.Plugin{
+		JSONData: plugins.JSONData{
+			ID:   pluginID,
+			Type: plugins.TypePanel,
+			Info: plugins.Info{Version: installedVersion},
+		},
+		Class:     plugins.ClassExternal,
+		Signature: plugins.SignatureStatusValid,
+	}
+	reg := registry.NewInMemory()
+	require.NoError(t, reg.Add(ctx, installed))
+	hashReg := &versionRecordingRegistry{Service: reg}
+
+	pCfg := &config.PluginManagementCfg{}
+	calc := modulehash.NewCalculator(pCfg, hashReg, pluginscdn.ProvideService(pCfg), signature.ProvideService(pCfg, statickey.New()))
+	localProvider := meta.NewLocalProvider(pluginstore.NewFakePluginStore(pluginstore.ToGrafanaDTO(installed)), calc)
+	storage := newTestPluginStorageWithProvider(t, newFakePluginRESTStorage(), localProvider)
+
+	requested := []string{"2.0.0", "2.0.1", strings.Repeat("9", 32<<10)}
+	for _, version := range requested {
+		_, err := storage.(rest.Creater).Create(ctx, plugin("default", pluginID, version, ""), nil, &metav1.CreateOptions{})
+		require.NoError(t, err)
+		_, _, err = storage.(rest.GracefulDeleter).Delete(ctx, pluginID, nil, &metav1.DeleteOptions{})
+		require.NoError(t, err)
+	}
+
+	require.Equal(t, []string{installedVersion, installedVersion}, hashReg.versions,
+		"module hashes must be looked up for the installed version, and oversized versions must not be looked up at all")
+	for _, version := range requested {
+		require.False(t, metrics.MetaRequestsTotal.DeleteLabelValues(pluginID, version),
+			"meta request metrics must not be labelled with the requested version")
+	}
+}
+
+type versionRecordingRegistry struct {
+	registry.Service
+	versions []string
+}
+
+func (r *versionRecordingRegistry) Plugin(ctx context.Context, id, version string) (*plugins.Plugin, bool) {
+	r.versions = append(r.versions, version)
+	return r.Service.Plugin(ctx, id, version)
 }
 
 func newTestPluginStorage(t *testing.T, parentStorage *fakePluginRESTStorage, children map[string][]string) rest.Storage {

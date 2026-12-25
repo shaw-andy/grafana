@@ -3,6 +3,7 @@ package meta
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pluginsv0alpha1 "github.com/grafana/grafana/apps/plugins/pkg/apis/plugins/v0alpha1"
+	"github.com/grafana/grafana/apps/plugins/pkg/app/metrics"
 )
 
 func TestNewProviderManager(t *testing.T) {
@@ -145,6 +147,69 @@ func TestProviderManager_GetMeta(t *testing.T) {
 		pm.cacheMu.RUnlock()
 
 		assert.False(t, exists, "zero TTL results should not be cached")
+	})
+
+	t.Run("returns ErrMetaNotFound for oversized versions without querying providers", func(t *testing.T) {
+		provider := &mockProvider{
+			getMetaFunc: func(ctx context.Context, ref PluginRef) (*Result, error) {
+				t.Fatal("provider should not be queried")
+				return nil, nil
+			},
+		}
+
+		pm := NewProviderManager(provider)
+
+		result, err := pm.GetMeta(ctx, PluginRef{ID: "test-plugin", Version: strings.Repeat("1", maxPluginVersionLength+1)})
+
+		assert.ErrorIs(t, err, ErrMetaNotFound)
+		assert.Nil(t, result)
+		assert.Empty(t, pm.cache)
+	})
+
+	t.Run("stops caching new entries once the cache is full", func(t *testing.T) {
+		provider := &mockProvider{
+			getMetaFunc: func(ctx context.Context, ref PluginRef) (*Result, error) {
+				return &Result{
+					Meta: pluginsv0alpha1.MetaSpec{PluginJson: pluginsv0alpha1.MetaJSONData{Id: ref.ID}},
+					TTL:  time.Hour,
+				}, nil
+			},
+		}
+
+		pm := NewProviderManager(provider)
+		pm.maxCacheEntries = 2
+
+		for _, version := range []string{"1.0.0", "1.0.1", "1.0.2", "1.0.0"} {
+			result, err := pm.GetMeta(ctx, PluginRef{ID: "test-plugin", Version: version})
+			require.NoError(t, err)
+			require.Equal(t, "test-plugin", result.Meta.PluginJson.Id)
+		}
+
+		assert.Len(t, pm.cache, 2)
+		assert.Contains(t, pm.cache, "test-plugin:1.0.0")
+		assert.Contains(t, pm.cache, "test-plugin:1.0.1")
+	})
+
+	t.Run("labels request metrics with the resolved plugin version", func(t *testing.T) {
+		provider := &mockProvider{
+			getMetaFunc: func(ctx context.Context, ref PluginRef) (*Result, error) {
+				return &Result{
+					Meta: pluginsv0alpha1.MetaSpec{PluginJson: pluginsv0alpha1.MetaJSONData{
+						Id:   "metrics-plugin",
+						Info: pluginsv0alpha1.MetaInfo{Version: "1.0.0"},
+					}},
+					TTL: time.Hour,
+				}, nil
+			},
+		}
+
+		pm := NewProviderManager(provider)
+
+		_, err := pm.GetMeta(ctx, PluginRef{ID: "metrics-plugin", Version: "9.9.9"})
+		require.NoError(t, err)
+
+		assert.False(t, metrics.MetaRequestsTotal.DeleteLabelValues("metrics-plugin", "9.9.9"))
+		assert.True(t, metrics.MetaRequestsTotal.DeleteLabelValues("metrics-plugin", "1.0.0"))
 	})
 
 	t.Run("tries next provider when first returns ErrMetaNotFound", func(t *testing.T) {
