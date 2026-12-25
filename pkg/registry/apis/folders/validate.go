@@ -19,6 +19,7 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/apimachinery/utils"
+	"github.com/grafana/grafana/pkg/apimachinery/validation"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/folder"
@@ -72,6 +73,24 @@ func validateOwnerReferencesOnManagedFolder(obj *folders.Folder, old *folders.Fo
 		return apierrors.NewForbidden(gr, obj.Name, errOwnerRefsOnManagedFolder)
 	}
 
+	return nil
+}
+
+// Team owner UIDs are placed into team API request paths by clients that
+// display the folder owner, so they must be a single, plain path segment.
+func validateTeamOwnerReferences(obj *folders.Folder) error {
+	for _, ref := range obj.OwnerReferences {
+		if ref.Kind != "Team" {
+			continue
+		}
+		uid := string(ref.UID)
+		if errs := validation.IsValidGrafanaName(uid); len(errs) > 0 {
+			return apierrors.NewBadRequest(fmt.Sprintf("invalid team owner reference uid: %s", strings.Join(errs, ", ")))
+		}
+		if uid == "." || uid == ".." {
+			return apierrors.NewBadRequest("invalid team owner reference uid: may not be '.' or '..'")
+		}
+	}
 	return nil
 }
 
