@@ -126,3 +126,8 @@ func (l *LibraryElementService) GetAllElements(c context.Context, signedInUser i
 		PerPage:    len(elements),
 	}, nil
 }
+
+// FilterReadableElements implements libraryelements.Service. This fake does not evaluate permissions.
+func (l *LibraryElementService) FilterReadableElements(c context.Context, signedInUser identity.Requester, elements []model.LibraryElementDTO) []model.LibraryElementDTO {
+	return elements
+}

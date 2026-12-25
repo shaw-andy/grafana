@@ -14,12 +14,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/grafana/pkg/api/routing"
 	"github.com/grafana/grafana/pkg/bus"
+	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/infra/httpclient"
 	"github.com/grafana/grafana/pkg/infra/kvstore"
+	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/plugins"
 	"github.com/grafana/grafana/pkg/services/accesscontrol/acimpl"
@@ -33,6 +36,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/folder"
 	"github.com/grafana/grafana/pkg/services/folder/foldertest"
+	libraryelementssvc "github.com/grafana/grafana/pkg/services/libraryelements"
 	libraryelementsfake "github.com/grafana/grafana/pkg/services/libraryelements/fake"
 	libraryelements "github.com/grafana/grafana/pkg/services/libraryelements/model"
 	"github.com/grafana/grafana/pkg/services/ngalert"
@@ -41,6 +45,7 @@ import (
 	ngalertprovisioning "github.com/grafana/grafana/pkg/services/ngalert/provisioning"
 	ngalertstore "github.com/grafana/grafana/pkg/services/ngalert/store"
 	ngalertfakes "github.com/grafana/grafana/pkg/services/ngalert/tests/fakes"
+	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/org/orgtest"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginaccesscontrol"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginsettings"
@@ -747,15 +752,111 @@ func TestGetLibraryElementsCommands(t *testing.T) {
 		UID:       "library-element-uid-1",
 	}
 
-	user := &user.SignedInUser{OrgID: 1}
+	signedInUser := &user.SignedInUser{
+		OrgID: 1,
+		Permissions: map[int64]map[string][]string{
+			1: {libraryelementssvc.ActionLibraryPanelsRead: {folder.ScopeFoldersAll}},
+		},
+	}
 
-	_, err := libraryElementService.CreateElement(ctx, user, createLibraryElementCmd)
+	_, err := libraryElementService.CreateElement(ctx, signedInUser, createLibraryElementCmd)
 	require.NoError(t, err)
 
-	cmds, err := s.getLibraryElementsCommands(ctx, user)
+	cmds, err := s.getLibraryElementsCommands(ctx, signedInUser)
 	require.NoError(t, err)
 	require.Len(t, cmds, 1)
 	require.Equal(t, createLibraryElementCmd.UID, cmds[0].UID)
+
+	t.Run("fails without library panel read permission", func(t *testing.T) {
+		userWithoutRead := &user.SignedInUser{OrgID: 1, Permissions: map[int64]map[string][]string{1: {cloudmigration.ActionMigrate: nil}}}
+
+		cmds, err := s.getLibraryElementsCommands(ctx, userWithoutRead)
+		require.Error(t, err)
+		require.Nil(t, cmds)
+	})
+}
+
+func TestGetLibraryElementsCommandsFiltersByLibraryPanelReadPermission(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	sqlStore := sqlstore.NewTestStore(t, sqlstore.WithFeatureFlags())
+	folderService := foldertest.NewFakeService()
+	folderService.AddFolder(&folder.Folder{ID: 10, OrgID: 1, UID: "team-folder", Title: "Team"})
+	dashboardService := dashboards.NewFakeDashboardService(t)
+	dashboardService.On("GetDashboardsByLibraryPanelUID", mock.Anything, mock.Anything, mock.Anything).Return([]*dashboards.DashboardRef{}, nil).Maybe()
+
+	cfg := setting.NewCfg()
+	features := featuremgmt.WithFeatures()
+	accessControl := acimpl.ProvideAccessControl(features)
+	libraryElementService := libraryelementssvc.ProvideService(cfg, sqlStore, nil, folderService, features, accessControl, dashboardService, nil, nil)
+
+	s := &Service{
+		log:                    log.New("cloudmigration.test"),
+		tracer:                 tracing.InitializeTracerForTest(),
+		cfg:                    cfg,
+		accessControl:          accessControl,
+		folderService:          folderService,
+		libraryElementsService: libraryElementService,
+	}
+
+	insertLibraryPanel := func(uid string, folderID int64, folderUID string) {
+		now := time.Now()
+		err := sqlStore.WithDbSession(ctx, func(sess *db.Session) error {
+			_, err := sess.Insert(&libraryelements.LibraryElement{
+				OrgID: 1, FolderID: folderID, FolderUID: folderUID, UID: uid, Name: uid,
+				Kind: int64(libraryelements.PanelElement), Type: "text", Model: []byte(`{"type":"text"}`),
+				Version: 1, Created: now, Updated: now, CreatedBy: 1, UpdatedBy: 1,
+			})
+			return err
+		})
+		require.NoError(t, err)
+	}
+	insertLibraryPanel("general-panel", 0, "")
+	insertLibraryPanel("team-panel", 10, "team-folder")
+
+	elementUIDs := func(t *testing.T, signedInUser *user.SignedInUser) []string {
+		t.Helper()
+		cmds, err := s.getLibraryElementsCommands(ctx, signedInUser)
+		require.NoError(t, err)
+		uids := make([]string, 0, len(cmds))
+		for _, cmd := range cmds {
+			uids = append(uids, cmd.UID)
+		}
+		return uids
+	}
+
+	newViewer := func(readScopes ...string) *user.SignedInUser {
+		return &user.SignedInUser{
+			UserID: 1, OrgID: 1, OrgRole: org.RoleViewer,
+			Permissions: map[int64]map[string][]string{1: {
+				cloudmigration.ActionMigrate:               nil,
+				folder.ActionFoldersRead:                   readScopes,
+				libraryelementssvc.ActionLibraryPanelsRead: readScopes,
+			}},
+		}
+	}
+
+	t.Run("read on one folder excludes panels in the General folder", func(t *testing.T) {
+		uids := elementUIDs(t, newViewer(folder.ScopeFoldersProvider.GetResourceScopeUID("team-folder")))
+		require.ElementsMatch(t, []string{"team-panel"}, uids)
+	})
+
+	t.Run("read on all folders includes every panel", func(t *testing.T) {
+		uids := elementUIDs(t, newViewer(folder.ScopeFoldersAll))
+		require.ElementsMatch(t, []string{"general-panel", "team-panel"}, uids)
+	})
+
+	t.Run("folder read without library panel read is refused", func(t *testing.T) {
+		signedInUser := newViewer(folder.ScopeFoldersAll)
+		delete(signedInUser.Permissions[1], libraryelementssvc.ActionLibraryPanelsRead)
+
+		cmds, err := s.getLibraryElementsCommands(ctx, signedInUser)
+		require.Error(t, err)
+		require.Nil(t, cmds)
+	})
 }
 
 // NOTE: this should be on the plugin object

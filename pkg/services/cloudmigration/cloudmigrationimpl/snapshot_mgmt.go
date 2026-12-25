@@ -24,6 +24,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/folder"
+	libraryelementssvc "github.com/grafana/grafana/pkg/services/libraryelements"
 	libraryelements "github.com/grafana/grafana/pkg/services/libraryelements/model"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/pluginsintegration/pluginaccesscontrol"
@@ -394,6 +395,14 @@ func (s *Service) getLibraryElementsCommands(ctx context.Context, signedInUser *
 	ctx, span := s.tracer.Start(ctx, "CloudMigrationService.getLibraryElementsCommands")
 	defer span.End()
 
+	canRead, err := s.accessControl.Evaluate(ctx, signedInUser, ac.EvalPermission(libraryelementssvc.ActionLibraryPanelsRead))
+	if err != nil {
+		return nil, fmt.Errorf("evaluating library panel read permission: %w", err)
+	}
+	if !canRead {
+		return nil, fmt.Errorf("user '%s' is not allowed to read library panels, missing '%s' permission", signedInUser.UserUID, libraryelementssvc.ActionLibraryPanelsRead)
+	}
+
 	const perPage = 100
 
 	cmds := make([]libraryElement, 0)
@@ -412,7 +421,9 @@ func (s *Service) getLibraryElementsCommands(ctx context.Context, signedInUser *
 			return nil, fmt.Errorf("failed to get all library elements: %w", err)
 		}
 
-		for _, element := range libraryElements.Elements {
+		// Listing only filters by folder, and always treats the General folder as accessible.
+		readable := s.libraryElementsService.FilterReadableElements(ctx, signedInUser, libraryElements.Elements)
+		for _, element := range readable {
 			var folderUID *string
 			if len(element.FolderUID) > 0 {
 				folderUID = &element.FolderUID

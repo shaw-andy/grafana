@@ -50,6 +50,9 @@ type Service interface {
 	GetElement(c context.Context, signedInUser identity.Requester, cmd model.GetLibraryElementCommand) (model.LibraryElementDTO, error)
 	DeleteLibraryElementsInFolder(c context.Context, signedInUser identity.Requester, folderUID string) error
 	GetAllElements(c context.Context, signedInUser identity.Requester, query model.SearchLibraryElementsQuery) (model.LibraryElementSearchResult, error)
+	// FilterReadableElements returns the elements the user can read with library.panels:read,
+	// evaluated against the folder each element was loaded with.
+	FilterReadableElements(c context.Context, signedInUser identity.Requester, elements []model.LibraryElementDTO) []model.LibraryElementDTO
 }
 
 // LibraryElementService is the service for the Library Element feature.
@@ -81,6 +84,26 @@ func (l *LibraryElementService) DeleteLibraryElementsInFolder(c context.Context,
 // GetAll gets all library elements with support to query filters.
 func (l *LibraryElementService) GetAllElements(c context.Context, signedInUser identity.Requester, query model.SearchLibraryElementsQuery) (model.LibraryElementSearchResult, error) {
 	return l.getAllLibraryElements(c, signedInUser, query)
+}
+
+// FilterReadableElements returns the elements the user can read with library.panels:read.
+func (l *LibraryElementService) FilterReadableElements(c context.Context, signedInUser identity.Requester, elements []model.LibraryElementDTO) []model.LibraryElementDTO {
+	filtered := make([]model.LibraryElementDTO, 0, len(elements))
+	// The scope resolver reads the requester from the context. Recording each element's folder
+	// makes it evaluate the folder these elements were loaded with, instead of looking it up again.
+	ctx := withPanelFolders(identity.WithRequester(c, signedInUser), elements)
+	for _, e := range elements {
+		allowed, err := l.AccessControl.Evaluate(ctx, signedInUser, accesscontrol.EvalPermission(ActionLibraryPanelsRead, ScopeLibraryPanelsProvider.GetResourceScopeUID(e.UID)))
+		if err != nil {
+			// This could fail because the folder that contains the library panel does not exist or the user doesn't have permissions to read it.
+			l.log.Warn("Failed to evaluate permissions", "error", err)
+			continue
+		}
+		if allowed {
+			filtered = append(filtered, e)
+		}
+	}
+	return filtered
 }
 
 func (l *LibraryElementService) addUidToLibraryPanel(model []byte, newUid string) (json.RawMessage, error) {
