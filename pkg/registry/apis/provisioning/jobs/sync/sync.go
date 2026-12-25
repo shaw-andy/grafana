@@ -9,6 +9,7 @@ import (
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/quotas"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
+	"github.com/grafana/grafana/apps/provisioning/pkg/safepath"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/jobs"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/resources"
@@ -55,6 +56,7 @@ func NewSyncer(compare CompareFn, fullSync FullSyncFn, incrementalSync Increment
 func (r *syncer) Sync(ctx context.Context, repo repository.ReaderWriter, options provisioning.SyncJobOptions, repositoryResources resources.RepositoryResources, clients resources.ResourceClients, progress jobs.JobProgressRecorder, quotaTracker quotas.QuotaTracker) (string, error) {
 	cfg := repo.Config()
 	logger := logging.FromContext(ctx)
+	scope, scoped := jobs.SyncPathScope(ctx)
 
 	var currentRef string
 	versionedRepo, ok := repo.(repository.Versioned)
@@ -65,7 +67,7 @@ func (r *syncer) Sync(ctx context.Context, repo repository.ReaderWriter, options
 			return "", fmt.Errorf("get latest ref: %w", err)
 		}
 
-		if cfg.Status.Sync.LastRef != "" && options.Incremental && !quotas.IsQuotaExceeded(cfg.Status.Conditions) {
+		if !scoped && cfg.Status.Sync.LastRef != "" && options.Incremental && !quotas.IsQuotaExceeded(cfg.Status.Conditions) {
 			progress.SetMessage(ctx, "incremental sync")
 			// Tag the job so the driver's throughput metric can split pull jobs by
 			// the sync variance that actually ran.
@@ -81,7 +83,72 @@ func (r *syncer) Sync(ctx context.Context, repo repository.ReaderWriter, options
 			logger.Info("repository is over quota, running full sync")
 		}
 	}
+
+	if scoped {
+		progress.SetMessage(ctx, "sync changed paths")
+		progress.SetVariance(jobs.SyncTypeFull.String())
+		// Paths outside the scope are left untouched, so Grafana is not fully synced
+		// to currentRef and the last synced ref must not advance.
+		return cfg.Status.Sync.LastRef, r.fullSync(ctx, repo, scopedCompare(r.compare, scope), clients, currentRef, repositoryResources, progress, r.tracer, r.maxSyncWorkers, r.metrics, quotaTracker, r.folderMetadataEnabled, r.resourceTimeout)
+	}
+
 	progress.SetMessage(ctx, "full sync")
 	progress.SetVariance(jobs.SyncTypeFull.String())
 	return currentRef, r.fullSync(ctx, repo, r.compare, clients, currentRef, repositoryResources, progress, r.tracer, r.maxSyncWorkers, r.metrics, quotaTracker, r.folderMetadataEnabled, r.resourceTimeout)
+}
+
+// scopedCompare wraps compare so only changes within scope are returned. A change
+// is in scope when every path it touches is in scope. Missing ancestor folders of
+// scoped paths may still be created so the scoped resources can be placed.
+func scopedCompare(compare CompareFn, scope []string) CompareFn {
+	return func(ctx context.Context, repo repository.Reader, repositoryResources resources.RepositoryResources, ref string, folderMetadataEnabled bool) ([]ResourceFileChange, []string, []*resources.InvalidFolderMetadata, error) {
+		changes, missingFolderMetadata, invalidFolderMetadata, err := compare(ctx, repo, repositoryResources, ref, folderMetadataEnabled)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+
+		var scopedChanges []ResourceFileChange
+		for _, change := range changes {
+			if changeInScope(change, scope) {
+				scopedChanges = append(scopedChanges, change)
+			}
+		}
+
+		var scopedMissing []string
+		for _, p := range missingFolderMetadata {
+			if jobs.InSyncPathScope(p, scope) || isAncestorOfScope(p, scope) {
+				scopedMissing = append(scopedMissing, p)
+			}
+		}
+
+		var scopedInvalid []*resources.InvalidFolderMetadata
+		for _, invalid := range invalidFolderMetadata {
+			if invalid != nil && jobs.InSyncPathScope(invalid.Path, scope) {
+				scopedInvalid = append(scopedInvalid, invalid)
+			}
+		}
+
+		return scopedChanges, scopedMissing, scopedInvalid, nil
+	}
+}
+
+func changeInScope(change ResourceFileChange, scope []string) bool {
+	if change.Existing != nil && change.Existing.Path != "" && change.Existing.Path != change.Path &&
+		!jobs.InSyncPathScope(change.Existing.Path, scope) {
+		return false
+	}
+	if jobs.InSyncPathScope(change.Path, scope) {
+		return true
+	}
+	return change.Action == repository.FileActionCreated && change.Existing == nil &&
+		safepath.IsDir(change.Path) && isAncestorOfScope(change.Path, scope)
+}
+
+func isAncestorOfScope(dir string, scope []string) bool {
+	for _, s := range scope {
+		if s != dir && safepath.InDir(s, dir) {
+			return true
+		}
+	}
+	return false
 }

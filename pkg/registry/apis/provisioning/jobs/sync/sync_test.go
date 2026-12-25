@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	"github.com/grafana/grafana/apps/provisioning/pkg/quotas"
@@ -237,4 +238,68 @@ func TestSyncer_Sync(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSyncer_SyncWithPathScope(t *testing.T) {
+	repo := &mockReaderWriter{
+		MockRepository: repository.NewMockRepository(t),
+		MockVersioned:  repository.NewMockVersioned(t),
+	}
+	repo.MockRepository.On("Config").Return(&provisioning.Repository{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-repo"},
+		Status: provisioning.RepositoryStatus{
+			Sync: provisioning.SyncStatus{LastRef: "old-ref"},
+		},
+	})
+	repo.MockVersioned.On("LatestRef", mock.Anything).Return("new-ref", nil)
+
+	progress := jobs.NewMockJobProgressRecorder(t)
+	progress.On("SetMessage", mock.Anything, "sync changed paths").Return()
+	progress.EXPECT().SetVariance("full").Once()
+
+	existing := func(path string) *provisioning.ResourceListItem {
+		return &provisioning.ResourceListItem{Path: path, Name: path}
+	}
+	compareFn := NewMockCompareFn(t)
+	compareFn.EXPECT().Execute(mock.Anything, mock.Anything, mock.Anything, "new-ref", false).Return(
+		[]ResourceFileChange{
+			{Action: repository.FileActionDeleted, Path: "team-a/removed.json", Existing: existing("team-a/removed.json")},
+			{Action: repository.FileActionCreated, Path: "team-a/nested/"},
+			{Action: repository.FileActionCreated, Path: "team-a/nested/moved.json"},
+			{Action: repository.FileActionCreated, Path: "team-c/sub/dashboard.json"},
+			{Action: repository.FileActionDeleted, Path: "team-b/secret.json", Existing: existing("team-b/secret.json")},
+			{Action: repository.FileActionCreated, Path: "team-b/pending.json"},
+			{Action: repository.FileActionUpdated, Path: "team-b/kept.json", Existing: existing("team-b/kept.json")},
+			{Action: repository.FileActionDeleted, Path: "team-b/", Existing: existing("team-b/")},
+			{Action: repository.FileActionUpdated, Path: "team-c/from-b/", Existing: existing("team-b/from-b/")},
+		},
+		[]string{"team-b/", "team-a/nested/", "team-c/sub/"},
+		[]*resources.InvalidFolderMetadata{{Path: "team-b/"}, {Path: "team-c/"}},
+		nil,
+	)
+
+	fullSyncFn := NewMockFullSyncFn(t)
+	fullSyncFn.EXPECT().Execute(mock.Anything, mock.Anything, mock.Anything, mock.Anything, "new-ref", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(ctx context.Context, r repository.Reader, compare CompareFn, _ resources.ResourceClients, ref string, rr resources.RepositoryResources, _ jobs.JobProgressRecorder, _ tracing.Tracer, _ int, _ jobs.JobMetrics, _ quotas.QuotaTracker, folderMetadataEnabled bool, _ time.Duration) error {
+			changes, missing, invalid, err := compare(ctx, r, rr, ref, folderMetadataEnabled)
+			require.NoError(t, err)
+
+			paths := make([]string, 0, len(changes))
+			for _, c := range changes {
+				paths = append(paths, c.Path)
+			}
+			require.Equal(t, []string{"team-a/removed.json", "team-a/nested/", "team-a/nested/moved.json", "team-c/sub/dashboard.json"}, paths)
+			require.Equal(t, []string{"team-a/nested/", "team-c/sub/"}, missing)
+			require.Len(t, invalid, 1)
+			require.Equal(t, "team-c/", invalid[0].Path)
+			return nil
+		})
+	incrementalSyncFn := NewMockIncrementalSyncFn(t)
+
+	syncer := NewSyncer(compareFn.Execute, fullSyncFn.Execute, incrementalSyncFn.Execute, tracing.NewNoopTracerService(), 10, jobs.RegisterJobMetrics(prometheus.NewPedanticRegistry()), false, 0)
+
+	ctx := jobs.WithSyncPathScope(context.Background(), []string{"team-a/removed.json", "team-a/nested/moved.json", "team-c/"})
+	ref, err := syncer.Sync(ctx, repo, provisioning.SyncJobOptions{Incremental: true}, resources.NewMockRepositoryResources(t), resources.NewMockResourceClients(t), progress, quotas.NewMockQuotaTracker(t))
+	require.NoError(t, err)
+	require.Equal(t, "old-ref", ref, "a scoped sync must not advance the last synced ref")
 }

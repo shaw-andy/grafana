@@ -123,7 +123,10 @@ func (w *Worker) Process(ctx context.Context, repo repository.Repository, job pr
 			},
 		}
 
-		if err := w.syncWorker.Process(ctx, repo, syncJob, progress); err != nil {
+		// The sync runs as the provisioning identity, so it is limited to the paths
+		// this job deleted; the rest of the repository requires a pull.
+		syncCtx := jobs.WithSyncPathScope(ctx, paths)
+		if err := w.syncWorker.Process(syncCtx, repo, syncJob, progress); err != nil {
 			logger.Error("failed to pull resources", "error", err)
 			return fmt.Errorf("pull resources: %w", err)
 		}
