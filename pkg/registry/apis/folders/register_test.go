@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 
 	folders "github.com/grafana/grafana/apps/folder/pkg/apis/folder/v1"
@@ -134,6 +135,52 @@ func TestFolderAPIBuilder_Validate_Create(t *testing.T) {
 					}, nil)
 			},
 			err: fmt.Errorf("folder max depth exceeded, max depth is 4"),
+		},
+		{
+			name: "should allow a team owner reference with a team uid",
+			input: input{
+				obj:  teamOwnedFolder("aeh3kx9f0wqo0c"),
+				name: "valid-name",
+			},
+		},
+		{
+			name: "should allow a team owner reference with a dotted team name",
+			input: input{
+				obj:  teamOwnedFolder("platform.team"),
+				name: "valid-name",
+			},
+		},
+		{
+			name: "should return error when a team owner reference uid contains parent directory segments",
+			input: input{
+				obj:  teamOwnedFolder("../../logout"),
+				name: "valid-name",
+			},
+			err: fmt.Errorf("invalid team owner reference uid"),
+		},
+		{
+			name: "should return error when a team owner reference uid leaves the teams API",
+			input: input{
+				obj:  teamOwnedFolder("../../../../../../profile/switch-org/2"),
+				name: "valid-name",
+			},
+			err: fmt.Errorf("invalid team owner reference uid"),
+		},
+		{
+			name: "should return error when a team owner reference uid is a dot segment",
+			input: input{
+				obj:  teamOwnedFolder(".."),
+				name: "valid-name",
+			},
+			err: fmt.Errorf("invalid team owner reference uid"),
+		},
+		{
+			name: "should return error when a team owner reference uid is percent-encoded",
+			input: input{
+				obj:  teamOwnedFolder("..%2F..%2Flogout"),
+				name: "valid-name",
+			},
+			err: fmt.Errorf("invalid team owner reference uid"),
 		},
 	}
 
@@ -478,6 +525,21 @@ func TestFolderAPIBuilder_Validate_Update(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "should not allow adding a team owner reference with parent directory segments",
+			updatedObj: &folders.Folder{
+				Spec: folders.FolderSpec{
+					Title: "foo",
+				},
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace:       "stacks-123",
+					Name:            "valid-name",
+					Annotations:     map[string]string{"grafana.app/folder": "valid-parent"},
+					OwnerReferences: teamOwnedFolder("../../logout").OwnerReferences,
+				},
+			},
+			wantErr: true,
+		},
 	}
 
 	obj := &folders.Folder{
@@ -735,5 +797,19 @@ func TestFolderAPIBuilder_Mutate_Update(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tt.input, tt.expected)
 		})
+	}
+}
+
+func teamOwnedFolder(teamUID string) *folders.Folder {
+	return &folders.Folder{
+		ObjectMeta: metav1.ObjectMeta{
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "iam.grafana.app/v0alpha1",
+				Kind:       "Team",
+				Name:       "engineering",
+				UID:        types.UID(teamUID),
+			}},
+		},
+		Spec: folders.FolderSpec{Title: "Owned folder"},
 	}
 }
