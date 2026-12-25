@@ -1,3 +1,4 @@
+import ansicolor from 'ansicolor';
 import { type Observable } from 'rxjs';
 
 import {
@@ -10,6 +11,7 @@ import {
   DataTopic,
   dateTimeParse,
   FieldType,
+  findHighlightChunksInText,
   getDefaultTimeRange,
   LoadingState,
   LogLevel,
@@ -2108,6 +2110,39 @@ describe('logRowToDataFrame', () => {
   it('should use refId from original DataFrame', () => {
     const result = logRowToSingleRowDataFrame(mockLogRow);
     expect(result?.refId).toBe(mockLogRow.dataFrame.refId);
+  });
+});
+
+describe('search words from frame metadata', () => {
+  const searchWord = '(a*)*b';
+  const repeatedCharacters = 'a'.repeat(28);
+
+  it.each([
+    { name: 'meta.searchWords', meta: { searchWords: [searchWord] } },
+    { name: 'meta.custom.searchWords', meta: { custom: { searchWords: [searchWord] } } },
+  ])('highlights $name as literal text in ANSI log lines', ({ meta }) => {
+    const frame = toDataFrame({
+      refId: 'A',
+      meta,
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'line', type: FieldType.string, values: [`\u001b[31m${repeatedCharacters}${searchWord}`] },
+      ],
+    });
+    const row = dataFrameToLogsModel([frame], 1).rows[0];
+    const text = ansicolor
+      .parse(row.raw)
+      .spans.map((span) => span.text)
+      .join('');
+
+    expect(row.hasAnsi).toBe(true);
+    expect(row.searchWords).toEqual([searchWord]);
+
+    const started = performance.now();
+    expect(findHighlightChunksInText({ searchWords: row.searchWords ?? [], textToHighlight: text })).toEqual([
+      { text: searchWord, start: 28, length: 6, end: 34 },
+    ]);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
 

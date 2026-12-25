@@ -6,7 +6,8 @@ export interface TextMatch {
 }
 
 /**
- * Adapt findMatchesInText for react-highlight-words findChunks handler.
+ * findChunks handler for react-highlight-words that matches search words as literal text.
+ * Search words can come from query result metadata, so they must never be compiled as regular expressions.
  * See https://github.com/bvaughn/react-highlight-words#props
  */
 export function findHighlightChunksInText({
@@ -17,9 +18,17 @@ export function findHighlightChunksInText({
   textToHighlight: string;
 }) {
   const chunks: TextMatch[] = [];
+  if (!textToHighlight) {
+    return chunks;
+  }
   for (const term of searchWords) {
-    if (typeof term === 'string') {
-      chunks.push(...findMatchesInText(textToHighlight, term));
+    if (typeof term !== 'string' || !term) {
+      continue;
+    }
+    let start = textToHighlight.indexOf(term);
+    while (start !== -1) {
+      chunks.push({ text: term, start, length: term.length, end: start + term.length });
+      start = textToHighlight.indexOf(term, start + term.length);
     }
   }
   return chunks;

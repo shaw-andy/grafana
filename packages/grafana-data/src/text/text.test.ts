@@ -1,4 +1,4 @@
-import { findMatchesInText, parseFlags } from './text';
+import { findHighlightChunksInText, findMatchesInText, parseFlags } from './text';
 
 describe('findMatchesInText()', () => {
   it('gets no matches for when search and or line are empty', () => {
@@ -44,6 +44,44 @@ describe('findMatchesInText()', () => {
       { length: 4, start: 4, text: 'foob', end: 8 },
     ]);
     expect(findMatchesInText('FOO\nfoobar\nbar', '(?ims)(?-smi)^foo.')).toEqual([]);
+  });
+});
+
+describe('findHighlightChunksInText()', () => {
+  it('gets no chunks for empty search words or text', () => {
+    expect(findHighlightChunksInText({ searchWords: [''], textToHighlight: 'foo' })).toEqual([]);
+    expect(findHighlightChunksInText({ searchWords: ['foo'], textToHighlight: '' })).toEqual([]);
+  });
+
+  it('gets chunks for every occurrence of every search word', () => {
+    expect(findHighlightChunksInText({ searchWords: ['foo', 'bar'], textToHighlight: ' foo foo bar ' })).toEqual([
+      { length: 3, start: 1, text: 'foo', end: 4 },
+      { length: 3, start: 5, text: 'foo', end: 8 },
+      { length: 3, start: 9, text: 'bar', end: 12 },
+    ]);
+  });
+
+  it('matches search words as literal text', () => {
+    expect(
+      findHighlightChunksInText({ searchWords: ['foo|bar', '(?i)FOO', 'a.c'], textToHighlight: 'foo bar abc' })
+    ).toEqual([]);
+    expect(findHighlightChunksInText({ searchWords: ['(a*)*b'], textToHighlight: 'aaa(a*)*b' })).toEqual([
+      { length: 6, start: 3, text: '(a*)*b', end: 9 },
+    ]);
+  });
+
+  it.each(['(a*)*b', '(a+)+b', '(a|aa)+$', '(\\w+\\s?)*$', 'a*a*a*a*a*a*a*a*b'])(
+    'does not backtrack on the nested repeating search word %s',
+    (searchWord) => {
+      const started = performance.now();
+      findHighlightChunksInText({ searchWords: [searchWord], textToHighlight: 'a'.repeat(28) });
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
+  );
+
+  it('handles a long text with many matches', () => {
+    const chunks = findHighlightChunksInText({ searchWords: ['a'], textToHighlight: 'a'.repeat(200000) });
+    expect(chunks).toHaveLength(200000);
   });
 });
 

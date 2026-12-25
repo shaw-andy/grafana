@@ -41,4 +41,16 @@ describe('<LogMessageAnsi />', () => {
 
     expect(screen.getAllByTestId('ansiLogLine').at(0)).toHaveStyle({ color: theme.colors.text.secondary });
   });
+
+  it('highlights search words as literal text', () => {
+    const repeatedCharacters = 'a'.repeat(28);
+    const value = `\u001b[31m${repeatedCharacters}(a*)*b`;
+    const started = performance.now();
+
+    render(<LogMessageAnsi value={value} highlight={{ searchWords: ['(a*)*b'], highlightClassName: 'match' }} />);
+
+    expect(screen.getByText(repeatedCharacters)).toBeInTheDocument();
+    expect(screen.getByText('(a*)*b')).toHaveClass('match');
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
 });

@@ -689,6 +689,46 @@ describe.each(fontSizes)('LogLine', (fontSize: LogListFontSize) => {
       expect(screen.getByText('olo')).toBeInTheDocument();
     });
 
+    test('Highlights search words as literal text in ANSI log lines', () => {
+      const repeatedCharacters = 'a'.repeat(28);
+      log = createLogLine({
+        entry: `\u001b[31m${repeatedCharacters}(a*)*b`,
+        hasAnsi: true,
+        searchWords: ['(a*)*b'],
+      });
+
+      const started = performance.now();
+      render(
+        <LogListContextProvider {...contextProps} syntaxHighlighting>
+          <LogLine {...defaultProps} log={log} />
+        </LogListContextProvider>
+      );
+
+      expect(screen.getByText(repeatedCharacters)).toBeInTheDocument();
+      expect(screen.getByText('(a*)*b')).toBeInTheDocument();
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    test('Highlights search words as literal text in displayed fields', () => {
+      const repeatedCharacters = 'a'.repeat(28);
+      log = createLogLine({
+        labels: { place: `${repeatedCharacters}(a*)*b` },
+        entry: 'plain line',
+        searchWords: ['(a*)*b'],
+      });
+
+      const started = performance.now();
+      render(
+        <LogListContextProvider {...contextProps} syntaxHighlighting={false} displayedFields={['place']}>
+          <LogLine {...defaultProps} displayedFields={['place']} log={log} />
+        </LogListContextProvider>
+      );
+
+      expect(screen.getByText(repeatedCharacters)).toBeInTheDocument();
+      expect(screen.getByText('(a*)*b')).toBeInTheDocument();
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
     test('Highlights search text in displayed fields', () => {
       render(
         <LogListContextProvider {...contextProps} displayedFields={['place']}>
