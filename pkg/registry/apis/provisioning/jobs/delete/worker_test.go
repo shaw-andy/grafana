@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -302,7 +303,10 @@ func TestDeleteWorker_ProcessWithSyncWorker(t *testing.T) {
 	mockProgress.On("ResetResults", true).Return()
 	mockProgress.On("SetMessage", mock.Anything, "pull resources").Return()
 
-	mockSyncWorker.On("Process", mock.Anything, mockRepo, mock.MatchedBy(func(syncJob v0alpha1.Job) bool {
+	mockSyncWorker.On("Process", mock.MatchedBy(func(ctx context.Context) bool {
+		scope, ok := jobs.SyncPathScope(ctx)
+		return ok && slices.Equal(scope, []string{"test/path"})
+	}), mockRepo, mock.MatchedBy(func(syncJob v0alpha1.Job) bool {
 		return syncJob.Spec.Pull != nil && !syncJob.Spec.Pull.Incremental
 	}), mockProgress).Return(nil)
 

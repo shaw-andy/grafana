@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -372,7 +373,10 @@ func TestMoveWorker_ProcessWithSyncWorker(t *testing.T) {
 	mockProgress.On("SetMessage", mock.Anything, "pull resources").Return()
 	mockProgress.On("Complete", mock.Anything, mock.Anything).Return(provisioning.JobStatus{})
 
-	mockSyncWorker.On("Process", mock.Anything, mockRepo, mock.MatchedBy(func(syncJob provisioning.Job) bool {
+	mockSyncWorker.On("Process", mock.MatchedBy(func(ctx context.Context) bool {
+		scope, ok := jobs.SyncPathScope(ctx)
+		return ok && slices.Equal(scope, []string{"test/path", "new/location/path"})
+	}), mockRepo, mock.MatchedBy(func(syncJob provisioning.Job) bool {
 		return syncJob.Spec.Pull != nil && !syncJob.Spec.Pull.Incremental
 	}), mockProgress).Return(nil)
 

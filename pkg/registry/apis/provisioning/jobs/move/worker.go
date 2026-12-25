@@ -132,7 +132,11 @@ func (w *Worker) Process(ctx context.Context, repo repository.Repository, job pr
 			},
 		}
 
-		if err := w.syncWorker.Process(ctx, repo, syncJob, progress); err != nil {
+		// The sync runs as the provisioning identity, so it is limited to the
+		// sources and destinations of this move; the rest of the repository
+		// requires a pull.
+		syncCtx := jobs.WithSyncPathScope(ctx, w.movedPaths(opts.TargetPath, paths))
+		if err := w.syncWorker.Process(syncCtx, repo, syncJob, progress); err != nil {
 			logger.Error("failed to pull resources", "error", err)
 			return fmt.Errorf("pull resources: %w", err)
 		}
@@ -172,6 +176,15 @@ func (w *Worker) moveFiles(ctx context.Context, rw repository.ReaderWriter, prog
 	}
 
 	return nil
+}
+
+// movedPaths returns every source path together with its destination path.
+func (w *Worker) movedPaths(jobTargetPath string, sources []string) []string {
+	moved := make([]string, 0, 2*len(sources))
+	for _, source := range sources {
+		moved = append(moved, source, w.constructTargetPath(jobTargetPath, source))
+	}
+	return moved
 }
 
 // constructTargetPath combines the job's target path with the file/folder name from the source path.
