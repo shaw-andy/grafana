@@ -1,16 +1,29 @@
 import { type Scope, type Store } from '@grafana/data';
+import { config } from '@grafana/runtime';
 
 import {
   RECENT_SCOPES_CHANGED_EVENT,
+  RECENT_SCOPES_KEY,
   RECENT_SCOPES_MAX,
+  clearRecentScopes,
+  getRecentScopesKey,
   readStoredRecentScopes,
   writeRecentScope,
   type StoredRecentScopeSet,
 } from './recentScopesStorage';
 
 jest.mock('@grafana/runtime', () => ({
-  config: { buildInfo: { version: '10.0.0' } },
+  config: {
+    buildInfo: { version: '10.0.0' },
+    bootData: { user: { id: 1, uid: 'user-1', orgId: 1, isSignedIn: true } },
+  },
 }));
+
+const defaultUser = { ...config.bootData.user };
+
+function setUser(user: Partial<typeof config.bootData.user>) {
+  config.bootData.user = { ...defaultUser, ...user };
+}
 
 const mockStore = {
   get: jest.fn<string | undefined, [string]>(),
@@ -244,5 +257,85 @@ describe('writeRecentScope', () => {
       expect(mockStore.set).toHaveBeenCalledTimes(1);
       expect(dispatchEventSpy).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('recent scopes per user and organization', () => {
+  const dispatchEventSpy = jest.spyOn(window, 'dispatchEvent').mockImplementation(() => true);
+  let storeValue: Record<string, string>;
+  let memoryStore: Store;
+
+  beforeEach(() => {
+    setUser({});
+    storeValue = {};
+    memoryStore = {
+      get: (key: string) => storeValue[key],
+      set: (key: string, value: string) => {
+        storeValue[key] = value;
+      },
+      delete: (key: string) => {
+        delete storeValue[key];
+      },
+    } as unknown as Store;
+  });
+
+  afterAll(() => {
+    setUser({});
+    dispatchEventSpy.mockRestore();
+  });
+
+  it('stores recent scopes under a key for the current organization and user', () => {
+    writeRecentScope(memoryStore, [makeScope('scope-a')], 'node-a');
+
+    expect(Object.keys(storeValue)).toEqual([`${RECENT_SCOPES_KEY}.1.user-1`]);
+    expect(readStoredRecentScopes(memoryStore)).toEqual([
+      { scopeIds: ['scope-a'], scopeNodeId: 'node-a', version: '10.0.0' },
+    ]);
+  });
+
+  it('does not return recent scopes stored by a different user', () => {
+    writeRecentScope(memoryStore, [makeScope('scope-a')], 'node-a');
+    setUser({ id: 2, uid: 'user-2' });
+
+    expect(readStoredRecentScopes(memoryStore)).toEqual([]);
+  });
+
+  it('does not return recent scopes stored in a different organization', () => {
+    writeRecentScope(memoryStore, [makeScope('scope-a')], 'node-a');
+    setUser({ orgId: 2 });
+
+    expect(readStoredRecentScopes(memoryStore)).toEqual([]);
+  });
+
+  it('keeps anonymous recent scopes separate from signed-in users', () => {
+    writeRecentScope(memoryStore, [makeScope('scope-a')]);
+    setUser({ id: 0, uid: '', isSignedIn: false });
+
+    expect(getRecentScopesKey()).toBe(`${RECENT_SCOPES_KEY}.1.anonymous`);
+    expect(readStoredRecentScopes(memoryStore)).toEqual([]);
+  });
+
+  it('does not store or read recent scopes without an organization', () => {
+    setUser({ orgId: 0 });
+    writeRecentScope(memoryStore, [makeScope('scope-a')]);
+
+    expect(storeValue).toEqual({});
+    expect(readStoredRecentScopes(memoryStore)).toEqual([]);
+  });
+
+  it('ignores the unscoped key written by earlier versions', () => {
+    storeValue[RECENT_SCOPES_KEY] = JSON.stringify([{ scopeIds: ['scope-a'], version: '10.0.0' }]);
+
+    expect(readStoredRecentScopes(memoryStore)).toEqual([]);
+  });
+
+  it('clearRecentScopes removes the current user entry and the unscoped key', () => {
+    storeValue[RECENT_SCOPES_KEY] = JSON.stringify([{ scopeIds: ['scope-legacy'], version: '10.0.0' }]);
+    writeRecentScope(memoryStore, [makeScope('scope-a')]);
+
+    clearRecentScopes(memoryStore);
+
+    expect(storeValue).toEqual({});
+    expect(readStoredRecentScopes(memoryStore)).toEqual([]);
   });
 });

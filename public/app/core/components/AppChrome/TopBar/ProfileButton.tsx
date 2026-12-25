@@ -2,13 +2,14 @@ import { css } from '@emotion/css';
 import { cloneDeep } from 'lodash';
 import { useToggle } from 'react-use';
 
-import { type GrafanaTheme2, type NavModelItem, PluginExtensionPoints } from '@grafana/data';
+import { type GrafanaTheme2, type NavModelItem, PluginExtensionPoints, store } from '@grafana/data';
 import { t } from '@grafana/i18n';
 import { config, renderLimitedComponents } from '@grafana/runtime';
 import { Dropdown, Menu, MenuItem, ToolbarButton, useStyles2 } from '@grafana/ui';
 import { SETUPGUIDE_PLUGIN_ID } from 'app/core/constants';
 import { contextSrv } from 'app/core/services/context_srv';
 import { usePluginComponents } from 'app/features/plugins/extensions/usePluginComponents';
+import { clearRecentScopes } from 'app/features/scopes/selector/recentScopesStorage';
 
 import { ThemeSelectorDrawer } from '../../ThemeSelector/ThemeSelectorDrawer';
 import { enrichWithInteractionTracking } from '../MegaMenu/utils';
@@ -61,6 +62,7 @@ export function ProfileButton({ profileNode, onToggleKioskMode }: Props) {
             <Menu.Divider />
             <MenuItem
               url={`${config.appSubUrl}/logout`}
+              onClick={() => clearRecentScopes(store)}
               label={t('nav.sign-out.title', 'Sign out')}
               icon="arrow-from-right"
               target={'_self'}

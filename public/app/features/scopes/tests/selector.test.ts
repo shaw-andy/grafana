@@ -47,10 +47,20 @@ describe('Selector', () => {
   let fetchSelectedScopesSpy: jest.SpyInstance;
   let dashboardReloadSpy: jest.SpyInstance;
   let scopesService: ScopesService;
+  const originalUser = config.bootData.user;
+  const signedInUser = { ...originalUser, id: 1, uid: 'user-1', orgId: 1, isSignedIn: true };
 
   beforeAll(() => {
     config.featureToggles.scopeFilters = true;
     config.featureToggles.groupByVariable = true;
+  });
+
+  beforeEach(() => {
+    config.bootData.user = signedInUser;
+  });
+
+  afterAll(() => {
+    config.bootData.user = originalUser;
   });
 
   beforeEach(async () => {
@@ -217,6 +227,22 @@ describe('Selector', () => {
       await expandRecentScopes();
       expectRecentScope('Grafana, Mimir Applications');
       expectRecentScope('Grafana Applications');
+    });
+
+    it('should not show recent scopes applied by another user', async () => {
+      await openSelector();
+      await expandResultApplications();
+      await selectResultApplicationsGrafana();
+      await selectResultApplicationsMimir();
+      await applyScopes();
+
+      await hoverSelector();
+      await clearSelector();
+
+      config.bootData.user = { ...signedInUser, id: 2, uid: 'user-2' };
+
+      await openSelector();
+      expectRecentScopeNotPresentInDocument();
     });
   });
 });

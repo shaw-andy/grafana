@@ -2,8 +2,10 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from 'test/test-utils';
 
+import { store } from '@grafana/data';
 import { config } from '@grafana/runtime';
 import { createComponentWithMeta, usePluginComponents } from 'app/features/plugins/extensions/usePluginComponents';
+import { readStoredRecentScopes, writeRecentScope } from 'app/features/scopes/selector/recentScopesStorage';
 
 import { ProfileButton } from './ProfileButton';
 
@@ -81,6 +83,27 @@ describe('ProfileButton', () => {
     expect(screen.queryByRole('menuitem', { name: /sign out/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('menuitem')).toHaveLength(3);
     expect(Array.from(menu.children)).toHaveLength(4);
+  });
+
+  it('should clear recent scopes when signing out', async () => {
+    const originalUser = config.bootData.user;
+    config.bootData.user = { ...originalUser, id: 1, uid: 'user-1', orgId: 1, isSignedIn: true };
+
+    try {
+      writeRecentScope(store, [{ metadata: { name: 'scope-a' }, spec: { title: 'Scope A', filters: [] } }]);
+      expect(readStoredRecentScopes(store)).toHaveLength(1);
+
+      render(<ProfileButton {...defaultProps} />);
+      await user.click(screen.getByRole('button', { name: /profile/i }));
+      const signOut = await screen.findByRole('menuitem', { name: /sign out/i });
+      signOut.addEventListener('click', (event) => event.preventDefault());
+      await user.click(signOut);
+
+      expect(readStoredRecentScopes(store)).toEqual([]);
+    } finally {
+      config.bootData.user = originalUser;
+      window.localStorage.clear();
+    }
   });
 
   it('should return focus to the profile button when the news feed drawer is closed', async () => {
