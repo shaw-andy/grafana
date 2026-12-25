@@ -13,3 +13,7 @@ export const UIMap: Record<string, [IconName, string]> = {
   okta: ['okta', 'Okta'],
   scim: ['scim', 'SCIM'],
 };
+
+export function isSupportedProvider(provider: string): boolean {
+  return Object.prototype.hasOwnProperty.call(UIMap, provider);
+}

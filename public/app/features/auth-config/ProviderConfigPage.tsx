@@ -9,7 +9,7 @@ import { PageNotFound } from 'app/core/components/PageNotFound/PageNotFound';
 import { useDispatch, useSelector } from 'app/types/store';
 
 import { ProviderConfigForm } from './ProviderConfigForm';
-import { UIMap } from './constants';
+import { isSupportedProvider, UIMap } from './constants';
 import { loadProviders } from './state/actions';
 import { type SSOProvider } from './types';
 
@@ -43,13 +43,16 @@ export const ProviderConfigPage = () => {
   const dispatch = useDispatch();
   const { isLoading, providers } = useSelector((store) => store.authConfig);
   const { provider = '' } = useParams();
-  const config = providers.find((config) => config.provider === provider);
+  const supported = isSupportedProvider(provider);
+  const config = supported ? providers.find((config) => config.provider === provider) : undefined;
 
   useEffect(() => {
-    dispatch(loadProviders(provider));
-  }, [dispatch, provider]);
+    if (supported) {
+      dispatch(loadProviders(provider));
+    }
+  }, [dispatch, provider, supported]);
 
-  if (!config || !config.provider || !UIMap[config.provider]) {
+  if (!config || !config.provider || !isSupportedProvider(config.provider)) {
     return <PageNotFound />;
   }
 

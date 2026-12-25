@@ -7,6 +7,7 @@ import { type Settings, type UpdateSettingsQuery } from 'app/types/settings';
 import { type ThunkResult } from 'app/types/store';
 
 import { getAuthProviderStatus, getRegisteredAuthProviders } from '..';
+import { isSupportedProvider } from '../constants';
 import { type AuthProviderStatus, type SettingsError, type SSOProvider } from '../types';
 
 import {
@@ -39,7 +40,15 @@ export function loadSettings(showSpinner = true): ThunkResult<Promise<Settings>>
 
 export function loadProviders(provider = ''): ThunkResult<Promise<SSOProvider[]>> {
   return async (dispatch) => {
-    const result = await getBackendSrv().get(`/api/v1/sso-settings${provider ? `/${provider}` : ''}`);
+    if (provider && !isSupportedProvider(provider)) {
+      throw new Error(`Unsupported authentication provider: ${provider}`);
+    }
+    const result = await getBackendSrv().get(
+      `/api/v1/sso-settings${provider ? `/${encodeURIComponent(provider)}` : ''}`,
+      undefined,
+      undefined,
+      { validatePath: true }
+    );
     dispatch(providersLoaded(provider ? [result] : result));
     return result;
   };
