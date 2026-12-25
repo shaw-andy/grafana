@@ -90,6 +90,13 @@ func (api *ServiceAccountsAPI) CreateServiceAccount(c *contextmodel.ReqContext) 
 		return response.Error(http.StatusBadRequest, "Bad request data", err)
 	}
 
+	// The store assigns Viewer when no role is given, so resolve the default here
+	// to subject it to the same role ceiling as an explicit role.
+	if cmd.Role == nil {
+		defaultRole := org.RoleViewer
+		cmd.Role = &defaultRole
+	}
+
 	if err := api.validateRole(cmd.Role, c.GetOrgRole()); err != nil {
 		return response.ErrOrFallback(http.StatusInternalServerError, "failed to create service account", err)
 	}
