@@ -38,7 +38,7 @@ func (p *LocalProvider) GetMeta(ctx context.Context, ref PluginRef) (*Result, er
 		return nil, ErrMetaNotFound
 	}
 
-	moduleHash := p.moduleHashCalc.ModuleHash(ctx, ref.ID, ref.Version)
+	moduleHash := p.moduleHashCalc.ModuleHash(ctx, plugin.ID, plugin.Info.Version)
 	spec := pluginStorePluginToMeta(plugin, moduleHash)
 	return &Result{
 		Meta: spec,

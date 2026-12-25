@@ -82,7 +82,7 @@ var (
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "meta_requests_total",
-			Help:      "Total number of metadata requests by plugin ID and version (useful for cache warming analysis)",
+			Help:      "Total number of metadata requests by resolved plugin ID and version (useful for cache warming analysis)",
 		},
 		[]string{"plugin_id", "version"},
 	)

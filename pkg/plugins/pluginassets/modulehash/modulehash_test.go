@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -347,6 +348,51 @@ func Test_ModuleHash_Cache(t *testing.T) {
 			require.Equal(t, "hax", svc.ModuleHash(context.Background(), pV1.ID, pV1.Info.Version))
 		})
 	})
+}
+
+func Test_ModuleHash_CacheKeyedByResolvedPlugin(t *testing.T) {
+	const (
+		pluginID         = "grafana-test-datasource"
+		installedVersion = "1.0.0"
+	)
+	for _, tc := range []struct {
+		name          string
+		sri           bool
+		expModuleHash string
+	}{
+		{name: "sri disabled", sri: false, expModuleHash: ""},
+		{name: "sri enabled", sri: true, expModuleHash: newSRIHash(t, "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The in-memory registry resolves plugins by ID only, ignoring the requested version.
+			reg := registry.NewInMemory()
+			require.NoError(t, reg.Add(context.Background(), newPlugin(
+				pluginID,
+				withInfo(plugins.Info{Version: installedVersion}),
+				withSignatureStatus(plugins.SignatureStatusValid),
+				withFS(plugins.NewLocalFS(filepath.Join("../testdata", "module-hash-valid"))),
+				withClass(plugins.ClassExternal),
+			)))
+			pCfg := &config.PluginManagementCfg{
+				PluginsCDNURLTemplate: "https://cdn.grafana.com",
+				PluginSettings:        config.PluginSettings{pluginID: {"cdn": "true"}},
+				Features:              config.Features{SriChecksEnabled: tc.sri},
+			}
+			svc := NewCalculator(pCfg, reg, pluginscdn.ProvideService(pCfg), signature.ProvideService(pCfg, statickey.New()))
+
+			for _, version := range []string{"", installedVersion, "2.0.0", strings.Repeat("9", 32<<10)} {
+				require.Equal(t, tc.expModuleHash, svc.ModuleHash(context.Background(), pluginID, version))
+			}
+			require.Empty(t, svc.ModuleHash(context.Background(), "not-installed", installedVersion))
+
+			var keys []any
+			svc.moduleHashCache.Range(func(k, _ any) bool {
+				keys = append(keys, k)
+				return true
+			})
+			require.Equal(t, []any{svc.moduleHashCacheKey(pluginID, installedVersion)}, keys)
+		})
+	}
 }
 
 func TestConvertHashFromSRI(t *testing.T) {
