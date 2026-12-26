@@ -3,6 +3,8 @@ import { css } from '@emotion/css';
 import { type GrafanaTheme2, type TraceKeyValuePair } from '@grafana/data';
 import { useStyles2 } from '@grafana/ui';
 
+import { exceedsJsonMarkupLimits, TRUNCATED_JSON_MARKUP } from './jsonMarkup';
+
 export type KeyValuesSummaryProps = {
   data?: TraceKeyValuePair[] | null;
 };
@@ -20,7 +22,7 @@ export function KeyValuesSummary({ data = null }: KeyValuesSummaryProps) {
         // `i` is necessary in the key because item.key can repeat
         <li className={styles.summaryItem} key={`${item.key}-${i}`}>
           <span className={styles.summaryLabel}>{item.key}</span>
-          {String(item.value)}
+          {exceedsJsonMarkupLimits(item.value) ? TRUNCATED_JSON_MARKUP : String(item.value)}
         </li>
       ))}
     </ul>
