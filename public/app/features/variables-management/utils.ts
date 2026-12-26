@@ -92,6 +92,18 @@ export function getVariableSpecName(variable: Variable): string {
   return getVariableKind(variable).spec.name;
 }
 
+const FOLDER_UID_PATTERN = /^[a-zA-Z0-9\-_]{1,40}$/;
+
+/**
+ * Folder UIDs are short UIDs (letters, digits, '-' and '_', at most 40 characters),
+ * matching util.IsValidShortUID and MaxUIDLength on the server. The folder UID ends up
+ * in a Variable resource name that is placed in a request path, so anything else
+ * (e.g. a value taken from the URL) must not be used as a scope.
+ */
+export function isValidFolderUid(uid: string): boolean {
+  return FOLDER_UID_PATTERN.test(uid);
+}
+
 /**
  * Server-derived Variable metadata.name — mirrors deriveVariableMetadataName in
  * pkg/registry/apis/dashboard/variable.go:

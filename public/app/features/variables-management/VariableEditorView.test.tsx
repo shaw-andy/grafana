@@ -21,8 +21,14 @@ jest.mock('app/api/clients/folder/v1beta1/hooks', () => ({
   }),
 }));
 
+const collisionCheckMock = jest.fn((_logicalName: string, _folderUid: string | undefined) => ({
+  isChecking: false,
+  collisionError: undefined,
+}));
+
 jest.mock('./useVariableNameCollisionCheck', () => ({
-  useVariableNameCollisionCheck: () => ({ isChecking: false, collisionError: undefined }),
+  useVariableNameCollisionCheck: (logicalName: string, folderUid: string | undefined) =>
+    collisionCheckMock(logicalName, folderUid),
 }));
 
 const customSpec = {
@@ -109,4 +115,42 @@ describe('VariableEditorView folder help', () => {
     expect(await screen.findByText(folderOnlyHelp)).toBeInTheDocument();
     expect(screen.queryByText(globalFolderHelp)).not.toBeInTheDocument();
   });
+});
+
+describe('VariableEditorView folder from the URL', () => {
+  beforeEach(() => {
+    collisionCheckMock.mockClear();
+    jest.spyOn(contextSrv, 'hasRole').mockReturnValue(false);
+    jest.spyOn(contextSrv, 'hasPermission').mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function renderNewVariable(folderUid: string) {
+    render(<VariableEditorView onBack={jest.fn()} />, {
+      historyOptions: {
+        initialEntries: [`/dashboards/variables/new?folderUid=${encodeURIComponent(folderUid)}`],
+      },
+    });
+  }
+
+  it('preselects a folder passed as ?folderUid=', async () => {
+    renderNewVariable('folder-a');
+
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeEnabled();
+    expect(collisionCheckMock).toHaveBeenLastCalledWith('query0', 'folder-a');
+  });
+
+  it.each(['../../logout', '../../profile/switch-org/2', 'folder-a/../../logout'])(
+    'ignores ?folderUid=%s since it is not a folder UID',
+    async (folderUid) => {
+      renderNewVariable(folderUid);
+
+      expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
+      expect(collisionCheckMock).toHaveBeenCalled();
+      expect(collisionCheckMock.mock.calls.every(([, scope]) => scope === undefined)).toBe(true);
+    }
+  );
 });

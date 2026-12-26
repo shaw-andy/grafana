@@ -9,6 +9,7 @@ import {
   canManageGlobalVariables,
   canManageVariableScope,
   isRecreateVariableSave,
+  isValidFolderUid,
   getNextAvailableVariableName,
   getVariableEditableType,
   getVariableFolderPickerExcludeUIDs,
@@ -130,6 +131,29 @@ describe('canManageVariableScope', () => {
     expect(canManageVariableScope('folder-a', false, false)).toBe(false);
     expect(canManageVariableScope('folder-a', undefined, true)).toBe(false);
     expect(canManageVariableScope('folder-a', true, false)).toBe(true);
+  });
+});
+
+describe('isValidFolderUid', () => {
+  it('accepts short UIDs', () => {
+    expect(isValidFolderUid('folder-a')).toBe(true);
+    expect(isValidFolderUid('aBc_123-XYZ')).toBe(true);
+    expect(isValidFolderUid('a'.repeat(40))).toBe(true);
+  });
+
+  it('rejects empty and over-long values', () => {
+    expect(isValidFolderUid('')).toBe(false);
+    expect(isValidFolderUid('a'.repeat(41))).toBe(false);
+  });
+
+  it('rejects path separators, parent-directory segments and other characters', () => {
+    expect(isValidFolderUid('../../logout')).toBe(false);
+    expect(isValidFolderUid('..')).toBe(false);
+    expect(isValidFolderUid('a/b')).toBe(false);
+    expect(isValidFolderUid('a\\b')).toBe(false);
+    expect(isValidFolderUid('a%2Fb')).toBe(false);
+    expect(isValidFolderUid('a?b')).toBe(false);
+    expect(isValidFolderUid('a.b')).toBe(false);
   });
 });
 

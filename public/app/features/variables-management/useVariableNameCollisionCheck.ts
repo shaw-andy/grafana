@@ -5,7 +5,7 @@ import { useDebounce } from 'react-use';
 import { t } from '@grafana/i18n';
 import { useGetVariableQuery } from 'app/api/clients/dashboard/v2beta1';
 
-import { deriveVariableMetadataName } from './utils';
+import { deriveVariableMetadataName, isValidFolderUid } from './utils';
 
 const NAME_CHECK_DEBOUNCE_MS = 400;
 
@@ -54,7 +54,8 @@ export function useVariableNameCollisionCheck(
   const isDebouncing = logicalName !== debouncedName;
   // undefined = no folder selected yet (non-editors); '' = global. Skip until a scope is chosen
   // so we don't false-positive against global names before the user picks a folder.
-  const hasFolderScope = folderUid !== undefined;
+  // A folder UID that is not a valid short UID is never a scope: it would end up in the request path.
+  const hasFolderScope = folderUid === '' || (folderUid !== undefined && isValidFolderUid(folderUid));
   // Folder is not debounced so changing scope re-checks immediately (Save As does the same).
   const resourceName =
     debouncedName && hasFolderScope ? deriveVariableMetadataName(debouncedName, folderUid || undefined) : '';
