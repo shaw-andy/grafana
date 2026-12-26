@@ -42,7 +42,7 @@ const injectedRtkApi = api
       }),
       getDashboard: build.query<GetDashboardApiResponse, GetDashboardApiArg>({
         query: (queryArg) => ({
-          url: `/dashboards/${queryArg.name}`,
+          url: `/dashboards/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -51,7 +51,7 @@ const injectedRtkApi = api
       }),
       replaceDashboard: build.mutation<ReplaceDashboardApiResponse, ReplaceDashboardApiArg>({
         query: (queryArg) => ({
-          url: `/dashboards/${queryArg.name}`,
+          url: `/dashboards/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.dashboard,
           params: {
@@ -65,7 +65,7 @@ const injectedRtkApi = api
       }),
       deleteDashboard: build.mutation<DeleteDashboardApiResponse, DeleteDashboardApiArg>({
         query: (queryArg) => ({
-          url: `/dashboards/${queryArg.name}`,
+          url: `/dashboards/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -80,7 +80,7 @@ const injectedRtkApi = api
       }),
       updateDashboard: build.mutation<UpdateDashboardApiResponse, UpdateDashboardApiArg>({
         query: (queryArg) => ({
-          url: `/dashboards/${queryArg.name}`,
+          url: `/dashboards/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -94,7 +94,7 @@ const injectedRtkApi = api
         invalidatesTags: ['Dashboard'],
       }),
       getDashboardDto: build.query<GetDashboardDtoApiResponse, GetDashboardDtoApiArg>({
-        query: (queryArg) => ({ url: `/dashboards/${queryArg.name}/dto` }),
+        query: (queryArg) => ({ url: `/dashboards/${encodeURIComponent(String(queryArg.name))}/dto` }),
         providesTags: ['Dashboard'],
       }),
       listNotebook: build.query<ListNotebookApiResponse, ListNotebookApiArg>({
@@ -153,7 +153,7 @@ const injectedRtkApi = api
       }),
       getNotebook: build.query<GetNotebookApiResponse, GetNotebookApiArg>({
         query: (queryArg) => ({
-          url: `/notebooks/${queryArg.name}`,
+          url: `/notebooks/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -162,7 +162,7 @@ const injectedRtkApi = api
       }),
       replaceNotebook: build.mutation<ReplaceNotebookApiResponse, ReplaceNotebookApiArg>({
         query: (queryArg) => ({
-          url: `/notebooks/${queryArg.name}`,
+          url: `/notebooks/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.notebook,
           params: {
@@ -176,7 +176,7 @@ const injectedRtkApi = api
       }),
       deleteNotebook: build.mutation<DeleteNotebookApiResponse, DeleteNotebookApiArg>({
         query: (queryArg) => ({
-          url: `/notebooks/${queryArg.name}`,
+          url: `/notebooks/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -191,7 +191,7 @@ const injectedRtkApi = api
       }),
       updateNotebook: build.mutation<UpdateNotebookApiResponse, UpdateNotebookApiArg>({
         query: (queryArg) => ({
-          url: `/notebooks/${queryArg.name}`,
+          url: `/notebooks/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {
@@ -260,7 +260,7 @@ const injectedRtkApi = api
       }),
       getVariable: build.query<GetVariableApiResponse, GetVariableApiArg>({
         query: (queryArg) => ({
-          url: `/variables/${queryArg.name}`,
+          url: `/variables/${encodeURIComponent(String(queryArg.name))}`,
           params: {
             pretty: queryArg.pretty,
           },
@@ -269,7 +269,7 @@ const injectedRtkApi = api
       }),
       replaceVariable: build.mutation<ReplaceVariableApiResponse, ReplaceVariableApiArg>({
         query: (queryArg) => ({
-          url: `/variables/${queryArg.name}`,
+          url: `/variables/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PUT',
           body: queryArg.variable,
           params: {
@@ -283,7 +283,7 @@ const injectedRtkApi = api
       }),
       deleteVariable: build.mutation<DeleteVariableApiResponse, DeleteVariableApiArg>({
         query: (queryArg) => ({
-          url: `/variables/${queryArg.name}`,
+          url: `/variables/${encodeURIComponent(String(queryArg.name))}`,
           method: 'DELETE',
           params: {
             pretty: queryArg.pretty,
@@ -298,7 +298,7 @@ const injectedRtkApi = api
       }),
       updateVariable: build.mutation<UpdateVariableApiResponse, UpdateVariableApiArg>({
         query: (queryArg) => ({
-          url: `/variables/${queryArg.name}`,
+          url: `/variables/${encodeURIComponent(String(queryArg.name))}`,
           method: 'PATCH',
           body: queryArg.patch,
           params: {

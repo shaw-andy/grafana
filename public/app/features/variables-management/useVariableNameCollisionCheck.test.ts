@@ -1,5 +1,15 @@
-import { evaluateVariableNameCollision } from './useVariableNameCollisionCheck';
+import { http, HttpResponse } from 'msw';
+import { getWrapper, renderHook, waitFor } from 'test/test-utils';
+
+import { setBackendSrv } from '@grafana/runtime';
+import server, { setupMockServer } from '@grafana/test-utils/server';
+import { backendSrv } from 'app/core/services/backend_srv';
+
+import { evaluateVariableNameCollision, useVariableNameCollisionCheck } from './useVariableNameCollisionCheck';
 import { deriveVariableMetadataName } from './utils';
+
+setBackendSrv(backendSrv);
+setupMockServer();
 
 describe('deriveVariableMetadataName', () => {
   it('returns the logical name for global scope', () => {
@@ -83,5 +93,39 @@ describe('evaluateVariableNameCollision', () => {
         error: undefined,
       })
     ).toEqual({ isChecking: false, nameTaken: false });
+  });
+});
+
+describe('useVariableNameCollisionCheck', () => {
+  let requestedPaths: string[] = [];
+  const onRequest = ({ request }: { request: Request }) => {
+    requestedPaths.push(new URL(request.url).pathname);
+  };
+
+  beforeEach(() => {
+    requestedPaths = [];
+    server.events.on('request:start', onRequest);
+    server.use(
+      http.get('/apis/dashboard.grafana.app/v2beta1/namespaces/:namespace/variables/:name', () =>
+        HttpResponse.json({ message: 'not found' }, { status: 404 })
+      )
+    );
+  });
+
+  afterEach(() => {
+    server.events.removeListener('request:start', onRequest);
+  });
+
+  it('only looks up names scoped to a valid folder UID', async () => {
+    const wrapper = getWrapper({});
+    const invalidScope = renderHook(() => useVariableNameCollisionCheck('query0', '../../logout'), { wrapper });
+    renderHook(() => useVariableNameCollisionCheck('query0', 'folder-a'), { wrapper });
+
+    await waitFor(() =>
+      expect(requestedPaths).toEqual([
+        '/apis/dashboard.grafana.app/v2beta1/namespaces/default/variables/query0--folder-a',
+      ])
+    );
+    expect(invalidScope.result.current).toEqual({ isChecking: false, collisionError: undefined });
   });
 });

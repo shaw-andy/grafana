@@ -35,6 +35,7 @@ import {
   canManageGlobalVariables,
   canManageVariableScope,
   isRecreateVariableSave,
+  isValidFolderUid,
   getNextAvailableVariableName,
   getVariableFolderPickerExcludeUIDs,
   getVariableFolderUid,
@@ -116,7 +117,7 @@ function VariableEditorLoaded({ source, onBack, initialVariable }: VariableEdito
       return getVariableFolderUid(source) ?? '';
     }
     const folderFromUrl = searchParams.get('folderUid');
-    if (folderFromUrl) {
+    if (folderFromUrl && isValidFolderUid(folderFromUrl)) {
       return folderFromUrl;
     }
     return allowGlobalScope ? '' : undefined;
