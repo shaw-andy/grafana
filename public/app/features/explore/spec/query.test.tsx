@@ -8,10 +8,18 @@ import { setupExplore, tearDown, waitForExplore } from './helper/setup';
 
 const testEventBus = new EventBusSrv();
 
-jest.mock('@grafana/runtime', () => ({
-  ...jest.requireActual('@grafana/runtime'),
-  getAppEvents: () => testEventBus,
-}));
+jest.mock('@grafana/runtime', () => {
+  const actual = jest.requireActual('@grafana/runtime');
+  return {
+    ...actual,
+    // Keep the location singleton live. A spread copies it once, so TimeSrv would
+    // read a different address than the one Explore mounts with.
+    get locationService() {
+      return actual.locationService;
+    },
+    getAppEvents: () => testEventBus,
+  };
+});
 
 jest.mock('react-virtualized-auto-sizer', () => {
   return ({ children }: Props) =>
@@ -60,6 +68,29 @@ describe('Explore: handle running/not running query', () => {
 
     // We called the data source query method once
     expect(datasources.loki.query).toBeCalledTimes(1);
+    expect(jest.mocked(datasources.loki.query).mock.calls[0][0]).toMatchObject({
+      targets: [{ expr: '{ label="value"}' }],
+    });
+  });
+
+  it('loads query results when time.window is not a duration', async () => {
+    const urlParams = {
+      left: serializeStateToUrlParam({
+        datasource: 'loki-uid',
+        queries: [{ refId: 'A', expr: '{ label="value"}', datasource: { type: 'logs', uid: 'loki-uid' } }],
+        range: { from: 'now-1h', to: 'now' },
+      }),
+      time: '1410337645000',
+      'time.window': 'not-an-interval',
+    };
+    const { datasources, location } = setupExplore({ urlParams });
+    jest.mocked(datasources.loki.query).mockReturnValue(makeLogsQueryResponse());
+
+    expect(location.getSearch().get('time.window')).toBe('not-an-interval');
+
+    await screen.findByText(/custom log line/i, undefined, { timeout: 5000 });
+
+    expect(datasources.loki.query).toHaveBeenCalled();
     expect(jest.mocked(datasources.loki.query).mock.calls[0][0]).toMatchObject({
       targets: [{ expr: '{ label="value"}' }],
     });
