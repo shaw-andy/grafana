@@ -377,6 +377,14 @@ describe('metricNamesToVariableValues', () => {
     const result = metricNamesToVariableValues(variableRegEx, VariableSort.disabled, metricsNames);
     expect(result).toEqual(expected);
   });
+
+  it('refuses a nested repetition instead of matching it against a long near-match', () => {
+    const nearMatch = `value${'a'.repeat(27)}!`;
+
+    expect(() =>
+      metricNamesToVariableValues('/(a+)+$/', VariableSort.disabled, [{ text: nearMatch, value: nearMatch }])
+    ).toThrow('is not a supported regular expression');
+  });
 });
 
 function createMetric(value: string) {

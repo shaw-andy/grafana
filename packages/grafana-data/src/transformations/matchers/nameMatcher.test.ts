@@ -44,7 +44,7 @@ describe('Field Name by Regexp Matcher', () => {
     });
     const config = {
       id: FieldMatcherID.byRegexp,
-      options: '/\\b(?:\\S+?\\.)+\\S+\\b$/',
+      options: '/\\b\\S+?\\.\\S+\\b$/',
     };
 
     const matcher = getFieldMatcher(config);
@@ -55,6 +55,22 @@ describe('Field Name by Regexp Matcher', () => {
       }
       expect(resultCount).toBe(1);
     }
+  });
+
+  it('Matches nothing when the regex repeats a quantified group', () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const seriesWithNames = toDataFrame({
+      fields: [{ name: 'some.instance.path' }],
+    });
+    const config = {
+      id: FieldMatcherID.byRegexp,
+      options: '/\\b(?:\\S+?\\.)+\\S+\\b$/',
+    };
+
+    const matcher = getFieldMatcher(config);
+
+    expect(matcher(seriesWithNames.fields[0], seriesWithNames, [seriesWithNames])).toBe(false);
+    consoleError.mockRestore();
   });
 });
 
