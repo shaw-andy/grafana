@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -56,4 +57,18 @@ func TestCreateResponseErrorFromStatusCode(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.expectedErrMessage)
 		})
 	}
+}
+
+func TestReadResponseBody(t *testing.T) {
+	t.Run("reads a body at the limit", func(t *testing.T) {
+		body, err := ReadResponseBody(bytes.NewReader(make([]byte, MaxResponseBodyBytes)))
+		assert.NoError(t, err)
+		assert.Len(t, body, int(MaxResponseBodyBytes))
+	})
+
+	t.Run("rejects a body over the limit", func(t *testing.T) {
+		body, err := ReadResponseBody(bytes.NewReader(make([]byte, MaxResponseBodyBytes+1)))
+		assert.ErrorIs(t, err, ErrResponseBodyTooLarge)
+		assert.Nil(t, body)
+	})
 }
