@@ -83,6 +83,24 @@ function renderTraceViewNew() {
   return renderTraceView([frameNew]);
 }
 
+function frameWithSpanAttributes(tags: Array<{ key: string; value: unknown }>) {
+  return new MutableDataFrame({
+    meta: { preferredVisualisationType: 'trace' },
+    fields: [
+      { name: 'traceID', values: ['trace-1'] },
+      { name: 'spanID', values: ['span-1'] },
+      { name: 'parentSpanID', values: [undefined] },
+      { name: 'operationName', values: ['checkout'] },
+      { name: 'serviceName', values: ['checkout-svc'] },
+      { name: 'serviceTags', values: [[{ key: 'service.name', value: 'checkout-svc' }]] },
+      { name: 'startTime', values: [1585244579835] },
+      { name: 'duration', values: [1] },
+      { name: 'logs', values: [[]] },
+      { name: 'tags', values: [tags] },
+    ],
+  });
+}
+
 describe('TraceView', () => {
   beforeEach(() => {
     mockPluginInstalled();
@@ -125,6 +143,25 @@ describe('TraceView', () => {
     // Simulating Explore's access to empty response data
     const { container } = renderTraceView([]);
     expect(container.childNodes.length === 1).toBeTruthy();
+  });
+
+  const deeplyNestedJson = '['.repeat(20000) + '"leaf"' + ']'.repeat(20000);
+
+  it.each([
+    ['a JSON string', deeplyNestedJson],
+    ['an array', JSON.parse(deeplyNestedJson)],
+  ])('keeps the trace rendered when a span attribute is %s nested thousands of levels deep', async (_, value) => {
+    renderTraceView([
+      frameWithSpanAttributes([
+        { key: 'http.method', value: 'POST' },
+        { key: 'payload', value },
+      ]),
+    ]);
+
+    await userEvent.click(screen.getAllByText('', { selector: 'div[data-testid="span-view"]' })[0]);
+
+    expect(screen.getByRole('heading', { name: 'checkout-svc checkout' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'POST' })).toBeInTheDocument();
   });
 
   it('toggles detailState', async () => {

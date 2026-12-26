@@ -22,6 +22,39 @@
 
 const INDENT = '    ';
 
+// Rendering recurses once per nesting level, so span attributes must not be able to pick the depth.
+export const MAX_JSON_MARKUP_DEPTH = 100;
+export const MAX_JSON_MARKUP_CONTAINERS = 10000;
+export const TRUNCATED_JSON_MARKUP = '…';
+
+function isContainer(doc) {
+  return doc !== null && typeof doc === 'object' && type(doc) !== 'date';
+}
+
+function childValues(doc) {
+  return Array.isArray(doc) ? doc : Object.values(doc);
+}
+
+// Iterative so that the check itself cannot overflow the stack on hostile input.
+export function exceedsJsonMarkupLimits(doc) {
+  const stack = [[doc, 0]];
+  let containers = 0;
+  while (stack.length) {
+    const [value, depth] = stack.pop();
+    if (!isContainer(value)) {
+      continue;
+    }
+    containers++;
+    if (depth >= MAX_JSON_MARKUP_DEPTH || containers > MAX_JSON_MARKUP_CONTAINERS) {
+      return true;
+    }
+    for (const child of childValues(value)) {
+      stack.push([child, depth + 1]);
+    }
+  }
+  return false;
+}
+
 function inlineRule(objRule) {
   let str = '';
   objRule &&
@@ -69,7 +102,22 @@ function escape(str) {
 
 export default function jsonMarkup(doc, styleFile) {
   let indent = '';
+  let depth = 0;
+  let containers = 0;
   const style = Stylize(styleFile);
+
+  function visitContainer(list, start, end, fn) {
+    containers++;
+    if (depth >= MAX_JSON_MARKUP_DEPTH || containers > MAX_JSON_MARKUP_CONTAINERS) {
+      return list.length ? start + TRUNCATED_JSON_MARKUP + end : start + ' ' + end;
+    }
+    depth++;
+    try {
+      return forEach(list, start, end, fn);
+    } finally {
+      depth--;
+    }
+  }
 
   let forEach = function (list, start, end, fn) {
     if (!list.length) {
@@ -129,14 +177,14 @@ export default function jsonMarkup(doc, styleFile) {
         );
 
       case 'array':
-        return forEach(obj, '[', ']', visit);
+        return visitContainer(obj, '[', ']', visit);
 
       case 'object':
         const keys = Object.keys(obj).filter(function (key) {
           return obj[key] !== undefined;
         });
 
-        return forEach(keys, '{', '}', function (key) {
+        return visitContainer(keys, '{', '}', function (key) {
           return '<span ' + style('json-markup-key') + '>"' + escape(key) + '":</span> ' + visit(obj[key]);
         });
     }

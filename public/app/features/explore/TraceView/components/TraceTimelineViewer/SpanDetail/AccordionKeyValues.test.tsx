@@ -61,6 +61,14 @@ describe('KeyValuesSummary tests', () => {
     expect(screen.queryAllByRole('listitem')).toHaveLength(2);
   });
 
+  it('renders a placeholder for an array value nested thousands of levels deep', () => {
+    const deeplyNestedArray = JSON.parse('['.repeat(20000) + '"leaf"' + ']'.repeat(20000));
+    setupKeyValues({ data: [...tags, { key: 'payload', value: deeplyNestedArray }] } as AccordionKeyValuesProps);
+
+    expect(screen.getByText(/^client$/)).toBeInTheDocument();
+    expect(screen.getByText(/^…$/)).toBeInTheDocument();
+  });
+
   it('renders the data as text', () => {
     setupKeyValues();
 

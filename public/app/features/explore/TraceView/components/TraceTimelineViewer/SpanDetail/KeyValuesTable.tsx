@@ -34,7 +34,7 @@ import { getTraceViewLinkAttrs, openTraceViewHref } from '../../../utils/openTra
 import { autoColor } from '../../Theme';
 import CopyIcon from '../../common/CopyIcon';
 
-import jsonMarkup from './jsonMarkup';
+import jsonMarkup, { exceedsJsonMarkupLimits, TRUNCATED_JSON_MARKUP } from './jsonMarkup';
 import { AttributePluginPromoTip } from './pluginPromo/AttributePluginPromoTip';
 import { type AttributePluginPromoGetter } from './pluginPromo/attributePluginPromos';
 
@@ -152,11 +152,24 @@ function parseIfComplexJson(value: unknown) {
   if (typeof value === 'string' && jsonObjectOrArrayStartRegex.test(value)) {
     // otherwise just return as is
     try {
-      return JSON.parse(value);
+      const parsed = JSON.parse(value);
+      return exceedsJsonMarkupLimits(parsed) ? value : parsed;
       // eslint-disable-next-line no-empty
     } catch (_) {}
   }
   return value;
+}
+
+function rowCopyText(row: TraceKeyValuePair) {
+  if (row.type === 'code' || row.type === 'text') {
+    return row.value;
+  }
+  try {
+    return JSON.stringify(row, null, 2);
+  } catch (_) {
+    // Values nested past the engine's stack limit cannot be serialized.
+    return JSON.stringify({ ...row, value: TRUNCATED_JSON_MARKUP }, null, 2);
+  }
 }
 
 export type KeyValuesTableLink = Pick<PluginExtensionLink, 'path' | 'title' | 'onClick' | 'icon'> &
@@ -404,11 +417,7 @@ export default function KeyValuesTable(props: KeyValuesTableProps) {
                 )}
                 <td>{valueMarkup}</td>
                 <td className={styles.copyColumn}>
-                  <CopyIcon
-                    className={styles.copyIcon}
-                    copyText={row.type === 'code' || row.type === 'text' ? row.value : JSON.stringify(row, null, 2)}
-                    tooltipTitle="Copy"
-                  />
+                  <CopyIcon className={styles.copyIcon} copyText={rowCopyText(row)} tooltipTitle="Copy" />
                 </td>
               </tr>
             );

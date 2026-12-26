@@ -436,6 +436,46 @@ describe('KeyValuesTable tests', () => {
     expect(screen.queryByTestId('attribute-plugin-promo-trigger')).not.toBeInTheDocument();
   });
 
+  describe('deeply nested values', () => {
+    const deeplyNestedJson = '{"a":'.repeat(20000) + '"leaf"' + '}'.repeat(20000);
+
+    it('renders a JSON string nested past the depth limit as its original text', () => {
+      const shallowNestedJson = '['.repeat(150) + ']'.repeat(150);
+      setup({
+        data: [
+          { key: 'span.kind', value: 'client' },
+          { key: 'payload', value: shallowNestedJson },
+        ],
+      });
+
+      expect(screen.getByRole('cell', { name: 'client' })).toBeInTheDocument();
+      expect(screen.getByText(shallowNestedJson)).toBeInTheDocument();
+    });
+
+    it('keeps sibling attributes rendered when a JSON string is nested thousands of levels deep', () => {
+      setup({
+        data: [
+          { key: 'span.kind', value: 'client' },
+          { key: 'payload', value: deeplyNestedJson },
+        ],
+      });
+
+      expect(screen.getByRole('cell', { name: 'client' })).toBeInTheDocument();
+    });
+
+    it('keeps sibling attributes rendered when an object value is nested thousands of levels deep', () => {
+      setup({
+        data: [
+          { key: 'span.kind', value: 'client' },
+          { key: 'payload', value: JSON.parse(deeplyNestedJson) },
+        ],
+      });
+
+      expect(screen.getByRole('cell', { name: 'client' })).toBeInTheDocument();
+      expect(screen.getByText('{…}', { exact: false })).toBeInTheDocument();
+    });
+  });
+
   it('does not wrap values that are auto-linkified urls', () => {
     setup({
       data: [{ key: 'db.connection_string', value: 'https://example.com/db' }],
