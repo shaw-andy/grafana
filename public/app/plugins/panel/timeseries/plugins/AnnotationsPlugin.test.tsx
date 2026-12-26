@@ -812,6 +812,42 @@ describe('AnnotationsPlugin', () => {
         expect(screen.getByText('Error: Alerting error test!')).toBeVisible();
       });
     });
+
+    describe('avatar', () => {
+      const hoverAnnotationWithAvatar = async (avatarUrl: string) => {
+        setUp({
+          annotations: [
+            createDataFrame({
+              fields: [
+                { name: 'time', values: [minTime] },
+                { name: 'login', values: ['ada'] },
+                { name: 'text', values: ['Deploy finished'] },
+                { name: 'avatarUrl', values: [avatarUrl] },
+              ],
+            }),
+          ],
+        });
+        await userEvent.hover(screen.getByTestId(selectors.pages.Dashboard.Annotations.marker));
+        expect(screen.getByText('Deploy finished')).toBeVisible();
+      };
+
+      it('should render the avatar Grafana generates for the annotation author', async () => {
+        await hoverAnnotationWithAvatar('/avatar/46d229b033af06a191ff2267bca9ae56');
+        expect(screen.getByRole('img', { name: 'Annotation avatar' })).toHaveAttribute(
+          'src',
+          '/avatar/46d229b033af06a191ff2267bca9ae56'
+        );
+      });
+
+      it.each([
+        ['a same-origin path', '/logout'],
+        ['an absolute same-origin URL', `${window.location.origin}/logout`],
+        ['an https URL on the same host', `https://${window.location.host}/logout`],
+      ])('should not render an avatar pointing at %s', async (_label, avatarUrl) => {
+        await hoverAnnotationWithAvatar(avatarUrl);
+        expect(screen.queryByRole('img', { name: 'Annotation avatar' })).not.toBeInTheDocument();
+      });
+    });
   });
   describe('overrides', () => {
     afterEach(() => {
