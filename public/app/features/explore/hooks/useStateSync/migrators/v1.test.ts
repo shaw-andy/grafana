@@ -1,5 +1,6 @@
 import { DEFAULT_RANGE } from 'app/features/explore/state/constants';
 
+import { type ExploreURLV0 } from './v0';
 import { v1Migrator } from './v1';
 
 // Avoids errors caused by circular dependencies
@@ -108,6 +109,19 @@ describe('v1 migrator', () => {
   });
 
   describe('migrate', () => {
-    // TODO: implement
+    it('applies defaults to malformed v0 panes', () => {
+      const left = { datasource: 'Local', queries: [{ refId: 'A' }, null, 1], range: null };
+
+      expect(v1Migrator.migrate?.({ schemaVersion: 0, left } as unknown as ExploreURLV0)).toEqual({
+        schemaVersion: 1,
+        panes: {
+          ID: {
+            datasource: 'Local',
+            queries: [{ refId: 'A' }],
+            range: DEFAULT_RANGE,
+          },
+        },
+      });
+    });
   });
 });

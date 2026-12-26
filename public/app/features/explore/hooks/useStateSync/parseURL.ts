@@ -32,13 +32,17 @@ function getSchemaVersion(params: ExploreQueryParams): number {
     return 0;
   }
 
+  let version = 0;
   if (typeof params.schemaVersion === 'number') {
-    return params.schemaVersion;
+    version = params.schemaVersion;
+  } else if (typeof params.schemaVersion === 'string') {
+    version = Number.parseInt(params.schemaVersion, 10);
   }
 
-  if (typeof params.schemaVersion === 'string') {
-    return Number.parseInt(params.schemaVersion, 10);
+  if (!Number.isInteger(version) || version < 0) {
+    return 0;
   }
 
-  return 0;
+  // URLs may come from a newer Grafana version; parse them with the latest parser we know.
+  return Math.min(version, migrators.length - 1);
 }

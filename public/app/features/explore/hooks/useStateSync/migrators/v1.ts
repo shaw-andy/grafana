@@ -82,8 +82,8 @@ export const v1Migrator: MigrationHandler<ExploreURLV0, ExploreURLV1> = {
     return {
       schemaVersion: 1,
       panes: {
-        [generateExploreId()]: params.left,
-        ...(params.right && { [generateExploreId()]: params.right }),
+        [generateExploreId()]: applyDefaults(params.left),
+        ...(params.right && { [generateExploreId()]: applyDefaults(params.right) }),
       },
     };
   },
@@ -103,7 +103,10 @@ function applyDefaults(input: unknown): ExploreUrlState {
   return {
     ...DEFAULT_STATE,
     // queries
-    ...(hasKey('queries', input) && Array.isArray(input.queries) && { queries: input.queries }),
+    ...(hasKey('queries', input) &&
+      Array.isArray(input.queries) && {
+        queries: input.queries.filter((query) => !!query && typeof query === 'object' && !Array.isArray(query)),
+      }),
     // datasource
     ...(hasKey('datasource', input) && typeof input.datasource === 'string' && { datasource: input.datasource }),
     // panelsState
