@@ -104,12 +104,17 @@ export const updateTime = (config: {
     const absoluteRange: AbsoluteTimeRange = { from: range.from.valueOf(), to: range.to.valueOf() };
 
     // @deprecated - set because some internal plugins read the range this way; please use QueryEditorProps.range instead
-    getTimeSrv().init({
-      timepicker: {},
-      getTimezone: () => timeZone,
-      timeRangeUpdated(timeRange) {},
-      time: range.raw,
-    });
+    // TimeSrv also reads dashboard URL params, so a failure there must not stop Explore from updating its own range.
+    try {
+      getTimeSrv().init({
+        timepicker: {},
+        getTimezone: () => timeZone,
+        timeRangeUpdated(timeRange) {},
+        time: range.raw,
+      });
+    } catch (error) {
+      console.error(error);
+    }
     // After re-initializing TimeSrv we need to update the time range in Template service for interpolation
     // of __from and __to variables
     getTemplateSrv().updateTimeRange(range);

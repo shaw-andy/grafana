@@ -3,6 +3,7 @@ import { reducerTester } from 'test/core/redux/reducerTester';
 import { dateTime } from '@grafana/data';
 import { configureStore } from 'app/store/configureStore';
 import { type ExploreItemState } from 'app/types/explore';
+import { type StoreState } from 'app/types/store';
 
 import { createDefaultInitialState } from './testHelpers';
 import { changeRangeAction, timeReducer, updateTime } from './time';
@@ -31,6 +32,23 @@ describe('Explore item reducer', () => {
       expect(mockTemplateSrv.updateTimeRange).toBeCalledWith(state.explore.panes.left.range);
       expect(mockTimeSrv.init).toBeCalled();
       expect(mockTemplateSrv.updateTimeRange).toBeCalledWith(state.explore.panes.left.range);
+    });
+
+    it('still updates the Explore range when the time service fails to initialize', () => {
+      const error = new Error('Invalid interval string');
+      mockTemplateSrv.updateTimeRange.mockClear();
+      mockTimeSrv.init.mockImplementationOnce(() => {
+        throw error;
+      });
+      const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const { defaultInitialState } = createDefaultInitialState();
+      const { dispatch } = configureStore(defaultInitialState as unknown as Partial<StoreState>);
+
+      expect(() => dispatch(updateTime({ exploreId: 'left' }))).not.toThrow();
+      expect(mockTemplateSrv.updateTimeRange).toBeCalledWith(defaultInitialState.explore.panes.left.range);
+      expect(consoleError).toHaveBeenCalledWith(error);
+
+      consoleError.mockRestore();
     });
   });
 
