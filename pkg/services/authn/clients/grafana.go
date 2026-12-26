@@ -21,6 +21,8 @@ import (
 var _ authn.ProxyClient = new(Grafana)
 var _ authn.PasswordClient = new(Grafana)
 
+const missingUserSalt = "0000000000"
+
 func ProvideGrafana(cfg *setting.Cfg, userService user.Service, tracer trace.Tracer) *Grafana {
 	return &Grafana{cfg, userService, tracer}
 }
@@ -103,6 +105,9 @@ func (c *Grafana) AuthenticatePassword(ctx context.Context, r *authn.Request, us
 	usr, err := c.userService.GetByLoginWithPassword(ctx, &user.GetUserByLoginQuery{LoginOrEmail: username})
 	if err != nil {
 		if errors.Is(err, user.ErrUserNotFound) {
+			// Hash anyway so a missing user takes as long as a wrong password and
+			// response times do not reveal which accounts exist.
+			_ = comparePassword(password, missingUserSalt, "")
 			return nil, errIdentityNotFound.Errorf("no user found: %w", err)
 		}
 		return nil, err
