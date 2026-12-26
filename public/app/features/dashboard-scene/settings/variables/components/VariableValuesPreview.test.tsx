@@ -87,5 +87,21 @@ describe('VariableValuesPreview', () => {
         });
       });
     });
+
+    test('renders options whose properties are nested thousands of levels deep', async () => {
+      let nested: VariableValueOption['properties'] = { leaf: 'x' };
+      for (let i = 0; i < 20000; i++) {
+        nested = { n: nested };
+      }
+      const options: VariableValueOption[] = [
+        { label: 'Development', value: 'dev', properties: { region: 'eu', nested } },
+      ];
+      const { elements } = renderPreview({ options, staticOptions: [] });
+
+      const table = await elements.multiPropsPreviewTable();
+
+      const headerCells = within(table).getAllByRole('columnheader');
+      expect(headerCells.map((cell) => cell.textContent)).toEqual(['value', 'text', 'region']);
+    });
   });
 });

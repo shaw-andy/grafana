@@ -7,6 +7,7 @@ import {
   VariableOrigin,
 } from '@grafana/data';
 import { setTemplateSrv } from '@grafana/runtime';
+import { CustomVariable } from '@grafana/scenes';
 import { type DashboardLink } from '@grafana/schema';
 import { type ContextSrv } from 'app/core/services/context_srv';
 import { getTimeSrv, setTimeSrv, TimeSrv } from 'app/features/dashboard/services/TimeSrv';
@@ -18,6 +19,32 @@ import { createQueryVariableAdapter } from 'app/features/variables/query/adapter
 import { initTemplateSrv } from '../../../../../test/helpers/initTemplateSrv';
 import { updateConfig } from '../../../../core/config';
 import { getDataFrameVars, getPanelLinksVariableSuggestions, LinkSrv } from '../link_srv';
+
+function nestedJsonOption(depth: number): string {
+  let nested = '{"leaf":true}';
+  for (let i = 0; i < depth; i++) {
+    nested = `{"n":${nested}}`;
+  }
+  return `[{"value":"web","text":"web","nested":${nested}}]`;
+}
+
+function setCustomJsonVariable(query: string) {
+  const variable = new CustomVariable({ name: 'customServers', query, valuesFormat: 'json' });
+  setTemplateSrv(
+    initTemplateSrv('key', [
+      {
+        type: 'custom',
+        name: variable.state.name,
+        valuesFormat: 'json',
+        options: variable.transformJsonToOptions(query).map((option) => ({
+          text: option.label,
+          value: option.value,
+          properties: option.properties,
+        })),
+      },
+    ])
+  );
+}
 
 jest.mock('app/core/services/context_srv', () => ({
   appEvents: {
@@ -580,6 +607,40 @@ describe('linkSrv', () => {
           origin: VariableOrigin.BuiltIn,
         },
       ]);
+    });
+
+    it('then it should return suggestions when the first option is nested thousands of levels deep', () => {
+      setCustomJsonVariable(nestedJsonOption(20000));
+
+      const values = getPanelLinksVariableSuggestions().map((suggestion) => suggestion.value);
+
+      expect(values).toContain('customServers');
+      expect(values).toContain('customServers.nested');
+      expect(values).toContain(`${DataLinkBuiltInVars.includeVars}`);
+      expect(values).toContain(`${DataLinkBuiltInVars.keepTime}`);
+    });
+
+    it('then it should only suggest nested property paths up to five levels deep', () => {
+      setCustomJsonVariable(nestedJsonOption(2));
+
+      const values = getPanelLinksVariableSuggestions().map((suggestion) => suggestion.value);
+
+      expect(values).toContain('customServers.nested.n.n.leaf');
+      expect(values.filter((value) => value.startsWith('customServers.'))).toEqual([
+        'customServers.value',
+        'customServers.text',
+        'customServers.nested.n.n.leaf',
+        'customServers.nested.n.n',
+        'customServers.nested.n',
+        'customServers.nested',
+      ]);
+
+      setCustomJsonVariable(nestedJsonOption(10));
+
+      const deepValues = getPanelLinksVariableSuggestions().map((suggestion) => suggestion.value);
+
+      expect(deepValues).toContain('customServers.nested.n.n.n.n');
+      expect(deepValues).not.toContain('customServers.nested.n.n.n.n.n');
     });
   });
 });

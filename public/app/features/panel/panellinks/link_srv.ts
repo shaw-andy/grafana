@@ -1,4 +1,4 @@
-import { chain } from 'lodash';
+import { chain, isPlainObject } from 'lodash';
 
 import {
   type DataFrame,
@@ -80,27 +80,32 @@ const buildLabelPath = (label: string) => {
   return label.includes('.') || label.trim().includes(' ') ? `["${label}"]` : `.${label}`;
 };
 
+// Option properties come from user-authored JSON, so the walk must stay bounded regardless of its nesting.
+const MAX_PROPERTY_PATH_DEPTH = 5;
+
 const isRecordOrArray = (value: unknown): value is Record<string, unknown> | unknown[] =>
-  typeof value === 'object' && value !== null;
+  Array.isArray(value) || isPlainObject(value);
 
 const getVariableValueProperties = (variable: TypedVariableModel): string[] => {
-  if (!('options' in variable) || !variable.options?.[0]?.properties) {
+  const properties = 'options' in variable ? variable.options?.[0]?.properties : undefined;
+  if (!isRecordOrArray(properties)) {
     return [];
   }
 
-  function collectFieldPaths(properties: Record<string, unknown> | unknown[], currentPath: string) {
-    let paths: string[] = [];
+  const paths: string[] = [];
+
+  function collectFieldPaths(properties: Record<string, unknown> | unknown[], currentPath: string, depth: number) {
     for (const [field, value] of Object.entries(properties)) {
       const newPath = `${currentPath}.${field}`;
-      if (isRecordOrArray(value)) {
-        paths = [...paths, ...collectFieldPaths(value, newPath)];
+      if (depth < MAX_PROPERTY_PATH_DEPTH && isRecordOrArray(value)) {
+        collectFieldPaths(value, newPath, depth + 1);
       }
       paths.push(newPath);
     }
-    return paths;
   }
 
-  return collectFieldPaths(variable.options[0].properties, variable.name);
+  collectFieldPaths(properties, variable.name, 1);
+  return paths;
 };
 
 export const getPanelLinksVariableSuggestions = (): VariableSuggestion[] => [
