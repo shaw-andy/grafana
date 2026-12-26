@@ -1,4 +1,6 @@
-import { paramsWithMatcherAndState } from './prometheus';
+import { PromAlertingRuleState, type PromRuleGroupDTO, PromRuleType } from 'app/types/unified-alerting-dto';
+
+import { groupRulesByFileName, paramsWithMatcherAndState } from './prometheus';
 
 const matcher = [{ name: 'severity', isRegex: false, isEqual: true, value: 'critical' }];
 const matcherToJson = matcher.map((m) => JSON.stringify(m));
@@ -34,5 +36,52 @@ describe('paramsWithMatcherAndState method', () => {
       state: state,
       matcher: matchersToJson,
     });
+  });
+});
+
+describe('groupRulesByFileName', () => {
+  function ruleGroup(file: string, name: string): PromRuleGroupDTO {
+    return {
+      name,
+      file,
+      interval: 60,
+      rules: [
+        {
+          name: `${name}-rule`,
+          query: 'up == 0',
+          health: 'ok',
+          state: PromAlertingRuleState.Inactive,
+          type: PromRuleType.Alerting,
+          labels: {},
+          annotations: {},
+        },
+      ],
+    };
+  }
+
+  it('groups rule groups by file', () => {
+    const namespaces = groupRulesByFileName(
+      [ruleGroup('cpu-alerts', 'cpu'), ruleGroup('memory-alerts', 'memory'), ruleGroup('cpu-alerts', 'load')],
+      'prometheus'
+    );
+
+    expect(
+      namespaces.map(({ name, dataSourceName, groups }) => [name, dataSourceName, groups.map((g) => g.name)])
+    ).toEqual([
+      ['cpu-alerts', 'prometheus', ['cpu', 'load']],
+      ['memory-alerts', 'prometheus', ['memory']],
+    ]);
+  });
+
+  it.each(['constructor', 'toString', '__proto__'])('groups rule groups whose file is %s', (file) => {
+    const namespaces = groupRulesByFileName(
+      [ruleGroup('cpu-alerts', 'cpu'), ruleGroup(file, 'primary'), ruleGroup(file, 'secondary')],
+      'prometheus'
+    );
+
+    expect(namespaces.map(({ name, groups }) => [name, groups.map((g) => g.name)])).toEqual([
+      ['cpu-alerts', ['cpu']],
+      [file, ['primary', 'secondary']],
+    ]);
   });
 });

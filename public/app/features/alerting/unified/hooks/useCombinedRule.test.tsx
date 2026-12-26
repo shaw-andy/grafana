@@ -16,6 +16,7 @@ import {
 import { GRAFANA_RULES_SOURCE_NAME } from '../utils/datasource';
 
 import { useCombinedRule } from './useCombinedRule';
+import { useCombinedRules } from './useCombinedRuleNamespaces';
 
 const server = setupMswServer();
 
@@ -190,5 +191,127 @@ describe('useCombinedRule', () => {
       expect(screen.getByTestId('prom')).toHaveTextContent('no-prom');
       expect(screen.getByTestId('namespace')).toHaveTextContent('my\\/folder');
     });
+
+    it.each(['constructor', 'toString', '__proto__'] as const)(
+      'still loads the rule when its folder path is %s',
+      async (folderPath) => {
+        server.use(http.get('/api/ruler/grafana/api/v1/rule/:uid', () => HttpResponse.json(grafanaRulerRule)));
+        server.use(
+          http.get('/api/ruler/grafana/api/v1/rules/:namespace/:group', () => HttpResponse.json(grafanaRulerGroup))
+        );
+        server.use(
+          http.get('/api/folders/:uid', () => HttpResponse.json({ uid: grafanaRulerNamespace.uid, title: folderPath }))
+        );
+        server.use(
+          http.get('/api/prometheus/grafana/api/v1/rules', () =>
+            HttpResponse.json({
+              status: 'success',
+              data: {
+                groups: [
+                  {
+                    name: grafanaRulerGroupName,
+                    file: folderPath,
+                    folderUid: grafanaRulerNamespace.uid,
+                    interval: 60,
+                    rules: [
+                      mockGrafanaPromAlertingRule({
+                        uid: grafanaRulerRule.grafana_alert.uid,
+                        name: grafanaRulerRule.grafana_alert.title,
+                        folderUid: grafanaRulerNamespace.uid,
+                      }),
+                    ],
+                  },
+                ],
+              },
+            })
+          )
+        );
+
+        render(
+          <UseCombinedRuleTestComponent
+            ruleIdentifier={{
+              ruleSourceName: GRAFANA_RULES_SOURCE_NAME,
+              uid: grafanaRulerRule.grafana_alert.uid,
+            }}
+          />
+        );
+
+        await waitFor(() => {
+          expect(screen.getByTestId('loading')).toHaveTextContent('not-loading');
+        });
+
+        expect(screen.getByTestId('error')).toHaveTextContent('no-error');
+        expect(screen.getByTestId('result')).toHaveTextContent('has-result');
+        expect(screen.getByTestId('prom')).toHaveTextContent('has-prom');
+        expect(screen.getByTestId('namespace')).toHaveTextContent(folderPath);
+      }
+    );
+  });
+
+  describe('panel alert tab', () => {
+    const PanelRulesProbe = ({ dashboardUID }: { dashboardUID: string }) => {
+      const { loading, error, result } = useCombinedRules(dashboardUID, 1);
+      const names = (result ?? []).map((namespace) => namespace.name).join(',');
+
+      return (
+        <>
+          <div data-testid="panel-loading">{loading ? 'loading' : 'not-loading'}</div>
+          <div data-testid="panel-error">{error ? 'has-error' : 'no-error'}</div>
+          <div data-testid="panel-names">{names}</div>
+        </>
+      );
+    };
+
+    it.each(['constructor', 'toString', '__proto__'] as const)(
+      'lists rules whose folder path is %s',
+      async (folderPath) => {
+        server.use(
+          http.get('/api/ruler/grafana/api/v1/rules', () => HttpResponse.json({ [grafanaRulerNamespace.uid]: [] }))
+        );
+        server.use(
+          http.get('/api/prometheus/grafana/api/v1/rules', () =>
+            HttpResponse.json({
+              status: 'success',
+              data: {
+                groups: [
+                  {
+                    name: 'cpu',
+                    file: 'billing',
+                    folderUid: 'billing-uid',
+                    interval: 60,
+                    rules: [
+                      mockGrafanaPromAlertingRule({ name: 'Budget', uid: 'budget-rule', folderUid: 'billing-uid' }),
+                    ],
+                  },
+                  {
+                    name: grafanaRulerGroupName,
+                    file: folderPath,
+                    folderUid: grafanaRulerNamespace.uid,
+                    interval: 60,
+                    rules: [
+                      mockGrafanaPromAlertingRule({
+                        uid: grafanaRulerRule.grafana_alert.uid,
+                        name: grafanaRulerRule.grafana_alert.title,
+                        folderUid: grafanaRulerNamespace.uid,
+                      }),
+                    ],
+                  },
+                ],
+              },
+            })
+          )
+        );
+
+        render(<PanelRulesProbe dashboardUID="dash-with-alert" />);
+
+        await waitFor(() => {
+          expect(screen.getByTestId('panel-loading')).toHaveTextContent('not-loading');
+        });
+
+        expect(screen.getByTestId('panel-error')).toHaveTextContent('no-error');
+        expect(screen.getByTestId('panel-names')).toHaveTextContent('billing');
+        expect(screen.getByTestId('panel-names')).toHaveTextContent(folderPath);
+      }
+    );
   });
 });

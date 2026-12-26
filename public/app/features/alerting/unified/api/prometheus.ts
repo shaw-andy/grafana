@@ -111,20 +111,22 @@ export function normalizeRuleGroup(group: PromRuleGroupDTO): PromRuleGroupDTO {
 export const groupRulesByFileName = (groups: PromRuleGroupDTO[], dataSourceName: string) => {
   const normalizedGroups = groups.map(normalizeRuleGroup);
 
-  const nsMap: { [key: string]: RuleNamespace } = {};
+  // A Map keeps file names such as "constructor" or "__proto__" from colliding with Object.prototype
+  const nsMap = new Map<string, RuleNamespace>();
   normalizedGroups.forEach((group) => {
-    if (!nsMap[group.file]) {
-      nsMap[group.file] = {
+    const namespace = nsMap.get(group.file);
+    if (namespace) {
+      namespace.groups.push(group);
+    } else {
+      nsMap.set(group.file, {
         dataSourceName,
         name: group.file,
         groups: [group],
-      };
-    } else {
-      nsMap[group.file].groups.push(group);
+      });
     }
   });
 
-  return Object.values(nsMap);
+  return Array.from(nsMap.values());
 };
 
 export async function fetchRules(

@@ -4,13 +4,20 @@ import { Provider } from 'react-redux';
 import { AccessControlAction } from 'app/types/accessControl';
 import { type CombinedRuleGroup, type CombinedRuleNamespace } from 'app/types/unified-alerting';
 
-import { grantUserPermissions, mockUnifiedAlertingStore } from '../mocks';
+import {
+  grantUserPermissions,
+  mockPromAlertingRule,
+  mockPromRuleGroup,
+  mockPromRuleNamespace,
+  mockUnifiedAlertingStore,
+} from '../mocks';
 import { setupDataSources } from '../testSetup/datasources';
 import { GRAFANA_RULES_SOURCE_NAME } from '../utils/datasource';
 import { NO_GROUP_PREFIX } from '../utils/rules';
 
 import {
   MERGED_UNGROUPED_GROUP_NAME,
+  combineRulesNamespace,
   flattenGrafanaManagedRules,
   mergeUngroupedGrafanaRules,
   sortRulesByName,
@@ -70,6 +77,49 @@ describe('useCombinedRuleNamespaces', () => {
       groups: [],
     });
   });
+});
+
+describe('rules filed under an Object.prototype name', () => {
+  const prototypeFileNames = ['constructor', 'toString', '__proto__'] as const;
+
+  function promNamespace(name: string, ruleName: string) {
+    return mockPromRuleNamespace({
+      dataSourceName: GRAFANA_RULES_SOURCE_NAME,
+      name,
+      groups: [mockPromRuleGroup({ name: 'cpu', rules: [mockPromAlertingRule({ name: ruleName, uid: 'rule-1' })] })],
+    });
+  }
+
+  it.each(prototypeFileNames)('combineRulesNamespace keeps the %s namespace and an ordinary one', (prototypeFile) => {
+    const combined = combineRulesNamespace(
+      GRAFANA_RULES_SOURCE_NAME,
+      [promNamespace('billing', 'Budget'), promNamespace(prototypeFile, 'HighCPU')],
+      { billing: [{ name: 'cpu', interval: '1m', rules: [] }] }
+    );
+
+    expect(combined.find((namespace) => namespace.name === 'billing')?.groups[0]?.rules[0]?.name).toBe('Budget');
+    expect(combined.find((namespace) => namespace.name === prototypeFile)?.groups.map((group) => group.name)).toEqual([
+      'cpu',
+    ]);
+    expect(combined.find((namespace) => namespace.name === prototypeFile)?.groups[0]?.rules[0]?.name).toBe('HighCPU');
+  });
+
+  it.each(prototypeFileNames)(
+    'useCombinedRuleNamespaces keeps Grafana rules whose namespace is %s',
+    (prototypeFile) => {
+      const store = mockUnifiedAlertingStore({});
+      const wrapper = ({ children }: React.PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+
+      const { result } = renderHook(
+        () => useCombinedRuleNamespaces(GRAFANA_RULES_SOURCE_NAME, [promNamespace(prototypeFile, 'HighCPU')]),
+        { wrapper }
+      );
+
+      expect(result.current.find((namespace) => namespace.name === prototypeFile)?.groups[0]?.rules[0]?.name).toBe(
+        'HighCPU'
+      );
+    }
+  );
 });
 
 describe('flattenGrafanaManagedRules', () => {
