@@ -27,7 +27,7 @@ jobs:
       next_version: ${{ steps.versions.outputs.next_version }}
       release_branch: ${{ steps.versions.outputs.release_branch }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
       # Derive everything from main's current version. main sits at the next minor's
@@ -61,15 +61,16 @@ jobs:
       # unless the token has workflows:write. grafana-writer is the only app installed with
       # that scope; commits go through the Git Data API via planetscale/ghcommit-action so
       # they're auto-signed under grafana-writer[bot]'s identity.
+      # Every action in this job runs while the writer token exists, so all of them must be
+      # pinned to a commit SHA, and only the steps that write to the repo get the token.
       - name: Get GitHub App token (writer)
         id: get-writer-app-token
         uses: grafana/shared-workflows/actions/create-github-app-token@46f48da11e78ebdba7a8747ae456b11062fac83e # create-github-app-token/v0.3.1
         with:
           github_app: grafana-writer
           permission_set: release-writer-main
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          token: ${{ steps.get-writer-app-token.outputs.token }}
           persist-credentials: false
       - name: Update package.json versions
         uses: ./pkg/build/actions/bump-version
@@ -124,9 +125,8 @@ jobs:
         with:
           github_app: grafana-writer
           permission_set: release-writer-main
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          token: ${{ steps.get-writer-app-token.outputs.token }}
           persist-credentials: false
       - name: Update package.json versions
         uses: ./pkg/build/actions/bump-version
