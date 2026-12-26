@@ -153,5 +153,32 @@ describe('data source actions', () => {
         expect(getDataSourceInstanceListMock).toHaveBeenCalledWith({ metrics: true, variables: false });
       });
     });
+
+    describe('and the regex repeats a quantified group', () => {
+      it('then the regex is refused before it is matched against data source names', async () => {
+        const meta = getMockPlugin({ name: 'mock-data-name', id: 'mock-data-id' });
+        const sources: DataSourceInstanceListItem[] = [toListItem(`${'a'.repeat(27)}!`, meta)];
+        const { datasource, dependencies } = getTestContext({
+          sources,
+          query: 'mock-data-id',
+          regex: '/(a+)+$/',
+        });
+
+        await expect(
+          reduxTester<RootReducerType>()
+            .givenRootReducer(getRootReducer())
+            .whenActionIsDispatched(
+              toKeyedAction(
+                'key',
+                addVariable(toVariablePayload(datasource, { global: false, index: 0, model: datasource }))
+              )
+            )
+            .whenAsyncActionIsDispatched(
+              updateDataSourceVariableOptions(toKeyedVariableIdentifier(datasource), dependencies),
+              true
+            )
+        ).rejects.toThrow('is not a supported regular expression');
+      });
+    });
   });
 });

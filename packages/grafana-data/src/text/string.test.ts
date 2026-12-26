@@ -38,6 +38,42 @@ describe('stringToJsRegex', () => {
   ])('throws on %p, which the /pattern/flags matcher does not accept', (input, message) => {
     expect(() => stringToJsRegex(input)).toThrow(message);
   });
+
+  it.each([
+    '/(a+)+$/',
+    '/(a*)*$/',
+    '/(?:a+)+$/',
+    '/((a+))+$/',
+    '/(?<name>\\w+)+$/',
+    '/(a|aa)*$/',
+    '/(a+){25}$/',
+    '/(a?){50}$/',
+    '/((ab)*)+$/',
+    '(a+)+',
+  ])('refuses %p, whose repeated group backtracks exponentially', (input) => {
+    expect(() => stringToJsRegex(input)).toThrow('is not a supported regular expression');
+  });
+
+  it('refuses a nested repetition before matching a long near-match', () => {
+    const nearMatch = `${'a'.repeat(190)}!`;
+    const started = performance.now();
+
+    expect(() => stringToJsRegex('/(a+)+$/').exec(nearMatch)).toThrow('is not a supported regular expression');
+    expect(performance.now() - started).toBeLessThan(400);
+  });
+
+  it.each([
+    '/^(?!test-).*/',
+    '/.*instance="(?<text>[^"]+)".*/',
+    '/^(\\d{1,3}\\.){3}\\d{1,3}$/',
+    '/(?:abc)+/',
+    '/(a+)?b/',
+    '/[(a+)+]/',
+    '/\\(a+\\)+/',
+    '/(dev|prod)-.*/g',
+  ])('accepts %p', (input) => {
+    expect(() => stringToJsRegex(input)).not.toThrow();
+  });
 });
 
 describe('stringToMs', () => {
