@@ -210,6 +210,24 @@ describe('timeSrv', () => {
         expect(time.to.valueOf()).toEqual(1410337650000);
       });
 
+      it.each([
+        ['1410337645000', 'not-an-interval'],
+        ['1410337645000', '0'],
+        ['1410337645000', 'Infinity'],
+        ['not-a-time', '10s'],
+      ])('keeps the model time range for time=%s and time.window=%s', (time, timeWindow) => {
+        locationService.push(`/d/id?time=${time}&time.window=${timeWindow}`);
+
+        timeSrv = new TimeSrv(new ContextSrvStub());
+
+        timeSrv.init(_dashboard);
+        const range = timeSrv.timeRange();
+        expect(range.raw.from).toBe('now-6h');
+        expect(range.raw.to).toBe('now');
+        expect(Number.isFinite(range.from.valueOf())).toBe(true);
+        expect(Number.isFinite(range.to.valueOf())).toBe(true);
+      });
+
       it('does not correct inverted from/to dates in ms', () => {
         locationService.push('/d/id?from=1621436828909&to=1621436818909');
 

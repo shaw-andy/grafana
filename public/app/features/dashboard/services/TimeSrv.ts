@@ -130,7 +130,7 @@ export class TimeSrv {
     return null;
   }
 
-  private getTimeWindow(time: string, timeWindow: string) {
+  private getTimeWindow(time: string, timeWindow: string): RawTimeRange | undefined {
     const valueTime = parseInt(time, 10);
     let timeWindowMs;
 
@@ -138,13 +138,21 @@ export class TimeSrv {
       // when time window specified in ms
       timeWindowMs = parseInt(timeWindow, 10);
     } else {
-      timeWindowMs = rangeUtil.intervalToMs(timeWindow);
+      try {
+        timeWindowMs = rangeUtil.intervalToMs(timeWindow);
+      } catch {
+        return undefined;
+      }
     }
 
-    return {
-      from: toUtc(valueTime - timeWindowMs / 2),
-      to: toUtc(valueTime + timeWindowMs / 2),
-    };
+    const from = toUtc(valueTime - timeWindowMs / 2);
+    const to = toUtc(valueTime + timeWindowMs / 2);
+
+    if (!from.isValid() || !to.isValid()) {
+      return undefined;
+    }
+
+    return { from, to };
   }
 
   private initTimeFromUrl() {
@@ -155,7 +163,7 @@ export class TimeSrv {
     const params = locationService.getSearch();
 
     if (params.get('time') && params.get('time.window')) {
-      this.time = this.getTimeWindow(params.get('time')!, params.get('time.window')!);
+      this.time = this.getTimeWindow(params.get('time')!, params.get('time.window')!) ?? this.time;
     }
 
     const timeZone = this.timeModel?.getTimezone();
