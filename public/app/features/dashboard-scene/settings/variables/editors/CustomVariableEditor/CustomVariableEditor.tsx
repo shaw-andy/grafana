@@ -5,6 +5,7 @@ import { type CustomVariableModel, shallowCompare } from '@grafana/data';
 import { type CustomVariable } from '@grafana/scenes';
 
 import { CustomVariableForm } from '../../components/CustomVariableForm';
+import { exceedsPropertyDepth, MAX_PROPERTY_DEPTH } from '../../components/VariableValuesPreview';
 
 interface CustomVariableEditorProps {
   variable: CustomVariable;
@@ -131,6 +132,13 @@ const validateJsonQuery = (query: string): Error | undefined => {
     if (errorIndex !== -1) {
       throw new Error(
         `All objects must have the same set of properties. The object at index ${errorIndex} does not match the expected properties`
+      );
+    }
+
+    errorIndex = options.findIndex((o) => exceedsPropertyDepth(o));
+    if (errorIndex !== -1) {
+      throw new Error(
+        `Objects cannot be nested more than ${MAX_PROPERTY_DEPTH} levels deep. The object at index ${errorIndex} is nested too deeply`
       );
     }
 
