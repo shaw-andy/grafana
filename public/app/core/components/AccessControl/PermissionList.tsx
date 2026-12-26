@@ -17,29 +17,32 @@ interface Props {
 
 export const PermissionList = ({ title, items, compareKey, permissionLevels, canSet, onRemove, onChange }: Props) => {
   const computed = useMemo(() => {
-    const keep: { [key: string]: ResourcePermission } = {};
+    // Keys are user-controlled (logins, team names), so a Map is used to avoid collisions with
+    // Object.prototype properties such as __proto__ or constructor.
+    const keep = new Map<string, ResourcePermission>();
     for (let item of items) {
       const key = item[compareKey]!;
-      if (!keep[key]) {
-        keep[key] = item;
+      const kept = keep.get(key);
+      if (!kept) {
+        keep.set(key, item);
         continue;
       }
 
-      if (item.actions.length > keep[key].actions.length) {
-        keep[key] = item;
+      if (item.actions.length > kept.actions.length) {
+        keep.set(key, item);
         continue;
       }
 
       // Determine which permission to keep for display
       // If the same permission has been applied more than once (i.e. one copy is ready kept)
-      if (item.actions.length === keep[key].actions.length) {
+      if (item.actions.length === kept.actions.length) {
         // replace the kept permission if it is managed and this item is not (i.e. it is inherited or provisioned)
-        if (keep[key].isManaged && !item.isManaged) {
-          keep[key] = item;
+        if (kept.isManaged && !item.isManaged) {
+          keep.set(key, item);
         }
       }
     }
-    return Object.keys(keep).map((k) => keep[k]);
+    return Array.from(keep.values());
   }, [items, compareKey]);
 
   if (computed.length === 0) {
