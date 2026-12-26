@@ -3,7 +3,17 @@ import { render, fireEvent } from '@testing-library/react';
 import { selectors } from '@grafana/e2e-selectors';
 import { CustomVariable } from '@grafana/scenes';
 
+import { MAX_PROPERTY_DEPTH } from '../../components/VariableValuesPreview';
+
 import { CustomVariableEditor } from './CustomVariableEditor';
+
+function nestedJson(depth: number, wrap: (inner: string) => string): string {
+  let nested = '"x"';
+  for (let i = 0; i < depth; i++) {
+    nested = wrap(nested);
+  }
+  return nested;
+}
 
 function setup(options: Partial<ConstructorParameters<typeof CustomVariable>[0]> = {}) {
   return {
@@ -177,6 +187,45 @@ describe('CustomVariableEditor', () => {
           actions.updateValuesInput('[]');
 
           expect(variable.state.query).toBe('[]');
+          expect(onRunQuery).toHaveBeenCalled();
+        });
+      });
+
+      describe.each([
+        ['objects', nestedJson(MAX_PROPERTY_DEPTH, (inner) => `{"level":${inner}}`)],
+        ['arrays', nestedJson(MAX_PROPERTY_DEPTH, (inner) => `[${inner}]`)],
+        ['objects many levels', nestedJson(20000, (inner) => `{"level":${inner}}`)],
+      ])('if the value has properties with %s nested too deeply', (_, nested) => {
+        it('should display a validation error message and neither update the query in the variable state nor call the onRunQuery callback', () => {
+          const { variable, onRunQuery } = setup({ valuesFormat: 'json', query: initialJsonQuery });
+
+          const { actions, getByRole } = renderEditor(
+            <CustomVariableEditor variable={variable} onRunQuery={onRunQuery} />
+          );
+
+          actions.updateValuesInput(`[{"value":"a","text":"A","aws":"a"},{"value":"b","text":"B","aws":${nested}}]`);
+
+          expect(getByRole('alert')).toHaveTextContent(
+            `Objects cannot be nested more than ${MAX_PROPERTY_DEPTH} levels deep. The object at index 1 is nested too deeply`
+          );
+          expect(variable.state.query).toBe(initialJsonQuery);
+          expect(onRunQuery).not.toHaveBeenCalled();
+        });
+      });
+
+      describe('if the value has properties nested up to the supported depth', () => {
+        it('should update the query in the variable state and call the onRunQuery callback', () => {
+          const { variable, onRunQuery } = setup({ valuesFormat: 'json', query: initialJsonQuery });
+          const query = `[{"value":"a","aws":${nestedJson(MAX_PROPERTY_DEPTH - 1, (inner) => `{"level":${inner}}`)}}]`;
+
+          const { actions, queryByRole } = renderEditor(
+            <CustomVariableEditor variable={variable} onRunQuery={onRunQuery} />
+          );
+
+          actions.updateValuesInput(query);
+
+          expect(queryByRole('alert')).not.toBeInTheDocument();
+          expect(variable.state.query).toBe(query);
           expect(onRunQuery).toHaveBeenCalled();
         });
       });

@@ -30,8 +30,46 @@ export const useGetAllVariableOptions = (
   };
 };
 
-function flattenProperties(properties?: VariableValueOptionProperties, path = ''): Record<string, string> {
-  if (properties === undefined) {
+// Option properties come from user-authored JSON, so nesting must stay bounded to keep
+// recursive walks over them from exhausting the call stack.
+export const MAX_PROPERTY_DEPTH = 10;
+
+function isTraversable(value: unknown): value is object {
+  if (Array.isArray(value)) {
+    return true;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function exceedsPropertyDepth(value: unknown, maxDepth = MAX_PROPERTY_DEPTH): boolean {
+  const pending: Array<[unknown, number]> = [[value, 1]];
+
+  while (pending.length > 0) {
+    const entry = pending.pop();
+    if (!entry) {
+      break;
+    }
+    const [current, depth] = entry;
+    if (!isTraversable(current)) {
+      continue;
+    }
+    if (depth > maxDepth) {
+      return true;
+    }
+    for (const child of Object.values(current)) {
+      pending.push([child, depth + 1]);
+    }
+  }
+
+  return false;
+}
+
+function flattenProperties(properties?: VariableValueOptionProperties, path = '', depth = 1): Record<string, string> {
+  if (!isTraversable(properties)) {
     return {};
   }
 
@@ -41,7 +79,9 @@ function flattenProperties(properties?: VariableValueOptionProperties, path = ''
     const newPath = path ? `${path}.${key}` : key;
 
     if (typeof value === 'object' && value !== null) {
-      Object.assign(result, flattenProperties(value, newPath));
+      if (depth < MAX_PROPERTY_DEPTH) {
+        Object.assign(result, flattenProperties(value, newPath, depth + 1));
+      }
     } else {
       result[sanitizeKey(newPath)] = value; // see https://github.com/TanStack/table/issues/1671
     }
