@@ -388,11 +388,16 @@
         "max": 10,
         "min": 3,
         "type": "ngram"
+      },
+      "ngram_input_truncate": {
+        "length": 256,
+        "type": "truncate_token"
       }
     },
     "analyzers": {
       "title_analyzer": {
         "token_filters": [
+          "ngram_input_truncate",
           "ngram_filter",
           "to_lower",
           "unique"

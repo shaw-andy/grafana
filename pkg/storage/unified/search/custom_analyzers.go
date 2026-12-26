@@ -4,6 +4,7 @@ import (
 	"github.com/blevesearch/bleve/v2/analysis/analyzer/custom"
 	"github.com/blevesearch/bleve/v2/analysis/token/lowercase"
 	"github.com/blevesearch/bleve/v2/analysis/token/ngram"
+	"github.com/blevesearch/bleve/v2/analysis/token/truncate"
 	"github.com/blevesearch/bleve/v2/analysis/token/unique"
 	"github.com/blevesearch/bleve/v2/analysis/tokenizer/whitespace"
 	"github.com/blevesearch/bleve/v2/mapping"
@@ -13,12 +14,26 @@ const TITLE_ANALYZER = "title_analyzer"
 const NGRAM_MIN_TOKEN = 3.0
 const tokenFilterName = "ngram_filter"
 
+// The ngram filter emits about eight grams per rune of each token, so a
+// token is truncated first to keep one word (indexed or queried) from
+// expanding without bound.
+const ngramMaxInputRunes = 256.0
+const truncateFilterName = "ngram_input_truncate"
+
 func RegisterCustomAnalyzers(mapper *mapping.IndexMappingImpl) error {
 	return registerTitleAnalyzer(mapper)
 }
 
 // The registerTitleAnalyzer function defines a custom analyzer using full n-gram tokenization
 func registerTitleAnalyzer(mapper *mapping.IndexMappingImpl) error {
+	err := mapper.AddCustomTokenFilter(truncateFilterName, map[string]interface{}{
+		"type":   truncate.Name,
+		"length": ngramMaxInputRunes,
+	})
+	if err != nil {
+		return err
+	}
+
 	// The ngram tokenFilter will create additional grams in the middle of each token.
 	// For example, the token "hello" will be tokenized into "hel", "hell", "hello", "ell", "ello", "llo".
 	tokenFilter := map[string]interface{}{
@@ -26,7 +41,7 @@ func registerTitleAnalyzer(mapper *mapping.IndexMappingImpl) error {
 		"min":  NGRAM_MIN_TOKEN,
 		"max":  10.0,
 	}
-	err := mapper.AddCustomTokenFilter(tokenFilterName, tokenFilter)
+	err = mapper.AddCustomTokenFilter(tokenFilterName, tokenFilter)
 	if err != nil {
 		return err
 	}
@@ -35,7 +50,7 @@ func registerTitleAnalyzer(mapper *mapping.IndexMappingImpl) error {
 	ngramAnalyzer := map[string]interface{}{
 		"type":          custom.Name,
 		"tokenizer":     whitespace.Name,
-		"token_filters": []string{tokenFilterName, lowercase.Name, unique.Name},
+		"token_filters": []string{truncateFilterName, tokenFilterName, lowercase.Name, unique.Name},
 		//"char_filters":  //TODO IF NEEDED
 	}
 

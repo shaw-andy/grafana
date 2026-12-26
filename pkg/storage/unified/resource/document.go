@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -176,8 +177,36 @@ type IndexableDocument struct {
 	DeletedRV *string `json:"deleted_rv,omitempty"`
 }
 
+// Some kinds accept titles up to the API request body limit, and indexing a
+// value costs far more than its size: every byte of a term adds a node to the
+// segment's term dictionary, and the n-gram filter emits several tokens per
+// character. These caps keep the cost of one document bounded.
+const (
+	// MaxIndexedTitleBytes is above the dashboard admission title limit and the
+	// legacy SQL title columns, so titles those paths accept are never cut.
+	MaxIndexedTitleBytes = 8 * 1024
+	// MaxNgramInputBytes caps how much of a value is copied into an n-gram field.
+	MaxNgramInputBytes = 1024
+)
+
+// TruncateUTF8 returns at most maxBytes of s, without splitting a rune.
+func TruncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func (m *IndexableDocument) UpdateCopyFields() *IndexableDocument {
-	m.TitleNgram = m.Title
+	m.Title = TruncateUTF8(m.Title, MaxIndexedTitleBytes)
+	m.TitleNgram = TruncateUTF8(m.Title, MaxNgramInputBytes)
 	m.TitlePhrase = strings.ToLower(m.Title) // Lowercase for case-insensitive sorting ?? in the analyzer?
 	if m.RV > 0 {
 		m.RVString = strconv.FormatInt(m.RV, 10)

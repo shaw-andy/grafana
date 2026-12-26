@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -450,5 +451,36 @@ func TestStandardDocumentBuilder_Timestamps(t *testing.T) {
 		doc := build(t, `{"name": "nb1", "annotations": {"grafana.app/updatedTimestamp": "yesterday"}}`)
 		assert.Zero(t, doc.Updated)
 		assert.Equal(t, "Checkout latency", doc.Title, "the rest of the document should still be built")
+	})
+}
+
+func TestUpdateCopyFieldsCapsTitle(t *testing.T) {
+	t.Run("short titles are copied whole", func(t *testing.T) {
+		doc := (&IndexableDocument{Title: "Checkout Latency"}).UpdateCopyFields()
+		assert.Equal(t, "Checkout Latency", doc.Title)
+		assert.Equal(t, "checkout latency", doc.TitlePhrase)
+		assert.Equal(t, "Checkout Latency", doc.TitleNgram)
+	})
+
+	t.Run("titles beyond the ngram cap are only cut in the ngram copy", func(t *testing.T) {
+		title := strings.Repeat("a", 2*MaxNgramInputBytes)
+		doc := (&IndexableDocument{Title: title}).UpdateCopyFields()
+		assert.Equal(t, title, doc.Title)
+		assert.Equal(t, title, doc.TitlePhrase)
+		assert.Equal(t, title[:MaxNgramInputBytes], doc.TitleNgram)
+	})
+
+	t.Run("titles beyond the indexed cap are cut everywhere", func(t *testing.T) {
+		title := strings.Repeat("a", 2*MaxIndexedTitleBytes)
+		doc := (&IndexableDocument{Title: title}).UpdateCopyFields()
+		assert.Equal(t, title[:MaxIndexedTitleBytes], doc.Title)
+		assert.Equal(t, title[:MaxIndexedTitleBytes], doc.TitlePhrase)
+		assert.Equal(t, title[:MaxNgramInputBytes], doc.TitleNgram)
+	})
+
+	t.Run("the cut never splits a rune", func(t *testing.T) {
+		title := "a" + strings.Repeat("é", MaxNgramInputBytes)
+		doc := (&IndexableDocument{Title: title}).UpdateCopyFields()
+		assert.Equal(t, "a"+strings.Repeat("é", MaxNgramInputBytes/2-1), doc.TitleNgram)
 	})
 }

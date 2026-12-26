@@ -536,9 +536,47 @@ func populateFieldVariants(doc *resource.IndexableDocument, variants []fieldVari
 			}
 		}
 		if v.ngram != "" {
-			doc.Fields[v.ngram] = value
+			doc.Fields[v.ngram] = truncateNgramValue(value)
 		}
 	}
+}
+
+// truncateNgramValue caps a string or a list of strings at
+// resource.MaxNgramInputBytes in total, so the elements of an array share one
+// budget rather than each getting their own.
+func truncateNgramValue(value any) any {
+	budget := resource.MaxNgramInputBytes
+	take := func(s string) string {
+		s = resource.TruncateUTF8(s, budget)
+		budget -= len(s)
+		return s
+	}
+	switch v := value.(type) {
+	case string:
+		return take(v)
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, s := range v {
+			if budget <= 0 {
+				break
+			}
+			out = append(out, take(s))
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(v))
+		for _, e := range v {
+			if budget <= 0 {
+				break
+			}
+			if s, ok := e.(string); ok {
+				e = take(s)
+			}
+			out = append(out, e)
+		}
+		return out
+	}
+	return value
 }
 
 // lowerStrings lowercases a string or a list of strings, keeping the shape: an
