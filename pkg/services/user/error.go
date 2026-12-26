@@ -22,6 +22,9 @@ var (
 	ErrEmptyUsernameAndEmail = errutil.BadRequest(
 		"user.empty-username-and-email", errutil.WithPublicMessage("Need to specify either username or email"),
 	)
+	ErrReservedLogin = errutil.BadRequest(
+		"user.reserved-login", errutil.WithPublicMessage("This username is reserved and cannot be used"),
+	)
 	ErrPasswordMissmatch    = errutil.BadRequest("user.password-missmatch", errutil.WithPublicMessage("Invalid old password"))
 	ErrNewPasswordSameAsOld = errutil.BadRequest("user.password-same-as-old", errutil.WithPublicMessage("New password can't be the same as the old one."))
 )

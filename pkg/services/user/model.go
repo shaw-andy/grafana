@@ -1,6 +1,7 @@
 package user
 
 import (
+	"strings"
 	"time"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
@@ -13,6 +14,16 @@ const (
 	EmailUpdateAction UpdateEmailActionType = "email-update"
 	LoginUpdateAction UpdateEmailActionType = "login-update"
 )
+
+// IsReservedLogin reports whether login, once lowercased, matches a property inherited by every
+// JavaScript object. Clients key lookups by login, so such names would resolve to Object.prototype.
+func IsReservedLogin(login string) bool {
+	switch strings.ToLower(login) {
+	case "__proto__", "constructor":
+		return true
+	}
+	return false
+}
 
 type User struct {
 	ID            int64  `xorm:"pk autoincr 'id'"`

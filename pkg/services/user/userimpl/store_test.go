@@ -1064,6 +1064,21 @@ func TestIntegrationUserUpdate(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "Renamed", result.Name)
 	})
+
+	for _, login := range []string{"__proto__", "constructor", "__PROTO__", "Constructor"} {
+		t.Run("Testing DB - update to reserved login "+login+" is rejected", func(t *testing.T) {
+			err := userStore.Update(context.Background(), &user.UpdateUserCommand{
+				Login:  login,
+				Email:  "USER2@test.com",
+				UserID: users[2].ID,
+			})
+			require.ErrorIs(t, err, user.ErrReservedLogin)
+
+			result, err := userStore.GetByID(context.Background(), users[2].ID)
+			require.NoError(t, err)
+			require.Equal(t, "loginuser2", result.Login)
+		})
+	}
 }
 
 func createFiveTestUsers(t *testing.T, svc user.Service, fn func(i int) *user.CreateUserCommand) []*user.User {
