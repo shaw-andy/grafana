@@ -2,6 +2,7 @@ package cloudwatch
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -13,12 +14,29 @@ import (
 	"github.com/grafana/grafana/pkg/tsdb/cloudwatch/utils"
 )
 
+const (
+	defaultMetricDataPageLimit = 500
+	// GetMetricData paginates after this many data points when MaxDatapoints is not set on the request.
+	maxDataPointsPerMetricDataPage = 100800
+)
+
 func (ds *DataSource) executeRequest(ctx context.Context, client models.CWClient,
 	metricDataInput *cloudwatch.GetMetricDataInput) ([]*cloudwatch.GetMetricDataOutput, error) {
 	mdo := make([]*cloudwatch.GetMetricDataOutput, 0)
 
+	pageLimit := ds.Settings.GrafanaSettings.ListMetricsPageLimit
+	if pageLimit <= 0 {
+		pageLimit = defaultMetricDataPageLimit
+	}
+	maxDataPoints := pageLimit * maxDataPointsPerMetricDataPage
+	dataPoints := 0
+	seenTokens := make(map[string]struct{})
+
 	nextToken := ""
 	for {
+		if err := ctx.Err(); err != nil {
+			return mdo, err
+		}
 		if nextToken != "" {
 			metricDataInput.NextToken = aws.String(nextToken)
 		}
@@ -32,13 +50,33 @@ func (ds *DataSource) executeRequest(ctx context.Context, client models.CWClient
 			return mdo, backend.DownstreamError(err)
 		}
 
+		dataPoints += metricDataPointCount(resp)
+		if dataPoints > maxDataPoints {
+			return mdo, backend.DownstreamError(fmt.Errorf("GetMetricData returned more than %d data points", maxDataPoints))
+		}
+
 		mdo = append(mdo, resp)
 		utils.QueriesTotalCounter.WithLabelValues(utils.GetMetricDataLabel).Add(float64(len(metricDataInput.MetricDataQueries)))
 		if resp.NextToken == nil || *resp.NextToken == "" {
 			break
 		}
+		if len(mdo) >= pageLimit {
+			return mdo, backend.DownstreamError(fmt.Errorf("GetMetricData returned more than %d pages, narrow the time range or the number of queried metrics", pageLimit))
+		}
+		if _, seen := seenTokens[*resp.NextToken]; seen {
+			return mdo, backend.DownstreamError(fmt.Errorf("GetMetricData returned a repeated next token"))
+		}
 		nextToken = *resp.NextToken
+		seenTokens[nextToken] = struct{}{}
 	}
 
 	return mdo, nil
+}
+
+func metricDataPointCount(resp *cloudwatch.GetMetricDataOutput) int {
+	count := 0
+	for _, result := range resp.MetricDataResults {
+		count += max(len(result.Values), len(result.Timestamps))
+	}
+	return count
 }
