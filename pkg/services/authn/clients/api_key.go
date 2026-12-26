@@ -132,15 +132,18 @@ func (s *APIKey) getFromTokenLegacy(ctx context.Context, token string) (*apikey.
 	keyQuery := apikey.GetByNameQuery{KeyName: decoded.Name, OrgID: decoded.OrgId}
 	key, err := s.apiKeyService.GetApiKeyByName(ctx, &keyQuery)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, apikey.ErrInvalid) {
+			return nil, err
+		}
+		// An unknown name must be indistinguishable from a wrong secret, in both
+		// the returned error and the time spent hashing, or callers can probe
+		// which token names exist in an organization.
+		_, _ = apikeygen.IsValid(decoded, "")
+		return nil, satokengen.ErrInvalidApiKey
 	}
 
-	// validate api key
 	isValid, err := apikeygen.IsValid(decoded, key.Key)
-	if err != nil {
-		return nil, err
-	}
-	if !isValid {
+	if err != nil || !isValid {
 		return nil, satokengen.ErrInvalidApiKey
 	}
 

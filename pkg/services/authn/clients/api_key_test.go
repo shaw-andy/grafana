@@ -3,6 +3,8 @@ package clients
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -10,8 +12,10 @@ import (
 
 	claims "github.com/grafana/authlib/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apiserver/pkg/endpoints/request"
 
+	"github.com/grafana/grafana/pkg/components/apikeygen"
 	"github.com/grafana/grafana/pkg/components/satokengen"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/services/apikey"
@@ -122,6 +126,50 @@ func TestAPIKey_Authenticate(t *testing.T) {
 			assert.Equal(t, tt.req.OrgID, tt.expectedIdentity.OrgID, "the request organization should match the identity's one")
 		})
 	}
+}
+
+func TestAPIKey_AuthenticateLegacyKey(t *testing.T) {
+	const keyName = "deploy"
+	stored, err := apikeygen.New(1, keyName)
+	require.NoError(t, err)
+	storedKey := &apikey.APIKey{ID: 1, OrgID: 1, Name: keyName, Key: stored.HashedKey, ServiceAccountId: new(int64(1))}
+
+	bearer := func(name, key string) *authn.Request {
+		payload, err := json.Marshal(apikeygen.ApiKeyJson{OrgId: 1, Name: name, Key: key})
+		require.NoError(t, err)
+		return &authn.Request{HTTPRequest: &http.Request{Header: map[string][]string{
+			"Authorization": {"Bearer " + base64.StdEncoding.EncodeToString(payload)},
+		}}}
+	}
+
+	t.Run("should authenticate a valid legacy key", func(t *testing.T) {
+		c := ProvideAPIKey(&apikeytest.Service{ExpectedAPIKey: storedKey}, tracing.InitializeTracerForTest())
+		identity, err := c.Authenticate(context.Background(), &authn.Request{HTTPRequest: &http.Request{Header: map[string][]string{
+			"Authorization": {"Bearer " + stored.ClientSecret},
+		}}})
+		require.NoError(t, err)
+		assert.Equal(t, "1", identity.ID)
+	})
+
+	t.Run("should return the same error for an unknown name and a wrong secret", func(t *testing.T) {
+		unknown := ProvideAPIKey(&apikeytest.Service{ExpectedError: apikey.ErrInvalid}, tracing.InitializeTracerForTest())
+		_, unknownErr := unknown.Authenticate(context.Background(), bearer("unknown", "placeholder"))
+
+		known := ProvideAPIKey(&apikeytest.Service{ExpectedAPIKey: storedKey}, tracing.InitializeTracerForTest())
+		_, wrongSecretErr := known.Authenticate(context.Background(), bearer(keyName, "placeholder"))
+
+		assert.ErrorIs(t, unknownErr, errAPIKeyInvalid)
+		assert.ErrorIs(t, wrongSecretErr, errAPIKeyInvalid)
+		assert.Equal(t, wrongSecretErr.Error(), unknownErr.Error())
+	})
+
+	t.Run("should return store failures unchanged", func(t *testing.T) {
+		storeErr := errors.New("database unavailable")
+		c := ProvideAPIKey(&apikeytest.Service{ExpectedError: storeErr}, tracing.InitializeTracerForTest())
+		_, err := c.Authenticate(context.Background(), bearer(keyName, "placeholder"))
+		assert.ErrorIs(t, err, storeErr)
+		assert.NotErrorIs(t, err, errAPIKeyInvalid)
+	})
 }
 
 func TestAPIKey_Test(t *testing.T) {
