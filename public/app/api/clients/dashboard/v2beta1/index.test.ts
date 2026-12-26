@@ -71,24 +71,27 @@ describe('dashboardAPIv2beta1 variable name in the request path', () => {
     server.events.removeListener('request:start', onRequest);
   });
 
-  async function requestVariable(operation: (typeof operations)[number], name: string) {
+  /** Returns the request error, if any. */
+  async function requestVariable(operation: (typeof operations)[number], name: string): Promise<unknown> {
     const store = createTestStore();
+    const { endpoints } = dashboardAPIv2beta1;
     const variable: Variable = { metadata: {}, spec: {} };
     const patch: UpdateVariableApiArg['patch'] = {};
-    const action =
-      operation === 'get'
-        ? dashboardAPIv2beta1.endpoints.getVariable.initiate({ name })
-        : operation === 'replace'
-          ? dashboardAPIv2beta1.endpoints.replaceVariable.initiate({ name, variable })
-          : operation === 'delete'
-            ? dashboardAPIv2beta1.endpoints.deleteVariable.initiate({ name })
-            : dashboardAPIv2beta1.endpoints.updateVariable.initiate({ name, patch });
-    const request = store.dispatch(action);
-    const result = await request;
-    if ('unsubscribe' in request) {
+
+    if (operation === 'get') {
+      const request = store.dispatch(endpoints.getVariable.initiate({ name }));
+      const { error } = await request;
       request.unsubscribe();
+      return error;
     }
-    return result;
+
+    const result =
+      operation === 'replace'
+        ? await store.dispatch(endpoints.replaceVariable.initiate({ name, variable }))
+        : operation === 'delete'
+          ? await store.dispatch(endpoints.deleteVariable.initiate({ name }))
+          : await store.dispatch(endpoints.updateVariable.initiate({ name, patch }));
+    return 'error' in result ? result.error : undefined;
   }
 
   it.each(operations)('keeps a name containing "/" in a single path segment for %s', async (operation) => {
@@ -98,10 +101,10 @@ describe('dashboardAPIv2beta1 variable name in the request path', () => {
   });
 
   it.each(operations)('does not send a %s request for a name with parent-directory segments', async (operation) => {
-    const result = await requestVariable(operation, `query0--${'../'.repeat(12)}logout`);
+    const error = await requestVariable(operation, `query0--${'../'.repeat(12)}logout`);
     await requestVariable(operation, '..');
 
-    expect(result.error).toBeDefined();
+    expect(error).toBeDefined();
     expect(requestedPaths).toEqual([]);
   });
 });
