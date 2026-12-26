@@ -30,7 +30,10 @@ export const useGetAllVariableOptions = (
   };
 };
 
-function flattenProperties(properties?: VariableValueOptionProperties, path = ''): Record<string, string> {
+// Option properties come from user-authored JSON, so the walk must stay bounded regardless of its nesting.
+const MAX_PROPERTY_DEPTH = 5;
+
+function flattenProperties(properties?: VariableValueOptionProperties, path = '', depth = 1): Record<string, string> {
   if (properties === undefined) {
     return {};
   }
@@ -41,7 +44,9 @@ function flattenProperties(properties?: VariableValueOptionProperties, path = ''
     const newPath = path ? `${path}.${key}` : key;
 
     if (typeof value === 'object' && value !== null) {
-      Object.assign(result, flattenProperties(value, newPath));
+      if (depth < MAX_PROPERTY_DEPTH) {
+        Object.assign(result, flattenProperties(value, newPath, depth + 1));
+      }
     } else {
       result[sanitizeKey(newPath)] = value; // see https://github.com/TanStack/table/issues/1671
     }
