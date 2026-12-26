@@ -12,7 +12,7 @@ import {
   type ScopedVars,
   type UrlQueryMap,
 } from '@grafana/data';
-import { HistoryWrapper } from '@grafana/runtime';
+import { HistoryWrapper, locationSearchToObject } from '@grafana/runtime';
 import { setLastUsedDatasourceUID } from 'app/core/utils/explore';
 import { MIXED_DATASOURCE_NAME } from 'app/plugins/datasource/mixed/MixedDataSource';
 import { configureStore } from 'app/store/configureStore';
@@ -779,6 +779,30 @@ describe('useStateSync', () => {
       const search = location.getSearchObject();
       expect(search.createSavedQuery).toBeUndefined();
       expect(search.editSavedQueryRef).toBeUndefined();
+    });
+  });
+
+  it('initializes a pane when schemaVersion is outside the known parsers', async () => {
+    const { store } = setup({
+      queryParams: locationSearchToObject('?schemaVersion=2'),
+    });
+
+    await waitFor(() => {
+      const panes = Object.values(store.getState().explore.panes);
+      expect(panes.length).toBeGreaterThan(0);
+      expect(panes.some((pane) => pane?.datasourceInstance != null)).toBe(true);
+    });
+  });
+
+  it('initializes a pane when a legacy left URL contains a non-object segment', async () => {
+    const { store } = setup({
+      queryParams: locationSearchToObject(`?left=${encodeURIComponent('["now-1h","now","loki",{"expr":"up"},null]')}`),
+    });
+
+    await waitFor(() => {
+      const panes = Object.values(store.getState().explore.panes);
+      expect(panes.length).toBeGreaterThan(0);
+      expect(panes.some((pane) => pane?.datasourceInstance != null)).toBe(true);
     });
   });
 });

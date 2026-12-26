@@ -60,8 +60,11 @@ export const v0Migrator: MigrationHandler<never, ExploreURLV0> = {
   },
 };
 
-const isSegment = (segment: { [key: string]: string }, ...props: string[]) =>
-  props.some((prop) => segment.hasOwnProperty(prop));
+const isObjectSegment = (segment: unknown): boolean =>
+  typeof segment === 'object' && segment !== null && !Array.isArray(segment);
+
+const isSegment = (segment: Record<string, unknown>, ...props: string[]) =>
+  props.some((prop) => Object.prototype.hasOwnProperty.call(segment, prop));
 
 enum ParseUrlStateIndex {
   RangeFrom = 0,
@@ -97,7 +100,7 @@ function parsePaneState(initial: string): [ExploreUrlState, boolean] {
     to: parsed[ParseUrlStateIndex.RangeTo],
   };
   const datasource = parsed[ParseUrlStateIndex.Datasource];
-  const parsedSegments = parsed.slice(ParseUrlStateIndex.SegmentsStart);
+  const parsedSegments = parsed.slice(ParseUrlStateIndex.SegmentsStart).filter(isObjectSegment);
   const queries = parsedSegments.filter((segment) => !isSegment(segment, 'ui', 'mode', '__panelsState'));
 
   const panelsState = parsedSegments.find((segment) => isSegment(segment, '__panelsState'))?.__panelsState;

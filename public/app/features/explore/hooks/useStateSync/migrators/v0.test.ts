@@ -1,3 +1,4 @@
+import { locationSearchToObject } from '@grafana/runtime';
 import { DEFAULT_RANGE } from 'app/features/explore/state/constants';
 
 import { v0Migrator } from './v0';
@@ -101,6 +102,18 @@ describe('v0 migrator', () => {
           },
         },
       });
+    });
+
+    it('returns a pane when a compact left segment is not an object', () => {
+      const search = `left=${encodeURIComponent('["now-1h","now","Local",{"expr":"metric"},null]')}`;
+      const parsed = v0Migrator.parse(locationSearchToObject(search));
+
+      expect(parsed.error).toEqual(expect.any(Boolean));
+      expect(parsed.to.left.range).toEqual({
+        from: expect.any(String),
+        to: expect.any(String),
+      });
+      expect(parsed.to.left.queries.every((query) => query !== null && typeof query === 'object')).toBe(true);
     });
 
     it('should return queries if queryType is present in the url', () => {

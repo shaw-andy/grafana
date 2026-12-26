@@ -60,7 +60,14 @@ export function useStateSync(params: ExploreQueryParams) {
   useEffect(() => {
     const isURLOutOfSync = prevParams.current?.panes !== params.panes;
 
-    const [urlState, hasParseError] = parseURL(params);
+    let urlState: ReturnType<typeof parseURL>[0];
+    let hasParseError: boolean;
+    try {
+      [urlState, hasParseError] = parseURL(params);
+    } catch {
+      [urlState] = parseURL({});
+      hasParseError = true;
+    }
     hasParseError &&
       warning(
         'Could not parse Explore URL',
