@@ -1709,9 +1709,11 @@ func (s *server) List(ctx context.Context, req *resourcepb.ListRequest) (*resour
 
 	switch req.Source {
 	case resourcepb.ListRequest_STORE:
-		return s.listAuthorized(ctx, req, s.backend.ListIterator)
+		return s.listAuthorized(ctx, req, s.backend.ListIterator, utils.VerbGet)
 	case resourcepb.ListRequest_HISTORY:
-		return s.listAuthorized(ctx, req, s.backend.ListHistory)
+		// Prior revisions can hold content an editor has since removed, so reading
+		// them requires the same permission as saving the resource.
+		return s.listAuthorized(ctx, req, s.backend.ListHistory, utils.VerbUpdate)
 	case resourcepb.ListRequest_TRASH:
 		return s.listFromTrash(ctx, req)
 	default:
@@ -1759,8 +1761,9 @@ func (s *server) ListStoredResources(ctx context.Context, req *resourcepb.ListSt
 type listBackendFunc func(context.Context, *resourcepb.ListRequest, func(ListIterator) error) (int64, error)
 
 // listAuthorized lists resources using batch authorization via FilterAuthorized.
-// The backendList parameter selects the backend method (ListIterator or ListHistory).
-func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest, backendList listBackendFunc) (*resourcepb.ListResponse, error) {
+// The backendList parameter selects the backend method (ListIterator or ListHistory),
+// and verb is the permission each returned item is checked against.
+func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest, backendList listBackendFunc, verb string) (*resourcepb.ListResponse, error) {
 	// candidateItem holds metadata from the ListIterator for batch authorization.
 	type candidateItem struct {
 		namespace       string
@@ -1809,7 +1812,7 @@ func (s *server) listAuthorized(ctx context.Context, req *resourcepb.ListRequest
 			return authz.BatchCheckItem{
 				Name:               c.name,
 				Folder:             c.folder,
-				Verb:               utils.VerbGet,
+				Verb:               verb,
 				Group:              key.Group,
 				Resource:           key.Resource,
 				Namespace:          namespace,

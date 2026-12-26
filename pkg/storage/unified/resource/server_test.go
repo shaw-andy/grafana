@@ -2422,6 +2422,75 @@ func deny() (authlib.CheckResponse, error) {
 	return authlib.CheckResponse{Allowed: false, Zookie: authlib.NoopZookie{}}, nil
 }
 
+// Prior revisions can contain content that was removed from the current object,
+// so listing history must require the update permission, not just get.
+func TestListHistoryRequiresUpdatePermission(t *testing.T) {
+	canUpdate := true
+	ac := &callbackAccessClient{
+		fn: func(req authlib.CheckRequest, _ string) (authlib.CheckResponse, error) {
+			if req.Verb == utils.VerbUpdate && !canUpdate {
+				return deny()
+			}
+			return allow()
+		},
+	}
+	srv := newWatchTestServer(t, watchTestServerOpts{AccessClient: ac})
+	ctx := authlib.WithAuthInfo(t.Context(), newWatchTestUser())
+
+	const name = "history-playlist"
+	key := &resourcepb.ResourceKey{
+		Group:     watchTestGroup,
+		Resource:  watchTestResource,
+		Namespace: watchTestNamespace,
+		Name:      name,
+	}
+	playlist := func(title string) []byte {
+		return []byte(`{"apiVersion":"playlist.grafana.app/v0alpha1","kind":"Playlist","metadata":{"name":"` + name + `","uid":"uid-` + name + `","namespace":"` + watchTestNamespace + `"},"spec":{"title":"` + title + `","interval":"5m","items":[]}}`)
+	}
+
+	created, err := srv.Create(ctx, &resourcepb.CreateRequest{Key: key, Value: playlist("removed-title")})
+	require.NoError(t, err)
+	require.Nil(t, created.Error)
+	updated, err := srv.Update(ctx, &resourcepb.UpdateRequest{Key: key, ResourceVersion: created.ResourceVersion, Value: playlist("current-title")})
+	require.NoError(t, err)
+	require.Nil(t, updated.Error)
+
+	listHistory := func(t *testing.T) *resourcepb.ListResponse {
+		t.Helper()
+		rsp, err := srv.List(ctx, &resourcepb.ListRequest{
+			Source:  resourcepb.ListRequest_HISTORY,
+			Options: &resourcepb.ListOptions{Key: key},
+		})
+		require.NoError(t, err)
+		require.Nil(t, rsp.Error)
+		return rsp
+	}
+
+	t.Run("returns revisions to a caller who can update", func(t *testing.T) {
+		canUpdate = true
+		rsp := listHistory(t)
+		require.Len(t, rsp.Items, 2)
+	})
+
+	t.Run("returns no revisions to a caller who can only get", func(t *testing.T) {
+		canUpdate = false
+		rsp := listHistory(t)
+		require.Empty(t, rsp.Items)
+
+		current, err := srv.List(ctx, &resourcepb.ListRequest{
+			Options: &resourcepb.ListOptions{Key: &resourcepb.ResourceKey{
+				Group:     watchTestGroup,
+				Resource:  watchTestResource,
+				Namespace: watchTestNamespace,
+			}},
+		})
+		require.NoError(t, err)
+		require.Nil(t, current.Error)
+		require.Len(t, current.Items, 1)
+		require.Contains(t, string(current.Items[0].Value), "current-title")
+	})
+}
+
 func TestNewEventPermissionChecks(t *testing.T) {
 	user := &identity.StaticRequester{
 		Type:      authlib.TypeUser,

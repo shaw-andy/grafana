@@ -982,3 +982,76 @@ func TestIntegrationDashboardDeleteGracefulDegradation(t *testing.T) {
 		require.Error(t, err, "provisioned dashboard delete should be blocked")
 	})
 }
+
+func TestIntegrationDashboardHistoryRequiresWritePermission(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	helper := apis.NewK8sTestHelper(t, testinfra.GrafanaOpts{
+		DisableAnonymous: true,
+	})
+	t.Cleanup(helper.Shutdown)
+
+	ctx := context.Background()
+	gvr := schema.GroupVersionResource{
+		Group:    dashboardV0.GROUP,
+		Version:  dashboardV0.VERSION,
+		Resource: "dashboards",
+	}
+	admin := helper.GetResourceClient(apis.ResourceClientArgs{User: helper.Org1.Admin, GVR: gvr})
+	editor := helper.GetResourceClient(apis.ResourceClientArgs{User: helper.Org1.Editor, GVR: gvr})
+	viewer := helper.GetResourceClient(apis.ResourceClientArgs{User: helper.Org1.Viewer, GVR: gvr})
+
+	const (
+		previousQuery = "previous-revision-query"
+		currentQuery  = "current-revision-query"
+	)
+	dashboardWithQuery := func(obj *unstructured.Unstructured, query string) {
+		obj.Object["spec"] = map[string]any{
+			"title":         "history permissions",
+			"schemaVersion": 42,
+			"panels": []any{map[string]any{
+				"title":   "panel",
+				"targets": []any{map[string]any{"expr": query}},
+			}},
+		}
+	}
+
+	obj := &unstructured.Unstructured{Object: map[string]any{}}
+	dashboardWithQuery(obj, previousQuery)
+	obj.SetGenerateName("history-")
+	obj.SetAPIVersion(gvr.GroupVersion().String())
+	obj.SetKind("Dashboard")
+	// Grants the Viewer role dashboards:read, as the dashboard client does on create.
+	obj.SetAnnotations(map[string]string{utils.AnnoKeyGrantPermissions: utils.AnnoGrantPermissionsDefault})
+	created, err := admin.Resource.Create(ctx, obj, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	latest, err := admin.Resource.Get(ctx, created.GetName(), metav1.GetOptions{})
+	require.NoError(t, err)
+	dashboardWithQuery(latest, currentQuery)
+	_, err = admin.Resource.Update(ctx, latest, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	listHistory := func(client *apis.K8sResourceClient) string {
+		rsp, err := client.Resource.List(ctx, metav1.ListOptions{
+			LabelSelector: utils.LabelKeyGetHistory + "=true",
+			FieldSelector: "metadata.name=" + created.GetName(),
+		})
+		if err != nil {
+			require.True(t, errors.IsForbidden(err) || errors.IsNotFound(err), "unexpected history list error: %v", err)
+			return ""
+		}
+		raw, err := rsp.MarshalJSON()
+		require.NoError(t, err)
+		return string(raw)
+	}
+
+	current, err := viewer.Resource.Get(ctx, created.GetName(), metav1.GetOptions{})
+	require.NoError(t, err, "viewer can read the current dashboard")
+	raw, err := current.MarshalJSON()
+	require.NoError(t, err)
+	require.Contains(t, string(raw), currentQuery)
+
+	require.NotContains(t, listHistory(viewer), previousQuery, "viewer must not read previous revisions")
+	require.Contains(t, listHistory(editor), previousQuery, "editor can read previous revisions")
+}
