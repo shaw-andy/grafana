@@ -82,7 +82,7 @@ export function useCombinedRuleNamespaces(
         if (cached && cached.promRules === promRules && cached.rulerRules === rulerRules) {
           return cached.result;
         }
-        const namespaces: Record<string, CombinedRuleNamespace> = {};
+        const namespaces = new Map<string, CombinedRuleNamespace>();
 
         // first get all the ruler rules from the data source
         Object.entries(rulerRules || {}).forEach(([namespaceName, groups]) => {
@@ -99,22 +99,16 @@ export function useCombinedRuleNamespaces(
             namespace.uid = firstRule.grafana_alert.namespace_uid;
           }
 
-          namespaces[namespaceName] = namespace;
+          namespaces.set(namespaceName, namespace);
           addRulerGroupsToCombinedNamespace(namespace, groups);
         });
 
         // then correlate with prometheus rules
         promRules?.forEach(({ name: namespaceName, groups }) => {
-          const ns = (namespaces[namespaceName] = namespaces[namespaceName] || {
-            rulesSource,
-            name: namespaceName,
-            groups: [],
-          });
-
-          addPromGroupsToCombinedNamespace(ns, groups);
+          addPromGroupsToCombinedNamespace(getOrCreateNamespace(namespaces, rulesSource, namespaceName), groups);
         });
 
-        const result = Object.values(namespaces);
+        const result = Array.from(namespaces.values());
 
         cache.current[rulesSourceName] = { promRules, rulerRules, result };
         return result;
@@ -128,7 +122,7 @@ export function combineRulesNamespace(
   promNamespaces: RuleNamespace[],
   rulerRules?: RulerRulesConfigDTO
 ): CombinedRuleNamespace[] {
-  const namespaces: Record<string, CombinedRuleNamespace> = {};
+  const namespaces = new Map<string, CombinedRuleNamespace>();
 
   // first get all the ruler rules from the data source
   Object.entries(rulerRules || {}).forEach(([namespaceName, groups]) => {
@@ -137,22 +131,31 @@ export function combineRulesNamespace(
       name: namespaceName,
       groups: [],
     };
-    namespaces[namespaceName] = namespace;
+    namespaces.set(namespaceName, namespace);
     addRulerGroupsToCombinedNamespace(namespace, groups);
   });
 
   // then correlate with prometheus rules
   promNamespaces?.forEach(({ name: namespaceName, groups }) => {
-    const ns = (namespaces[namespaceName] = namespaces[namespaceName] || {
-      rulesSource,
-      name: namespaceName,
-      groups: [],
-    });
-
-    addPromGroupsToCombinedNamespace(ns, groups);
+    addPromGroupsToCombinedNamespace(getOrCreateNamespace(namespaces, rulesSource, namespaceName), groups);
   });
 
-  return Object.values(namespaces);
+  return Array.from(namespaces.values());
+}
+
+// Namespace names are folder paths or rule file names, so they are kept in a Map rather than a plain
+// object where names such as "constructor" or "__proto__" would resolve to Object.prototype members.
+function getOrCreateNamespace(
+  namespaces: Map<string, CombinedRuleNamespace>,
+  rulesSource: RulesSource,
+  namespaceName: string
+): CombinedRuleNamespace {
+  let namespace = namespaces.get(namespaceName);
+  if (!namespace) {
+    namespace = { rulesSource, name: namespaceName, groups: [] };
+    namespaces.set(namespaceName, namespace);
+  }
+  return namespace;
 }
 
 export function attachRulerRulesToCombinedRules(
@@ -582,7 +585,7 @@ export function useCombinedRules(
     if (cached && cached.promRules === promRuleNs && cached.rulerRules === rulerRules) {
       return cached.result;
     }
-    const namespaces: Record<string, CombinedRuleNamespace> = {};
+    const namespaces = new Map<string, CombinedRuleNamespace>();
 
     // first get all the ruler rules from the data source
     Object.entries(rulerRules || {}).forEach(([namespaceName, groups]) => {
@@ -599,22 +602,16 @@ export function useCombinedRules(
         namespace.uid = firstRule.grafana_alert.namespace_uid;
       }
 
-      namespaces[namespaceName] = namespace;
+      namespaces.set(namespaceName, namespace);
       addRulerGroupsToCombinedNamespace(namespace, groups);
     });
 
     // then correlate with prometheus rules
     promRuleNs?.forEach(({ name: namespaceName, groups }) => {
-      const ns = (namespaces[namespaceName] = namespaces[namespaceName] || {
-        rulesSource,
-        name: namespaceName,
-        groups: [],
-      });
-
-      addPromGroupsToCombinedNamespace(ns, groups);
+      addPromGroupsToCombinedNamespace(getOrCreateNamespace(namespaces, rulesSource, namespaceName), groups);
     });
 
-    const result = Object.values(namespaces);
+    const result = Array.from(namespaces.values());
 
     cache.current[GRAFANA_RULES_SOURCE_NAME] = { promRules: promRuleNs, rulerRules, result };
     return result;

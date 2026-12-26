@@ -3,7 +3,11 @@ import { waitFor } from '@testing-library/react';
 import { of } from 'rxjs';
 import { createFetchResponse } from 'test/helpers/createFetchResponse';
 
-import { GRAFANA_RULES_SOURCE_NAME } from '../utils/datasource';
+import { PromAlertingRuleState, type PromRuleGroupDTO, PromRuleType } from 'app/types/unified-alerting-dto';
+
+import { mockDataSource } from '../mocks';
+import { setupDataSources } from '../testSetup/datasources';
+import { DataSourceType, GRAFANA_RULES_SOURCE_NAME } from '../utils/datasource';
 
 import { PrometheusAPIFilters, alertRuleApi } from './alertRuleApi';
 import { GRAFANA_RULER_CONFIG } from './featureDiscoveryApi';
@@ -119,5 +123,93 @@ describe('alertRuleApi', () => {
       // against a fetch mock that no longer returns an observable.
       querySubscription.unsubscribe();
     });
+  });
+
+  describe('grouping rule groups by file', () => {
+    function ruleGroup(file: string, name: string): PromRuleGroupDTO {
+      return {
+        name,
+        file,
+        interval: 60,
+        rules: [
+          {
+            name: `${name}-rule`,
+            query: 'up == 0',
+            health: 'ok',
+            state: PromAlertingRuleState.Inactive,
+            type: PromRuleType.Alerting,
+            labels: {},
+            annotations: {},
+          },
+        ],
+      };
+    }
+
+    beforeEach(() => {
+      setupDataSources(mockDataSource({ name: 'prometheus', uid: 'prometheus', type: DataSourceType.Prometheus }));
+      fetchMock.mockReset();
+    });
+
+    afterEach(() => {
+      fetchMock.mockReset();
+    });
+
+    it.each(['constructor', 'toString', '__proto__'])(
+      'prometheusRulesByNamespace groups Grafana rules in folder %s',
+      async (file) => {
+        fetchMock.mockImplementation(() =>
+          of(
+            createFetchResponse({
+              data: {
+                groups: [ruleGroup('cpu-alerts', 'cpu'), ruleGroup(file, 'primary'), ruleGroup(file, 'secondary')],
+              },
+            })
+          )
+        );
+
+        const store = createTestStore();
+        const subscription = store.dispatch(alertRuleApi.endpoints.prometheusRulesByNamespace.initiate({}));
+        const { data, isError } = await subscription;
+        subscription.unsubscribe();
+
+        expect(isError).toBe(false);
+        expect(
+          data?.map(({ name, dataSourceName, groups }) => [name, dataSourceName, groups.map((g) => g.name)])
+        ).toEqual([
+          ['cpu-alerts', GRAFANA_RULES_SOURCE_NAME, ['cpu']],
+          [file, GRAFANA_RULES_SOURCE_NAME, ['primary', 'secondary']],
+        ]);
+      }
+    );
+
+    it.each(['constructor', 'toString', '__proto__'])(
+      'prometheusRuleNamespaces groups data source rules in file %s',
+      async (file) => {
+        fetchMock.mockImplementation(() =>
+          of(
+            createFetchResponse({
+              data: {
+                groups: [ruleGroup('cpu-alerts', 'cpu'), ruleGroup(file, 'primary'), ruleGroup(file, 'secondary')],
+              },
+            })
+          )
+        );
+
+        const store = createTestStore();
+        const subscription = store.dispatch(
+          alertRuleApi.endpoints.prometheusRuleNamespaces.initiate({ ruleSourceName: 'prometheus' })
+        );
+        const { data, isError } = await subscription;
+        subscription.unsubscribe();
+
+        expect(isError).toBe(false);
+        expect(
+          data?.map(({ name, dataSourceName, groups }) => [name, dataSourceName, groups.map((g) => g.name)])
+        ).toEqual([
+          ['cpu-alerts', 'prometheus', ['cpu']],
+          [file, 'prometheus', ['primary', 'secondary']],
+        ]);
+      }
+    );
   });
 });
