@@ -255,6 +255,10 @@ func (hs *HTTPServer) handleUpdateUser(ctx context.Context, cmd user.UpdateUserC
 		return response.Err(user.ErrEmptyUsernameAndEmail.Errorf("user cannot be created with empty username and email"))
 	}
 
+	if user.IsReservedLogin(cmd.Login) {
+		return response.Err(user.ErrReservedLogin.Errorf("login %q is reserved", cmd.Login))
+	}
+
 	// If email is being updated, we need to verify it. Likewise, if username is being updated and the new username
 	// is an email, we also need to verify it.
 	// To avoid breaking changes, email verification is implemented in a way that if the email field is being updated,

@@ -1420,6 +1420,34 @@ func TestIntegrationHTTPServer_UpdateSignedInUser(t *testing.T) {
 	}, hs)
 }
 
+func TestIntegrationHTTPServer_UpdateSignedInUser_ReservedLogin(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	for _, login := range []string{"__proto__", "constructor", "__PROTO__", "Constructor"} {
+		t.Run(login, func(t *testing.T) {
+			usr, hs, _ := setupUpdateEmailTests(t, setting.NewCfg())
+
+			sc := setupScenarioContext(t, "/api/user")
+			hs.authInfoService = &authinfotest.FakeService{ExpectedError: user.ErrUserNotFound}
+			sc.defaultHandler = routing.Wrap(func(c *contextmodel.ReqContext) response.Response {
+				c.Req.Body = mockRequestBody(user.UpdateUserCommand{Email: usr.Email, Name: usr.Name, Login: login})
+				c.Req.Header.Set("Content-Type", "application/json")
+				sc.context = c
+				sc.context.UserID = usr.ID
+				sc.context.OrgID = usr.OrgID
+				return hs.UpdateSignedInUser(c)
+			})
+			sc.m.Put("/api/user", sc.defaultHandler)
+			sc.fakeReqWithParams("PUT", "/api/user", nil).exec()
+			assert.Equal(t, http.StatusBadRequest, sc.resp.Code)
+
+			stored, err := hs.userService.GetByID(context.Background(), &user.GetUserByIDQuery{ID: usr.ID})
+			require.NoError(t, err)
+			assert.Equal(t, usr.Login, stored.Login)
+		})
+	}
+}
+
 func updateSignedInUserScenario(t *testing.T, ctx updateUserContext, hs *HTTPServer) {
 	t.Run(fmt.Sprintf("%s %s", ctx.desc, ctx.url), func(t *testing.T) {
 		sc := setupScenarioContext(t, ctx.url)

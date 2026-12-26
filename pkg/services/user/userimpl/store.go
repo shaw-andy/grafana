@@ -401,6 +401,10 @@ func (ss *sqlStore) Update(ctx context.Context, cmd *user.UpdateUserCommand) err
 	cmd.Login = strings.ToLower(cmd.Login)
 	cmd.Email = strings.ToLower(cmd.Email)
 
+	if user.IsReservedLogin(cmd.Login) {
+		return user.ErrReservedLogin.Errorf("login %q is reserved", cmd.Login)
+	}
+
 	dbHelper, err := ss.sql(ctx)
 	if err != nil {
 		return fmt.Errorf("get legacy DB: %w", err)
