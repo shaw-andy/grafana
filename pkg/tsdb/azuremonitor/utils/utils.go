@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -81,6 +82,27 @@ func ApplySourceFromError(errorMessage error, err error) error {
 		return backend.DownstreamError(errorMessage)
 	}
 	return errorMessage
+}
+
+// MaxResponseBodyBytes caps how much of an upstream response body is held in
+// memory. Route URLs can be customized per data source, so the upstream is not
+// necessarily Azure and its responses cannot be trusted to be reasonably sized.
+const MaxResponseBodyBytes int64 = 32 * 1024 * 1024 // 32 MiB
+
+var ErrResponseBodyTooLarge = fmt.Errorf("upstream response body exceeds the %d byte limit", MaxResponseBodyBytes)
+
+// ReadResponseBody reads r fully, failing with ErrResponseBodyTooLarge as soon
+// as more than MaxResponseBodyBytes have been read. When r decompresses a body,
+// the limit applies to the decompressed bytes.
+func ReadResponseBody(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, MaxResponseBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > MaxResponseBodyBytes {
+		return nil, ErrResponseBodyTooLarge
+	}
+	return body, nil
 }
 
 func CreateResponseErrorFromStatusCode(statusCode int, status string, body []byte) error {

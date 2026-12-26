@@ -2,8 +2,8 @@ package azuremonitor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/types"
+	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/utils"
 )
 
 func getTarget(original string) (target string, err error) {
@@ -81,7 +82,14 @@ func (s *httpServiceProxy) Do(rw http.ResponseWriter, req *http.Request, cli *ht
 		}
 	}()
 
-	body, err := io.ReadAll(res.Body)
+	if res.ContentLength > utils.MaxResponseBodyBytes {
+		return nil, s.writeErrorResponse(rw, http.StatusBadGateway, utils.ErrResponseBodyTooLarge.Error())
+	}
+
+	body, err := utils.ReadResponseBody(res.Body)
+	if errors.Is(err, utils.ErrResponseBodyTooLarge) {
+		return nil, s.writeErrorResponse(rw, http.StatusBadGateway, err.Error())
+	}
 	if err != nil {
 		rw.WriteHeader(http.StatusInternalServerError)
 		_, err = fmt.Fprintf(rw, "unexpected error %v", err)

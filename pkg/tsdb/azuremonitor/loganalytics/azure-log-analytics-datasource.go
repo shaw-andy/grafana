@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -143,8 +144,15 @@ func (e *AzureLogAnalyticsDatasource) ResourceRequest(rw http.ResponseWriter, re
 			}
 		}()
 
+		if resp.ContentLength > utils.MaxResponseBodyBytes {
+			return nil, writeErrorResponse(rw, http.StatusBadGateway, fmt.Sprintf("failed to read metadata response: %s", utils.ErrResponseBodyTooLarge))
+		}
+
 		encoding := resp.Header.Get("Content-Encoding")
 		body, err := decode(encoding, resp.Body)
+		if errors.Is(err, utils.ErrResponseBodyTooLarge) {
+			return nil, writeErrorResponse(rw, http.StatusBadGateway, fmt.Sprintf("failed to read metadata response: %s", err))
+		}
 		if err != nil {
 			return nil, writeErrorResponse(rw, resp.StatusCode, fmt.Sprintf("failed to read metadata response: %s", err))
 		}
@@ -247,6 +255,14 @@ func (e *AzureLogAnalyticsDatasource) GetLogsUsage(ctx context.Context, url stri
 			e.Logger.Warn("Failed to close response body for data volume request", "err", err)
 		}
 	}()
+
+	if resp.ContentLength > utils.MaxResponseBodyBytes {
+		return rw, utils.ErrResponseBodyTooLarge
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(resp.Body, utils.MaxResponseBodyBytes), resp.Body}
 
 	logResponse, err := e.unmarshalResponse(resp)
 	if err != nil {
