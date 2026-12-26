@@ -63,6 +63,25 @@ func TestDocumentMapping(t *testing.T) {
 	require.False(t, doc.HasComposite(), "_all composite field should be disabled")
 }
 
+func TestTitleAnalyzerBoundsTokensPerWord(t *testing.T) {
+	mappings, err := search.GetBleveMappings(nil, "", "", nil)
+	require.NoError(t, err)
+	analyzer := mappings.AnalyzerNamed(search.TITLE_ANALYZER)
+	require.NotNil(t, analyzer)
+
+	// Digits of consecutive integers give mostly distinct windows, so the
+	// unique filter cannot hide how many grams a long word expands to.
+	var word strings.Builder
+	for i := 0; word.Len() < 64*1024; i++ {
+		word.WriteString(fmt.Sprint(i))
+	}
+
+	tokens := analyzer.Analyze([]byte(word.String()))
+	require.NotEmpty(t, tokens)
+	// 3-to-10 character grams of a word capped at 256 runes.
+	require.LessOrEqual(t, len(tokens), 8*256)
+}
+
 func TestTermVectorsAndFreqNorm(t *testing.T) {
 	mappings, err := search.GetBleveMappings(nil, "", "", nil)
 	require.NoError(t, err)

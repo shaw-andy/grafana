@@ -3,6 +3,7 @@ package search
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1419,6 +1420,16 @@ func TestPopulateFieldVariants(t *testing.T) {
 		doc := &resource.IndexableDocument{Fields: map[string]any{"owners": []any{"Ops Team"}}}
 		populateFieldVariants(doc, variants)
 		assert.Equal(t, []any{"ops team"}, doc.Fields["owners_keyword"])
+	})
+
+	t.Run("ngram copies share one length budget", func(t *testing.T) {
+		long := strings.Repeat("x", resource.MaxNgramInputBytes-10)
+		doc := &resource.IndexableDocument{Fields: map[string]any{
+			"owners": []any{long, "0123456789abcdef", "dropped"},
+		}}
+		populateFieldVariants(doc, variants)
+		assert.Equal(t, []any{long, "0123456789"}, doc.Fields["owners_ngram"])
+		assert.Len(t, doc.Fields["owners_keyword"], 3, "only the ngram copy is capped")
 	})
 
 	t.Run("absent fields stay absent", func(t *testing.T) {

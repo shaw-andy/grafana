@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,6 +406,49 @@ func TestTitleNgramFieldSearch(t *testing.T) {
 		// the n-gram tokens starting with "da" match (e.g. "das", "dash", "dashb").
 		checkSearchQuery(t, index, newNgramOnlyQuery("da"), []string{"name1"})
 	})
+
+	t.Run("very long titles still match on their leading words", func(t *testing.T) {
+		index := newTestDashboardsIndex(t, threshold, 2, noop)
+		indexDocumentsWithTitles(t, index, key, map[string]string{
+			"name1": "dashboard " + strings.Repeat("x", 64*1024),
+			"name2": "unrelated",
+		})
+		checkSearchQuery(t, index, newNgramOnlyQuery("ashb"), []string{"name1"})
+	})
+}
+
+// The ngram filter emits a token for every 3-to-10 character window of a title.
+// Indexing a longer title must cost about as much as copying it, not as much as
+// expanding every window of it.
+func TestLongTitleIndexingCostIsBounded(t *testing.T) {
+	key := resource.NamespacedResource{
+		Namespace: "default",
+		Group:     "dashboard.grafana.app",
+		Resource:  "dashboards",
+	}
+	const (
+		smallTitleBytes = 4 * 1024
+		largeTitleBytes = 32 * 1024
+	)
+
+	indexAlloc := func(title string) uint64 {
+		index := newTestDashboardsIndex(t, threshold, 0, noop)
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		indexDocumentsWithTitles(t, index, key, map[string]string{"long-title": title})
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+
+	small := indexAlloc(strings.Repeat("a", smallTitleBytes))
+	large := indexAlloc(strings.Repeat("a", largeTitleBytes))
+	growth := max(int64(large)-int64(small), 0)
+	perByte := growth / int64(largeTitleBytes-smallTitleBytes)
+
+	const maxAllocPerExtraByte = 48
+	require.LessOrEqual(t, perByte, int64(maxAllocPerExtraByte),
+		"indexing a %d-byte title allocated %d bytes more than a %d-byte title", largeTitleBytes, growth, smallTitleBytes)
 }
 
 func TestWildcardQuery(t *testing.T) {
