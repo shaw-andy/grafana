@@ -111,7 +111,7 @@ func (r *RepositoryImpl) Find(ctx context.Context, query *annotations.ItemQuery)
 	q.Page = 1
 
 	// Iterate over available annotations until query limit is reached
-	// or all available dashboards are checked
+	// or the authorizer has no further dashboard page to search
 	for len(results) < int(q.Limit) {
 		resources, err := r.authZ.Authorize(ctx, q)
 		if err != nil {
@@ -124,11 +124,10 @@ func (r *RepositoryImpl) Find(ctx context.Context, query *annotations.ItemQuery)
 		}
 
 		results = append(results, res...)
-		q.Page++ // next iteration fetches the next page of dashboards
-		// All user's dashboards are fetched
-		if len(resources.Dashboards) < int(q.Limit) {
+		if !resources.HasMoreDashboards {
 			break
 		}
+		q.Page++ // next iteration fetches the next page of dashboards
 	}
 
 	return results, nil

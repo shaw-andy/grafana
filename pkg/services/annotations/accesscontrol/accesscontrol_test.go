@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/annotations"
 	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/grafana/grafana/pkg/tests/testsuite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -60,18 +62,19 @@ func TestDashboardsWithVisibleAnnotations(t *testing.T) {
 	}
 
 	t.Run("without DashboardUID returns all visible dashboards", func(t *testing.T) {
-		result, err := authz.dashboardsWithVisibleAnnotations(context.Background(), annotations.ItemQuery{
+		result, fullPage, err := authz.dashboardsWithVisibleAnnotations(context.Background(), annotations.ItemQuery{
 			SignedInUser: signedInUser,
 			OrgID:        1,
 			Page:         1,
 		})
 		assert.NoError(t, err)
 		assert.Equal(t, map[string]int64{"uid1": 101, "uid2": 102}, result)
+		assert.False(t, fullPage)
 		dashSvc.AssertCalled(t, "SearchDashboards", mock.Anything, queryAllDashboards)
 	})
 
 	t.Run("with DashboardUID filters to that dashboard", func(t *testing.T) {
-		result, err := authz.dashboardsWithVisibleAnnotations(context.Background(), annotations.ItemQuery{
+		result, fullPage, err := authz.dashboardsWithVisibleAnnotations(context.Background(), annotations.ItemQuery{
 			SignedInUser: signedInUser,
 			OrgID:        1,
 			Page:         1,
@@ -79,6 +82,7 @@ func TestDashboardsWithVisibleAnnotations(t *testing.T) {
 		})
 		assert.NoError(t, err)
 		assert.Equal(t, map[string]int64{"uid1": 101}, result)
+		assert.False(t, fullPage)
 		dashSvc.AssertCalled(t, "SearchDashboards", mock.Anything, queryOneDashboard)
 	})
 
@@ -87,4 +91,61 @@ func TestDashboardsWithVisibleAnnotations(t *testing.T) {
 			return q.SignedInUser == signedInUser
 		}))
 	})
+}
+
+func TestAuthorizeHasMoreDashboards(t *testing.T) {
+	signedInUser := &user.SignedInUser{
+		OrgID: 1,
+		Permissions: map[int64]map[string][]string{
+			1: {ac.ActionAnnotationsRead: {ac.ScopeAnnotationsTypeOrganization, dashboards.ScopeDashboardsAll}},
+		},
+	}
+
+	dashSvc := &dashboards.FakeDashboardService{}
+	dashSvc.On("SearchDashboards", mock.Anything, mock.Anything).Return(model.HitList{
+		{UID: "uid1", ID: 101},
+		{UID: "uid2", ID: 102},
+	}, nil)
+
+	authz := &AuthService{
+		features:                  featuremgmt.WithFeatures(),
+		dashSvc:                   dashSvc,
+		searchDashboardsPageLimit: 2,
+		searchDashboardsMaxPages:  2,
+	}
+
+	authorize := func(t *testing.T, query annotations.ItemQuery) *AccessResources {
+		t.Helper()
+		query.SignedInUser = signedInUser
+		query.OrgID = 1
+		resources, err := authz.Authorize(context.Background(), query)
+		require.NoError(t, err)
+		return resources
+	}
+
+	t.Run("a full page before the page cap has more dashboards", func(t *testing.T) {
+		assert.True(t, authorize(t, annotations.ItemQuery{Page: 1}).HasMoreDashboards)
+	})
+
+	t.Run("a full page at the page cap stops the search", func(t *testing.T) {
+		assert.False(t, authorize(t, annotations.ItemQuery{Page: 2}).HasMoreDashboards)
+	})
+
+	t.Run("a single dashboard has no further pages", func(t *testing.T) {
+		assert.False(t, authorize(t, annotations.ItemQuery{Page: 1, DashboardUID: "uid1"}).HasMoreDashboards)
+	})
+}
+
+func TestNewAuthServiceDashboardPaging(t *testing.T) {
+	cfg := setting.NewCfg()
+	authz := NewAuthService(nil, featuremgmt.WithFeatures(), nil, cfg)
+	assert.Equal(t, int64(defaultSearchDashboardsPageLimit), authz.searchDashboardsPageLimit)
+	assert.Equal(t, int64(defaultSearchDashboardsMaxPages), authz.searchDashboardsMaxPages)
+
+	section := cfg.Raw.Section("annotations")
+	section.Key("search_dashboards_page_limit").SetValue("0")
+	section.Key("search_dashboards_max_pages").SetValue("-1")
+	authz = NewAuthService(nil, featuremgmt.WithFeatures(), nil, cfg)
+	assert.Equal(t, int64(defaultSearchDashboardsPageLimit), authz.searchDashboardsPageLimit)
+	assert.Equal(t, int64(defaultSearchDashboardsMaxPages), authz.searchDashboardsMaxPages)
 }

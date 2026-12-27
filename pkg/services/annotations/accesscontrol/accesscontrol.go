@@ -32,23 +32,40 @@ type Authorizer interface {
 
 var _ Authorizer = (*AuthService)(nil)
 
+const (
+	defaultSearchDashboardsPageLimit = 1000
+	// Every page costs a dashboard search plus an annotation query, so the
+	// number of pages one request may scan is bounded regardless of how many
+	// dashboards the caller can see.
+	defaultSearchDashboardsMaxPages = 3
+)
+
 type AuthService struct {
 	db                        db.DB
 	features                  featuremgmt.FeatureToggles
 	dashSvc                   dashboards.DashboardService
 	searchDashboardsPageLimit int64
+	searchDashboardsMaxPages  int64
 	maxDepth                  int
 }
 
 func NewAuthService(db db.DB, features featuremgmt.FeatureToggles, dashSvc dashboards.DashboardService, cfg *setting.Cfg) *AuthService {
 	section := cfg.Raw.Section("annotations")
-	searchDashboardsPageLimit := section.Key("search_dashboards_page_limit").MustInt64(1000)
+	searchDashboardsPageLimit := section.Key("search_dashboards_page_limit").MustInt64(defaultSearchDashboardsPageLimit)
+	if searchDashboardsPageLimit < 1 {
+		searchDashboardsPageLimit = defaultSearchDashboardsPageLimit
+	}
+	searchDashboardsMaxPages := section.Key("search_dashboards_max_pages").MustInt64(defaultSearchDashboardsMaxPages)
+	if searchDashboardsMaxPages < 1 {
+		searchDashboardsMaxPages = defaultSearchDashboardsMaxPages
+	}
 
 	return &AuthService{
 		db:                        db,
 		features:                  features,
 		dashSvc:                   dashSvc,
 		searchDashboardsPageLimit: searchDashboardsPageLimit,
+		searchDashboardsMaxPages:  searchDashboardsMaxPages,
 		maxDepth:                  cfg.MaxNestedFolderDepth,
 	}
 }
@@ -71,16 +88,25 @@ func (authz *AuthService) Authorize(ctx context.Context, query annotations.ItemQ
 		if err != nil {
 			return nil, ErrAccessControlInternal.Errorf("failed to fetch annotations: %w", err)
 		}
+		// An annotation without a dashboard can only be visible as an
+		// organization annotation, so there are no dashboards to search.
+		if annotationDashboardUID == "" {
+			return &AccessResources{
+				Dashboards:              map[string]int64{},
+				CanAccessOrgAnnotations: canAccessOrgAnnotations,
+			}, nil
+		}
 		query.DashboardUID = annotationDashboardUID
 	}
 
-	visibleDashboards, err := authz.dashboardsWithVisibleAnnotations(ctx, query)
+	visibleDashboards, fullPage, err := authz.dashboardsWithVisibleAnnotations(ctx, query)
 	if err != nil {
 		return nil, ErrAccessControlInternal.Errorf("failed to fetch dashboards: %w", err)
 	}
 
 	return &AccessResources{
 		Dashboards:              visibleDashboards,
+		HasMoreDashboards:       fullPage && query.DashboardUID == "" && max(query.Page, 1) < authz.searchDashboardsMaxPages,
 		CanAccessOrgAnnotations: canAccessOrgAnnotations,
 	}, nil
 }
@@ -111,7 +137,8 @@ func (authz *AuthService) getAnnotationDashboard(ctx context.Context, query anno
 	return items[0].DashboardUID, nil
 }
 
-func (authz *AuthService) dashboardsWithVisibleAnnotations(ctx context.Context, query annotations.ItemQuery) (map[string]int64, error) {
+// dashboardsWithVisibleAnnotations returns one page of dashboards and whether that page was full.
+func (authz *AuthService) dashboardsWithVisibleAnnotations(ctx context.Context, query annotations.ItemQuery) (map[string]int64, bool, error) {
 	var dashboardUIDs []string
 	if query.DashboardUID != "" {
 		dashboardUIDs = []string{query.DashboardUID}
@@ -126,7 +153,7 @@ func (authz *AuthService) dashboardsWithVisibleAnnotations(ctx context.Context, 
 		Limit:         authz.searchDashboardsPageLimit,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	visibleDashboards := make(map[string]int64)
@@ -134,7 +161,7 @@ func (authz *AuthService) dashboardsWithVisibleAnnotations(ctx context.Context, 
 		visibleDashboards[d.UID] = d.ID
 	}
 
-	return visibleDashboards, nil
+	return visibleDashboards, int64(len(dashs)) >= authz.searchDashboardsPageLimit, nil
 }
 
 func annotationScopeTypes(scopes []string) map[any]struct{} {
