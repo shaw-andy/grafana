@@ -9,7 +9,7 @@ import { FALLBACK_TO_LEGACY_INSTANCE_WARNING } from './constants';
 import { getExpressionDataSourceInstance } from './expressionDs';
 import { describeRef, logDataSourceInstanceError, logDataSourceWarning } from './logging';
 import { getCachedPlugin, setCachedPlugin, setRuntimePlugin } from './pluginCache';
-import { getDataSourceInstanceSettings, upsertRuntimeDataSourceInstanceSettings } from './settings';
+import { getDataSourceInstanceSettings, lookupByUid, upsertRuntimeDataSourceInstanceSettings } from './settings';
 import { type ImportDataSourcePluginFn } from './types';
 
 let importDataSourcePlugin: ImportDataSourcePluginFn | undefined;
@@ -60,9 +60,10 @@ export async function getDataSourceInstance(
     // (e.g. "${datasource}") with the resolved uid in rawRef — correct for the settings API,
     // but a plugin instance built from them would carry the variable as its identity. Legacy
     // DatasourceSrv.get() interpolates and returns the concrete instance, so re-resolve
-    // through rawRef and construct/cache from the concrete settings.
+    // through rawRef and construct/cache from the concrete settings. rawRef.uid is always a
+    // uid, so it must not go back through the name / legacy id lookup.
     if (settings.rawRef && settings.rawRef.uid !== settings.uid) {
-      settings = await getDataSourceInstanceSettings(settings.rawRef);
+      settings = settings.rawRef.uid ? lookupByUid(settings.rawRef.uid) : undefined;
       if (!settings) {
         throw new Error(`Datasource ${describeRef(ref)} was not found`);
       }

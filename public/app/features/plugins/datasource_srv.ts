@@ -25,6 +25,7 @@ import {
   logPluginMetaError,
   logPluginMetaWarning,
   refetchDatasourcePluginMetas,
+  resolveDataSourceKey,
   syncDataSourceInstanceSettings,
   UserStorage,
 } from '@grafana/runtime/internal';
@@ -125,7 +126,7 @@ export class DatasourceSrv implements DataSourceService {
         }
       }
       // Fall back to default datasource if no type match found
-      return this.settingsMapByUid[this.defaultName] ?? this.settingsMapByName[this.defaultName];
+      return this.resolveKey(this.defaultName);
     }
 
     // Complex logic to support template variable data source names
@@ -133,13 +134,7 @@ export class DatasourceSrv implements DataSourceService {
     if (nameOrUid[0] === '$') {
       const interpolatedName = this.templateSrv.replace(nameOrUid, scopedVars, variableInterpolation);
 
-      let dsSettings;
-
-      if (interpolatedName === 'default') {
-        dsSettings = this.settingsMapByName[this.defaultName];
-      } else {
-        dsSettings = this.settingsMapByUid[interpolatedName] ?? this.settingsMapByName[interpolatedName];
-      }
+      const dsSettings = this.resolveKey(interpolatedName === 'default' ? this.defaultName : interpolatedName);
 
       if (!dsSettings) {
         return undefined;
@@ -155,7 +150,15 @@ export class DatasourceSrv implements DataSourceService {
       };
     }
 
-    return this.settingsMapByUid[nameOrUid] ?? this.settingsMapByName[nameOrUid] ?? this.settingsMapById[nameOrUid];
+    return this.resolveKey(nameOrUid);
+  }
+
+  private resolveKey(key: string): DataSourceInstanceSettings | undefined {
+    return resolveDataSourceKey(key, {
+      byUid: this.settingsMapByUid,
+      byName: this.settingsMapByName,
+      byId: this.settingsMapById,
+    });
   }
 
   get(ref?: string | DataSourceRef | null, scopedVars?: ScopedVars): Promise<DataSourceApi> {
@@ -176,26 +179,11 @@ export class DatasourceSrv implements DataSourceService {
       return Promise.resolve(this.datasources[ExpressionDatasourceUID]);
     }
 
-    // Check if nameOrUid matches a uid and then get the name
-    const byName = this.settingsMapByName[nameOrUid];
-    if (byName) {
-      nameOrUid = byName.uid;
-    }
-
-    // This check is duplicated below, this is here mainly as performance optimization to skip interpolation
-    if (this.datasources[nameOrUid]) {
-      return Promise.resolve(this.datasources[nameOrUid]);
-    }
-
     // Interpolation here is to support template variable in data source selection
     nameOrUid = this.templateSrv.replace(nameOrUid, scopedVars, variableInterpolation);
 
     if (nameOrUid === 'default' && this.defaultName !== 'default') {
       return this.get(this.defaultName);
-    }
-
-    if (this.datasources[nameOrUid]) {
-      return Promise.resolve(this.datasources[nameOrUid]);
     }
 
     return this.loadDatasource(nameOrUid);
@@ -214,14 +202,17 @@ export class DatasourceSrv implements DataSourceService {
   }
 
   async loadDatasource(key: string): Promise<DataSourceApi> {
-    if (this.datasources[key]) {
-      return Promise.resolve(this.datasources[key]);
-    }
-
-    // find the metadata
-    const instanceSettings = this.getInstanceSettings(key);
+    // Instances are cached by uid only: the key may be a name or legacy id, and caching under it
+    // would let a later lookup reuse an instance that the key no longer resolves to.
+    const resolved = this.getInstanceSettings(key);
+    const instanceSettings = resolved?.rawRef?.uid ? this.settingsMapByUid[resolved.rawRef.uid] : resolved;
     if (!instanceSettings) {
       return Promise.reject({ message: `Datasource ${key} was not found` });
+    }
+
+    const uid = instanceSettings.uid;
+    if (this.datasources[uid]) {
+      return this.datasources[uid];
     }
 
     try {
@@ -240,8 +231,8 @@ export class DatasourceSrv implements DataSourceService {
       }
       const dsPlugin = await pluginImporter.importDataSource(meta);
       // check if its in cache now
-      if (this.datasources[key]) {
-        return this.datasources[key];
+      if (this.datasources[uid]) {
+        return this.datasources[uid];
       }
 
       const instance = new dsPlugin.DataSourceClass(instanceSettings);
@@ -264,8 +255,7 @@ export class DatasourceSrv implements DataSourceService {
       }
 
       // store in instance cache
-      this.datasources[key] = instance;
-      this.datasources[instance.uid] = instance;
+      this.datasources[uid] = instance;
       return instance;
     } catch (err) {
       if (err instanceof Error) {
@@ -339,8 +329,7 @@ export class DatasourceSrv implements DataSourceService {
           // We will use the first one
           dsValue = dsValue[0];
         }
-        const dsSettings =
-          !Array.isArray(dsValue) && (this.settingsMapByName[dsValue] || this.settingsMapByUid[dsValue]);
+        const dsSettings = !Array.isArray(dsValue) && this.resolveKey(dsValue);
 
         if (dsSettings) {
           const key = `$\{${variable.name}\}`;

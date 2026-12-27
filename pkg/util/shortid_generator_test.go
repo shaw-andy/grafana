@@ -85,6 +85,11 @@ func TestValidateUID(t *testing.T) {
 			expected: nil,
 		},
 		{
+			name:     "no error when string is only digits",
+			uid:      "42",
+			expected: nil,
+		},
+		{
 			name:     "error when string is empty",
 			uid:      "",
 			expected: ErrUIDEmpty,

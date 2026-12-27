@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/services/datasources"
+	"github.com/grafana/grafana/pkg/util"
 	"github.com/grafana/grafana/pkg/util/testutil"
 )
 
@@ -109,6 +110,74 @@ func TestIntegrationDataAccess(t *testing.T) {
 			cmd.UID = "test/uid"
 			_, err := ss.AddDataSource(context.Background(), &cmd)
 			require.ErrorContains(t, err, "invalid format of UID")
+		})
+
+		t.Run("rejects identifiers that collide with another datasource's uid, name or id", func(t *testing.T) {
+			db := db.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
+			ss := SqlStore{db: db, logger: log.NewNopLogger()}
+			ctx := context.Background()
+			existing, err := ss.AddDataSource(ctx, &datasources.AddDataSourceCommand{
+				OrgID:  10,
+				Name:   "Prod",
+				Type:   datasources.DS_PROMETHEUS,
+				Access: datasources.DS_ACCESS_PROXY,
+				URL:    "http://prod.example",
+				UID:    "uid-prod",
+			})
+			require.NoError(t, err)
+
+			idUID := strconv.FormatInt(existing.ID, 10)
+			// Both are well-formed uids; only the overlap with the existing datasource is refused.
+			require.NoError(t, util.ValidateUID(idUID))
+			require.NoError(t, util.ValidateUID(existing.Name))
+
+			for _, tc := range []struct {
+				desc        string
+				name        string
+				uid         string
+				expectedErr error
+			}{
+				{desc: "uid equal to numeric id", name: "other-id", uid: idUID, expectedErr: datasources.ErrDataSourceUidExists},
+				{desc: "uid equal to name", name: "other-name", uid: existing.Name, expectedErr: datasources.ErrDataSourceUidExists},
+				{desc: "name equal to uid", name: existing.UID, uid: "other-uid", expectedErr: datasources.ErrDataSourceNameExists},
+			} {
+				t.Run(tc.desc, func(t *testing.T) {
+					_, err := ss.AddDataSource(ctx, &datasources.AddDataSourceCommand{
+						OrgID:  existing.OrgID,
+						Name:   tc.name,
+						Type:   datasources.DS_PROMETHEUS,
+						Access: datasources.DS_ACCESS_PROXY,
+						URL:    "http://other.example",
+						UID:    tc.uid,
+					})
+					require.ErrorIs(t, err, tc.expectedErr)
+
+					_, err = ss.GetDataSource(ctx, &datasources.GetDataSourceQuery{OrgID: existing.OrgID, UID: tc.uid})
+					require.ErrorIs(t, err, datasources.ErrDataSourceNotFound)
+				})
+			}
+
+			// A digit uid that matches neither a name nor a numeric id in this org is still accepted.
+			_, err = ss.AddDataSource(ctx, &datasources.AddDataSourceCommand{
+				OrgID:  existing.OrgID,
+				Name:   "unrelated",
+				Type:   datasources.DS_PROMETHEUS,
+				Access: datasources.DS_ACCESS_PROXY,
+				URL:    "http://example.test/free",
+				UID:    "000",
+			})
+			require.NoError(t, err)
+
+			// The same identifiers are free in another org.
+			_, err = ss.AddDataSource(ctx, &datasources.AddDataSourceCommand{
+				OrgID:  existing.OrgID + 1,
+				Name:   existing.UID,
+				Type:   datasources.DS_PROMETHEUS,
+				Access: datasources.DS_ACCESS_PROXY,
+				URL:    "http://example.test/other-org",
+				UID:    idUID,
+			})
+			require.NoError(t, err)
 		})
 	})
 
@@ -218,6 +287,40 @@ func TestIntegrationDataAccess(t *testing.T) {
 			ds, err := ss.UpdateDataSource(context.Background(), &cmd)
 			require.NoError(t, err)
 			require.Equal(t, "v0alpha1", ds.APIVersion)
+		})
+
+		t.Run("rejects changing identifiers to collide with another datasource", func(t *testing.T) {
+			db := db.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
+			ss := SqlStore{db: db, logger: log.NewNopLogger()}
+			ctx := context.Background()
+			existing := initDatasource(db)
+			ds, err := ss.AddDataSource(ctx, &datasources.AddDataSourceCommand{
+				OrgID:  existing.OrgID,
+				Name:   "second",
+				Type:   datasources.DS_PROMETHEUS,
+				Access: datasources.DS_ACCESS_PROXY,
+				URL:    "http://second.example",
+				UID:    "uid-second",
+			})
+			require.NoError(t, err)
+
+			update := func(name, uid string) error {
+				_, err := ss.UpdateDataSource(ctx, &datasources.UpdateDataSourceCommand{
+					ID:     ds.ID,
+					OrgID:  ds.OrgID,
+					Name:   name,
+					UID:    uid,
+					Type:   ds.Type,
+					Access: ds.Access,
+					URL:    ds.URL,
+				})
+				return err
+			}
+
+			require.ErrorIs(t, update(ds.Name, strconv.FormatInt(existing.ID, 10)), datasources.ErrDataSourceUidExists)
+			require.ErrorIs(t, update(ds.Name, existing.Name), datasources.ErrDataSourceUidExists)
+			require.ErrorIs(t, update(existing.UID, ds.UID), datasources.ErrDataSourceNameExists)
+			require.NoError(t, update(ds.Name, ds.UID))
 		})
 
 		t.Run("does not overwrite UID if not specified", func(t *testing.T) {
