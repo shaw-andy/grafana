@@ -1073,3 +1073,82 @@ func TestRouteAccessAuthorizeProvisioning(t *testing.T) {
 		})
 	}
 }
+
+func TestRouteAccessAuthorizeReadReceivers(t *testing.T) {
+	user := func(perms ...ac.Permission) identity.Requester {
+		return ac.BackgroundUser("test", orgID, org.RoleNone, perms)
+	}
+	readReceiver := func(name string) ac.Permission {
+		return ac.Permission{Action: ac.ActionAlertingReceiversRead, Scope: models.ScopeReceiversProvider.GetResourceScopeUID(models.NameToUid(name))}
+	}
+
+	testCases := []struct {
+		name                string
+		user                identity.Requester
+		receivers           []string
+		includeProvisioning bool
+		expectErr           bool
+	}{
+		{
+			name:      "no receivers referenced",
+			user:      user(),
+			receivers: nil,
+		},
+		{
+			name:      "no receiver read permission",
+			user:      user(),
+			receivers: []string{"receiver-1"},
+			expectErr: true,
+		},
+		{
+			name:      "scoped read on every referenced receiver",
+			user:      user(readReceiver("receiver-1"), readReceiver("receiver-2")),
+			receivers: []string{"receiver-1", "receiver-2", "receiver-1"},
+		},
+		{
+			name:      "scoped read on some referenced receivers",
+			user:      user(readReceiver("receiver-1")),
+			receivers: []string{"receiver-1", "receiver-2"},
+			expectErr: true,
+		},
+		{
+			name:      "read on all receivers",
+			user:      user(ac.Permission{Action: ac.ActionAlertingReceiversRead, Scope: models.ScopeReceiversAll}),
+			receivers: []string{"receiver-1", "receiver-2"},
+		},
+		{
+			name:      "legacy notifications:read",
+			user:      user(ac.Permission{Action: ac.ActionAlertingNotificationsRead}),
+			receivers: []string{"receiver-1"},
+		},
+		{
+			name:                "provisioning:read when provisioning actions enabled",
+			user:                user(ac.Permission{Action: ac.ActionAlertingProvisioningRead}),
+			receivers:           []string{"receiver-1"},
+			includeProvisioning: true,
+		},
+		{
+			name:      "provisioning:read has no effect when provisioning actions disabled",
+			user:      user(ac.Permission{Action: ac.ActionAlertingProvisioningRead}),
+			receivers: []string{"receiver-1"},
+			expectErr: true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			svc := NewRouteAccess[testRoute](&recordingAccessControlFake{}, fakes.NewFakeRoutePermissionsService(), testCase.includeProvisioning)
+
+			err := svc.AuthorizeReadReceivers(context.Background(), testCase.user, testCase.receivers...)
+
+			if testCase.expectErr {
+				assert.ErrorIs(t, err, ErrAuthorizationBase)
+				for _, name := range testCase.receivers {
+					assert.NotContains(t, err.Error(), name)
+				}
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}

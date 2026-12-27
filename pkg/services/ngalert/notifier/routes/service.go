@@ -40,6 +40,7 @@ type routeAccessControl interface {
 	AuthorizeCreate(ctx context.Context, user identity.Requester) error
 	AuthorizeUpdateByUID(ctx context.Context, user identity.Requester, uid string) error
 	AuthorizeDeleteByUID(ctx context.Context, user identity.Requester, uid string) error
+	AuthorizeReadReceivers(ctx context.Context, user identity.Requester, names ...string) error
 	SetDefaultPermissions(ctx context.Context, user identity.Requester, route *v1.ManagedRoute) error
 	DeleteAllPermissions(ctx context.Context, orgID int64, route *v1.ManagedRoute) error
 	Access(ctx context.Context, user identity.Requester, routes ...*v1.ManagedRoute) (map[string]models.RoutePermissionSet, error)
@@ -240,6 +241,13 @@ func (nps *Service) UpdateManagedRoute(ctx context.Context, orgID int64, name st
 		attribute.String("route_version", existing.Version),
 	))
 
+	// Receivers already used by this route are not re-checked, so users with access to the route can edit it
+	// without access to its receivers. Must run before the subtree is validated against the configuration,
+	// otherwise an unknown receiver would produce an error that confirms whether a receiver with that name exists.
+	if err := nps.routeAccess.AuthorizeReadReceivers(ctx, user, addedReceivers(&subtree, existing)...); err != nil {
+		return nil, err
+	}
+
 	err = nps.checkOptimisticConcurrency(name, existing, version)
 	if err != nil {
 		return nil, err
@@ -372,6 +380,12 @@ func (nps *Service) CreateManagedRoute(ctx context.Context, orgID int64, name st
 		return nil, err
 	}
 
+	// Must run before the subtree is validated against the configuration, otherwise an unknown receiver
+	// would produce an error that confirms whether a receiver with that name exists.
+	if err := nps.routeAccess.AuthorizeReadReceivers(ctx, user, referencedReceivers(&subtree)...); err != nil {
+		return nil, err
+	}
+
 	if err := nps.provenanceStatusTransitionValidator(ctx, models.ProvenanceNone, p); err != nil {
 		return nil, err
 	}
@@ -415,6 +429,36 @@ func (nps *Service) CreateManagedRoute(ctx context.Context, orgID int64, name st
 	))
 	nps.log.FromContext(ctx).Info("Created route", "name", name, "version", created.Version)
 	return created, nil
+}
+
+// addedReceivers returns the receivers referenced by route that are not referenced by the existing route.
+func addedReceivers(route *v1.Route, existing *v1.ManagedRoute) []string {
+	current := map[string]struct{}{}
+	for _, name := range referencedReceivers(&v1.Route{Receiver: existing.Receiver, Routes: existing.Routes}) {
+		current[name] = struct{}{}
+	}
+	var added []string
+	for _, name := range referencedReceivers(route) {
+		if _, ok := current[name]; !ok {
+			added = append(added, name)
+		}
+	}
+	return added
+}
+
+// referencedReceivers returns the names of all receivers referenced by the route and its descendants.
+func referencedReceivers(route *v1.Route) []string {
+	if route == nil {
+		return nil
+	}
+	var names []string
+	if route.Receiver != "" {
+		names = append(names, route.Receiver)
+	}
+	for _, child := range route.Routes {
+		names = append(names, referencedReceivers(child)...)
+	}
+	return names
 }
 
 // checkOptimisticConcurrency checks if the existing routes's version matches the desired version.

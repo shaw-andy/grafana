@@ -41,6 +41,9 @@ func NewDenyAllRouteAccessService[T models.Identified]() *FakeRouteAccessService
 		AuthorizeDeleteByUIDFunc: func(_ context.Context, _ identity.Requester, _ string) error {
 			return err
 		},
+		AuthorizeReadReceiversFunc: func(_ context.Context, _ identity.Requester, _ ...string) error {
+			return err
+		},
 		DeleteAllPermissionsFunc: func(_ context.Context, _ int64, _ T) error {
 			return err
 		},
@@ -54,19 +57,20 @@ func NewDenyAllRouteAccessService[T models.Identified]() *FakeRouteAccessService
 }
 
 type FakeRouteAccessService[T models.Identified] struct {
-	FilterReadFunc            func(context.Context, identity.Requester, ...T) ([]T, error)
-	AuthorizeReadFunc         func(context.Context, identity.Requester, T) error
-	HasReadFunc               func(context.Context, identity.Requester, T) (bool, error)
-	AuthorizeReadSomeFunc     func(context.Context, identity.Requester) error
-	AuthorizeReadByUIDFunc    func(context.Context, identity.Requester, string) error
-	AuthorizeCreateFunc       func(context.Context, identity.Requester) error
-	AuthorizeUpdateFunc       func(context.Context, identity.Requester, T) error
-	AuthorizeUpdateByUIDFunc  func(context.Context, identity.Requester, string) error
-	AuthorizeDeleteFunc       func(context.Context, identity.Requester, T) error
-	AuthorizeDeleteByUIDFunc  func(context.Context, identity.Requester, string) error
-	DeleteAllPermissionsFunc  func(context.Context, int64, T) error
-	SetDefaultPermissionsFunc func(context.Context, identity.Requester, T) error
-	AccessFunc                func(context.Context, identity.Requester, ...T) (map[string]models.RoutePermissionSet, error)
+	FilterReadFunc             func(context.Context, identity.Requester, ...T) ([]T, error)
+	AuthorizeReadFunc          func(context.Context, identity.Requester, T) error
+	HasReadFunc                func(context.Context, identity.Requester, T) (bool, error)
+	AuthorizeReadSomeFunc      func(context.Context, identity.Requester) error
+	AuthorizeReadByUIDFunc     func(context.Context, identity.Requester, string) error
+	AuthorizeCreateFunc        func(context.Context, identity.Requester) error
+	AuthorizeUpdateFunc        func(context.Context, identity.Requester, T) error
+	AuthorizeUpdateByUIDFunc   func(context.Context, identity.Requester, string) error
+	AuthorizeDeleteFunc        func(context.Context, identity.Requester, T) error
+	AuthorizeDeleteByUIDFunc   func(context.Context, identity.Requester, string) error
+	AuthorizeReadReceiversFunc func(context.Context, identity.Requester, ...string) error
+	DeleteAllPermissionsFunc   func(context.Context, int64, T) error
+	SetDefaultPermissionsFunc  func(context.Context, identity.Requester, T) error
+	AccessFunc                 func(context.Context, identity.Requester, ...T) (map[string]models.RoutePermissionSet, error)
 
 	Calls Calls
 }
@@ -147,6 +151,14 @@ func (s *FakeRouteAccessService[T]) AuthorizeDeleteByUID(ctx context.Context, us
 	s.Calls = append(s.Calls, Call{"AuthorizeDeleteByUID", []interface{}{ctx, user, uid}})
 	if s.AuthorizeDeleteByUIDFunc != nil {
 		return s.AuthorizeDeleteByUIDFunc(ctx, user, uid)
+	}
+	return nil
+}
+
+func (s *FakeRouteAccessService[T]) AuthorizeReadReceivers(ctx context.Context, user identity.Requester, names ...string) error {
+	s.Calls = append(s.Calls, Call{"AuthorizeReadReceivers", []interface{}{ctx, user, names}})
+	if s.AuthorizeReadReceiversFunc != nil {
+		return s.AuthorizeReadReceiversFunc(ctx, user, names...)
 	}
 	return nil
 }

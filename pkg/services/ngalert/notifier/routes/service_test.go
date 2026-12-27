@@ -2,16 +2,19 @@ package routes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
+	"github.com/grafana/grafana/pkg/services/accesscontrol/acimpl"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	ac "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol"
 	acfakes "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol/fakes"
@@ -371,7 +374,7 @@ func TestCreateManagedRoute(t *testing.T) {
 
 		_, err := sut.CreateManagedRoute(context.Background(), orgID, "new-route", v1.Route{Receiver: "grafana-default"}, models.ProvenanceNone, user)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"AuthorizeCreate", "SetDefaultPermissions"}, authz.Calls.Methods())
+		assert.Equal(t, []string{"AuthorizeCreate", "AuthorizeReadReceivers", "SetDefaultPermissions"}, authz.Calls.Methods())
 	})
 }
 
@@ -507,5 +510,136 @@ func TestManagedRouteCRUD_DefaultTreeAlias(t *testing.T) {
 		_, err := sut.CreateManagedRoute(context.Background(), orgID, models.DefaultRoutingTreeNameAlias, v1.Route{Receiver: "grafana-default"}, models.ProvenanceNone, user)
 		require.ErrorIs(t, err, models.ErrRouteExists)
 		assert.NotContains(t, rev.Config.ManagedRoutes, models.DefaultRoutingTreeNameAlias)
+	})
+}
+
+func TestManagedRouteCRUD_ContactPointAccess(t *testing.T) {
+	orgID := int64(1)
+	ctx := context.Background()
+	routeAccess := ac.NewRouteAccess[*v1.ManagedRoute](acimpl.ProvideAccessControlTest(), fakes.NewFakeRoutePermissionsService(), false)
+
+	userWithReceiverRead := func(scopes ...string) identity.Requester {
+		return &user.SignedInUser{OrgID: orgID, Permissions: map[int64]map[string][]string{orgID: {
+			accesscontrol.ActionAlertingManagedRoutesCreate: nil,
+			accesscontrol.ActionAlertingManagedRoutesRead:   {models.ScopeRoutesAll},
+			accesscontrol.ActionAlertingManagedRoutesWrite:  {models.ScopeRoutesAll},
+			accesscontrol.ActionAlertingReceiversRead:       scopes,
+		}}}
+	}
+	limitedUser := userWithReceiverRead(models.ScopeReceiversProvider.GetResourceScopeUID(models.NameToUid("allowed")))
+
+	newSut := func() (*Service, *legacy_storage.ConfigRevision) {
+		rev := &legacy_storage.ConfigRevision{
+			Config: &v1.AMConfigV1{
+				AlertmanagerConfig: v1.PostableApiAlertingConfig{
+					Config: v1.Config{Route: &v1.Route{Receiver: "grafana-default"}},
+				},
+				Receivers: v1.ReceiversFromSlice([]*v1.PostableApiReceiver{
+					{Name: "grafana-default"},
+					{Name: "allowed"},
+					{Name: "restricted"},
+				}),
+				ManagedRoutes: map[string]*v1.Route{
+					"existing":   {Receiver: "allowed"},
+					"restricted": {Receiver: "restricted"},
+				},
+			},
+			ConcurrencyToken: "test-token",
+		}
+		configStore := &legacy_storage.AlertmanagerConfigStoreFake{
+			GetFn: func(_ context.Context, _ int64) (*legacy_storage.ConfigRevision, error) {
+				return rev, nil
+			},
+		}
+		return createServiceSut(configStore, fakes.NewFakeProvisioningStore(), featuremgmt.WithFeatures(), routeAccess), rev
+	}
+
+	requireForbiddenWithoutName := func(t *testing.T, err error, name string) {
+		t.Helper()
+		var grafanaErr errutil.Error
+		require.ErrorAs(t, err, &grafanaErr)
+		require.Equal(t, errutil.StatusForbidden, grafanaErr.Reason.Status())
+		public, err := json.Marshal(grafanaErr.Public())
+		require.NoError(t, err)
+		require.NotContains(t, string(public), name)
+		require.NotContains(t, grafanaErr.Error(), name)
+	}
+
+	nested := func(root, child string) v1.Route {
+		return v1.Route{Receiver: root, Routes: []*v1.Route{{Routes: []*v1.Route{{Receiver: child}}}}}
+	}
+
+	for _, tc := range []struct {
+		desc     string
+		route    v1.Route
+		receiver string
+	}{
+		{desc: "root receiver", route: v1.Route{Receiver: "restricted"}, receiver: "restricted"},
+		{desc: "nested receiver", route: nested("allowed", "restricted"), receiver: "restricted"},
+		{desc: "unknown receiver", route: v1.Route{Receiver: "missing"}, receiver: "missing"},
+	} {
+		t.Run("create is forbidden with unreadable "+tc.desc, func(t *testing.T) {
+			sut, rev := newSut()
+
+			_, err := sut.CreateManagedRoute(ctx, orgID, "new-route", tc.route, models.ProvenanceNone, limitedUser)
+			requireForbiddenWithoutName(t, err, tc.receiver)
+			assert.NotContains(t, rev.Config.ManagedRoutes, "new-route")
+		})
+
+		t.Run("update is forbidden with unreadable "+tc.desc, func(t *testing.T) {
+			sut, rev := newSut()
+			current, err := sut.GetManagedRoute(ctx, orgID, "existing", limitedUser)
+			require.NoError(t, err)
+
+			_, err = sut.UpdateManagedRoute(ctx, orgID, "existing", tc.route, models.ProvenanceNone, current.Version, limitedUser)
+			requireForbiddenWithoutName(t, err, tc.receiver)
+			assert.Equal(t, &v1.Route{Receiver: "allowed"}, rev.Config.ManagedRoutes["existing"])
+		})
+	}
+
+	t.Run("update of the default tree is forbidden with unreadable receiver", func(t *testing.T) {
+		sut, rev := newSut()
+		current, err := sut.GetManagedRoute(ctx, orgID, models.DefaultRoutingTreeName, limitedUser)
+		require.NoError(t, err)
+
+		_, err = sut.UpdateManagedRoute(ctx, orgID, models.DefaultRoutingTreeName, v1.Route{Receiver: "restricted"}, models.ProvenanceNone, current.Version, limitedUser)
+		requireForbiddenWithoutName(t, err, "restricted")
+		assert.Equal(t, "grafana-default", rev.Config.AlertmanagerConfig.Route.Receiver)
+	})
+
+	t.Run("update can keep receivers already used by the route", func(t *testing.T) {
+		sut, rev := newSut()
+		current, err := sut.GetManagedRoute(ctx, orgID, "restricted", limitedUser)
+		require.NoError(t, err)
+
+		route := nested("restricted", "allowed")
+		_, err = sut.UpdateManagedRoute(ctx, orgID, "restricted", route, models.ProvenanceNone, current.Version, limitedUser)
+		require.NoError(t, err)
+		assert.Equal(t, &route, rev.Config.ManagedRoutes["restricted"])
+	})
+
+	t.Run("create and update succeed with readable receivers", func(t *testing.T) {
+		sut, rev := newSut()
+
+		created, err := sut.CreateManagedRoute(ctx, orgID, "new-route", nested("allowed", "allowed"), models.ProvenanceNone, limitedUser)
+		require.NoError(t, err)
+		_, err = sut.UpdateManagedRoute(ctx, orgID, "new-route", v1.Route{Receiver: "allowed"}, models.ProvenanceNone, created.Version, limitedUser)
+		require.NoError(t, err)
+		assert.Equal(t, "allowed", rev.Config.ManagedRoutes["new-route"].Receiver)
+	})
+
+	t.Run("user that can read all receivers can use any of them", func(t *testing.T) {
+		sut, rev := newSut()
+
+		_, err := sut.CreateManagedRoute(ctx, orgID, "new-route", nested("allowed", "restricted"), models.ProvenanceNone, userWithReceiverRead(models.ScopeReceiversAll))
+		require.NoError(t, err)
+		assert.Contains(t, rev.Config.ManagedRoutes, "new-route")
+	})
+
+	t.Run("unknown receiver is a validation error for a user that can read all receivers", func(t *testing.T) {
+		sut, _ := newSut()
+
+		_, err := sut.CreateManagedRoute(ctx, orgID, "new-route", v1.Route{Receiver: "missing"}, models.ProvenanceNone, userWithReceiverRead(models.ScopeReceiversAll))
+		require.ErrorIs(t, err, models.ErrRouteInvalidFormat)
 	})
 }

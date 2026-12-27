@@ -2,6 +2,7 @@ package accesscontrol
 
 import (
 	"context"
+	"errors"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	ac "github.com/grafana/grafana/pkg/services/accesscontrol"
@@ -123,6 +124,7 @@ type RouteAccess[T models.Identified] struct {
 	update            actionAccess[T]
 	delete            actionAccess[T]
 	permissions       actionAccess[T]
+	receivers         *ReceiverAccess[identified]
 	permissionService permissionsService
 }
 
@@ -133,6 +135,7 @@ type RouteAccess[T models.Identified] struct {
 func NewRouteAccess[T models.Identified](a ac.AccessControl, permissionsService permissionsService, includeProvisioningActions bool) *RouteAccess[T] {
 	routeAccess := &RouteAccess[T]{
 		permissionService: permissionsService,
+		receivers:         NewReceiverAccess[identified](a, includeProvisioningActions),
 		read: actionAccess[T]{
 			genericService: genericService{
 				ac: a,
@@ -263,6 +266,26 @@ func (s RouteAccess[T]) AuthorizeUpdateByUID(ctx context.Context, user identity.
 // AuthorizeReadByUID checks if user has access to read a route by name.
 func (s RouteAccess[T]) AuthorizeReadByUID(ctx context.Context, user identity.Requester, name string) error {
 	return s.read.Authorize(ctx, user, identified{uid: models.CanonicalizeRoutingTreeName(name)})
+}
+
+// AuthorizeReadReceivers checks if user can read every receiver referenced by name. The returned error is the same
+// for every denied or unknown receiver and does not include its name, so it cannot be used to discover receivers.
+func (s RouteAccess[T]) AuthorizeReadReceivers(ctx context.Context, user identity.Requester, names ...string) error {
+	checked := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if _, ok := checked[name]; ok {
+			continue
+		}
+		checked[name] = struct{}{}
+		ok, err := s.receivers.read.Has(ctx, user, identified{uid: models.NameToUid(name)})
+		if err != nil && !errors.Is(err, ErrAuthorizationBase) {
+			return err
+		}
+		if !ok {
+			return NewAuthorizationErrorGeneric("use one or more contact points referenced by the route")
+		}
+	}
+	return nil
 }
 
 func (s RouteAccess[T]) DeleteAllPermissions(ctx context.Context, orgID int64, route *v1.ManagedRoute) error {

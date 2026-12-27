@@ -124,6 +124,7 @@ func TestIntegrationAccessControl(t *testing.T) {
 				accesscontrol.ActionAlertingManagedRoutesCreate,
 			},
 		},
+		readAllReceiversPermission(),
 	})
 
 	testCases := []testCase{
@@ -383,6 +384,69 @@ func TestIntegrationAccessControl(t *testing.T) {
 		err := adminClient.Delete(ctx, defaultTreeIdentifier, resource.DeleteOptions{})
 		require.NoError(t, err)
 	}
+}
+
+func TestIntegrationContactPointAccess(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	ctx := context.Background()
+	helper := getTestHelper(t)
+	admin := helper.Org1.Admin
+
+	adminClient, err := v1beta1.NewRoutingTreeClientFromGenerator(admin.GetClientRegistry())
+	require.NoError(t, err)
+	current, err := adminClient.Get(ctx, defaultTreeIdentifier)
+	require.NoError(t, err)
+	readable := current.Spec.Defaults.Receiver
+	restricted := "restricted-contact-point"
+	createReceiverStubs(t, admin, []*v1model.PostableApiReceiver{{Name: restricted}})
+
+	routesWriter := helper.CreateUser("RoutesWriterWithOneContactPoint", apis.Org1, org.RoleNone, []resourcepermissions.SetResourcePermissionCommand{
+		{
+			Actions: []string{accesscontrol.ActionAlertingManagedRoutesCreate},
+		},
+		createWildcardPermission(accesscontrol.ActionAlertingManagedRoutesRead, accesscontrol.ActionAlertingManagedRoutesWrite),
+		{
+			Actions:           []string{accesscontrol.ActionAlertingReceiversRead},
+			Resource:          models.ScopeReceiversRoot,
+			ResourceAttribute: "uid",
+			ResourceID:        models.NameToUid(readable),
+		},
+	})
+	client, err := v1beta1.NewRoutingTreeClientFromGenerator(routesWriter.GetClientRegistry())
+	require.NoError(t, err)
+
+	newTree := func(name, receiver string) *v1beta1.RoutingTree {
+		return &v1beta1.RoutingTree{
+			ObjectMeta: v1.ObjectMeta{Name: name, Namespace: apis.DefaultNamespace},
+			Spec: v1beta1.RoutingTreeSpec{
+				Defaults: v1beta1.RoutingTreeRouteDefaults{Receiver: receiver},
+			},
+		}
+	}
+
+	t.Run("should be forbidden to create routing tree with contact point the user cannot read", func(t *testing.T) {
+		_, err := client.Create(ctx, newTree("restricted-tree", restricted), resource.CreateOptions{})
+		require.Truef(t, errors.IsForbidden(err), "should get Forbidden error but got %s", err)
+	})
+
+	t.Run("should be forbidden to create routing tree with unknown contact point", func(t *testing.T) {
+		_, err := client.Create(ctx, newTree("unknown-tree", "unknown-contact-point"), resource.CreateOptions{})
+		require.Truef(t, errors.IsForbidden(err), "should get Forbidden error but got %s", err)
+		require.NotContains(t, err.Error(), "unknown-contact-point")
+	})
+
+	t.Run("should be able to create routing tree with contact point the user can read", func(t *testing.T) {
+		created, err := client.Create(ctx, newTree("readable-tree", readable), resource.CreateOptions{})
+		require.NoError(t, err)
+
+		t.Run("should be forbidden to add contact point the user cannot read", func(t *testing.T) {
+			updated := created.Copy().(*v1beta1.RoutingTree)
+			updated.Spec.Routes = []v1beta1.RoutingTreeRoute{{Receiver: &restricted}}
+			_, err := client.Update(ctx, updated, resource.UpdateOptions{})
+			require.Truef(t, errors.IsForbidden(err), "should get Forbidden error but got %s", err)
+		})
+	})
 }
 
 func TestIntegrationProvisioning(t *testing.T) {
@@ -1177,6 +1241,7 @@ func TestIntegrationResourcePermissions(t *testing.T) {
 		{
 			Actions: []string{accesscontrol.ActionAlertingManagedRoutesCreate},
 		},
+		readAllReceiversPermission(),
 	})
 
 	admin := org1.Admin
@@ -1591,6 +1656,15 @@ func createTimeIntervalStubs(t *testing.T, user apis.User, timeIntervals []v1mod
 		res[ti.Title] = created
 	}
 	return res
+}
+
+func readAllReceiversPermission() resourcepermissions.SetResourcePermissionCommand {
+	return resourcepermissions.SetResourcePermissionCommand{
+		Actions:           []string{accesscontrol.ActionAlertingReceiversRead},
+		Resource:          models.ScopeReceiversRoot,
+		ResourceAttribute: "uid",
+		ResourceID:        "*",
+	}
 }
 
 func createWildcardPermission(actions ...string) resourcepermissions.SetResourcePermissionCommand {
