@@ -1151,6 +1151,62 @@ func TestIncrementalSync_MissingFolderMetadata(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "detect missing folder metadata: read tree failed")
 	})
+
+	t.Run("many folders keep a bounded warning list", func(t *testing.T) {
+		const folders = 50
+		repo := newCompositeRepoWithConfig(t)
+		tree := make([]repository.FileTreeEntry, 0, folders*2)
+		for i := range folders {
+			dir := fmt.Sprintf("folder-%02d", i)
+			tree = append(tree,
+				repository.FileTreeEntry{Path: dir, Blob: false},
+				repository.FileTreeEntry{Path: dir + "/.keep", Blob: true},
+			)
+		}
+		repo.MockReader.On("ReadTree", mock.Anything, "ref").Return(tree, nil)
+
+		progress := jobs.NewJobProgressRecorder(func(context.Context, provisioning.JobStatus) error { return nil }, nil, provisioning.JobActionPull)
+		progress.StrictMaxErrors(20)
+
+		err := IncrementalSync(context.Background(), repo, "ref", "ref", resources.NewMockRepositoryResources(t), progress, tracing.NewNoopTracerService(), jobs.RegisterJobMetrics(prometheus.NewPedanticRegistry()), newPermissiveMockQuotaTracker(t), true)
+		require.NoError(t, err)
+		require.NoError(t, progress.TooManyErrors())
+		requireBoundedFolderWarnings(t, progress.Complete(context.Background(), nil), folders)
+	})
+}
+
+func TestRecordInvalidFolderMetadataWarnings_BoundsRetainedWarnings(t *testing.T) {
+	const folders = 50
+	invalid := make([]*resources.InvalidFolderMetadata, 0, folders)
+	for i := range folders {
+		invalid = append(invalid, resources.NewInvalidFolderMetadata(fmt.Sprintf("folder-%02d/", i), errors.New("missing metadata.name")))
+	}
+
+	progress := jobs.NewJobProgressRecorder(func(context.Context, provisioning.JobStatus) error { return nil }, nil, provisioning.JobActionPull)
+	progress.StrictMaxErrors(20)
+	recordInvalidFolderMetadataWarnings(context.Background(), invalid, progress)
+
+	require.NoError(t, progress.TooManyErrors())
+	requireBoundedFolderWarnings(t, progress.Complete(context.Background(), nil), folders)
+}
+
+// requireBoundedFolderWarnings checks that a job status keeps at most as many
+// warning strings as the job's short error list, while still counting every
+// folder warning that was recorded.
+func requireBoundedFolderWarnings(t *testing.T, status provisioning.JobStatus, folders int) {
+	t.Helper()
+
+	const maxMessages = 20
+	require.Equal(t, provisioning.JobStateWarning, status.State)
+	require.Len(t, status.Warnings, maxMessages)
+	var retained int
+	var counted int64
+	for _, summary := range status.Summary {
+		retained += len(summary.Warnings)
+		counted += summary.Warning
+	}
+	require.LessOrEqual(t, retained, maxMessages)
+	require.Equal(t, int64(folders), counted)
 }
 
 func TestIncrementalSync_InvalidFolderMetadata(t *testing.T) {

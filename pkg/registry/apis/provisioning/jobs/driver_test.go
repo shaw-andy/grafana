@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	appcontroller "github.com/grafana/grafana/apps/provisioning/pkg/controller"
 	appjobs "github.com/grafana/grafana/apps/provisioning/pkg/jobs"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
+	"github.com/grafana/grafana/pkg/registry/apis/provisioning/resources"
 )
 
 func newConflictError() error {
@@ -848,4 +850,34 @@ func TestWithJobAuthorSignature(t *testing.T) {
 			assert.Equal(t, tt.expected, repository.GetAuthorSignature(ctx))
 		})
 	}
+}
+
+func TestOnProgressPersistsBoundedFolderMetadataWarnings(t *testing.T) {
+	ctx := context.Background()
+	const folders = 40
+
+	store := &MockStore{}
+	var persisted []provisioning.JobStatus
+	store.EXPECT().Update(mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, job *provisioning.Job) (*provisioning.Job, error) {
+			persisted = append(persisted, *job.Status.DeepCopy())
+			return job.DeepCopy(), nil
+		})
+
+	driver := &jobProcessor{store: store, currentJob: makeTestJob("1")}
+	recorder := NewJobProgressRecorder(driver.onProgress(), nil, provisioning.JobActionPull)
+	for i := range folders {
+		path := fmt.Sprintf("folder-%02d/", i)
+		recorder.Record(ctx, NewFolderResult(path).
+			WithAction(repository.FileActionIgnored).
+			WithWarning(resources.NewMissingFolderMetadata(path)).
+			Build())
+	}
+	recorder.SetTotal(ctx, folders)
+
+	require.NotEmpty(t, persisted)
+	for _, status := range persisted {
+		requireBoundedMessages(t, status)
+	}
+	require.Equal(t, int64(folders), countWarnings(persisted[len(persisted)-1]))
 }

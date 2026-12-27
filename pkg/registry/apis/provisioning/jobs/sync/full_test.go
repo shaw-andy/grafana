@@ -115,6 +115,39 @@ func TestFullSync_NoChanges(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestFullSync_FolderMetadataWarningsAreBounded(t *testing.T) {
+	const folders = 30
+	repo := repository.NewMockRepository(t)
+	repoResources := resources.NewMockRepositoryResources(t)
+	clients := resources.NewMockResourceClients(t)
+	compareFn := NewMockCompareFn(t)
+
+	repo.On("Config").Return(&provisioning.Repository{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "test-repo",
+		},
+	})
+
+	missing := make([]string, 0, folders)
+	invalid := make([]*resources.InvalidFolderMetadata, 0, folders)
+	for i := range folders {
+		missing = append(missing, fmt.Sprintf("missing-%02d/", i))
+		invalid = append(invalid, resources.NewInvalidFolderMetadata(fmt.Sprintf("invalid-%02d/", i), errors.New("missing metadata.name")))
+	}
+	compareFn.On("Execute", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return([]ResourceFileChange{}, missing, invalid, nil)
+
+	progress := jobs.NewJobProgressRecorder(func(context.Context, provisioning.JobStatus) error { return nil }, nil, provisioning.JobActionPull)
+	progress.StrictMaxErrors(20)
+
+	err := FullSync(context.Background(), repo, compareFn.Execute, clients, "current-ref", repoResources, progress, tracing.NewNoopTracerService(), 10, jobs.RegisterJobMetrics(prometheus.NewPedanticRegistry()), quotas.NewInMemoryQuotaTracker(0, 0), true, 0)
+	require.NoError(t, err)
+	require.NoError(t, progress.TooManyErrors())
+
+	status := progress.Complete(context.Background(), nil)
+	requireBoundedFolderWarnings(t, status, folders*2)
+	require.Equal(t, "no changes to sync", status.Message)
+}
+
 func TestFullSync_SuccessfulFolderCreation(t *testing.T) {
 	repo := repository.NewMockRepository(t)
 	repoResources := resources.NewMockRepositoryResources(t)
