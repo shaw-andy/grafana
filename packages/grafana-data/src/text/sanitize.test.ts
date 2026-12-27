@@ -91,6 +91,37 @@ describe('sanitize', () => {
       expect(str).toBe('<a href="https://example.com">Link</a>');
     });
   });
+
+  describe('styles that load resources', () => {
+    it.each([
+      ['style element url', '<p>Hello</p><div><style>body { background-image: url("/logout"); }</style></div>'],
+      ['style element @import', '<p>Hello</p><div><style>@import url(/logout);</style></div>'],
+      ['style element quoted @import', '<p>Hello</p><div><style>@import "/profile/switch-org/2";</style></div>'],
+      ['style element escaped @import', '<p>Hello</p><div><style>@\\69mport "/logout";</style></div>'],
+      ['style element @font-face src', '<p>Hello</p><div><style>@font-face { src: url(/logout) }</style></div>'],
+    ])('removes a %s', (_name, html) => {
+      expect(sanitize(html)).toBe('<p>Hello</p><div></div>');
+    });
+
+    it.each([
+      ['url', `<div style="background-image: url('/profile/switch-org/2')">x</div>`],
+      ['url with a query', '<div style="background:url(/logout?next=/)">x</div>'],
+      ['upper-case url', '<div style="background:URL(/logout)">x</div>'],
+      ['escaped url path', '<div style="background-image:url(/\\6c ogout)">x</div>'],
+      ['escaped url function name', '<div style="background:u\\72l(/logout)">x</div>'],
+      ['entity-encoded url', '<div style="background:url&#40;/logout)">x</div>'],
+      ['image-set', `<div style="background:image-set('/logout' 1x)">x</div>`],
+      ['prefixed image-set', `<div style="background:-webkit-image-set('/logout' 1x)">x</div>`],
+    ])('removes a style attribute with %s', (_name, html) => {
+      expect(sanitize(html)).toBe('<div>x</div>');
+    });
+
+    it('keeps styles that do not load resources', () => {
+      const html =
+        '<div><style>p { color: red; }</style><span style="color: red; font-family: &quot;Inter&quot;">x</span></div>';
+      expect(sanitize(html)).toBe(html);
+    });
+  });
 });
 
 describe('validatePath', () => {
