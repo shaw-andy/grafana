@@ -5,8 +5,10 @@ package sql
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/grafana/grafana/pkg/setting"
 )
 
 func TestQueryFrames(t *testing.T) {
@@ -412,6 +416,90 @@ func TestQueryFrames_FileReadsDisabled(t *testing.T) {
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "file read operations")
+}
+
+func TestQueryFrames_LikeStopsAtTimeout(t *testing.T) {
+	wildcards := strings.Repeat("_", 4000)
+	subject := data.NewFrame("", data.NewField("s", nil, []string{strings.Repeat("a", 300_000)}))
+	subject.RefID = "B"
+
+	tests := []struct {
+		name  string
+		query string
+	}{
+		{
+			name:  "suffix that cannot match",
+			query: fmt.Sprintf("SELECT REPEAT('a', 300000) LIKE '%%%sx'", wildcards),
+		},
+		{
+			name:  "many percent wildcards",
+			query: fmt.Sprintf("SELECT REPEAT('a', 300000) LIKE '%s'", strings.Repeat("%_", 2000)+"x"),
+		},
+		{
+			name:  "inner segment that cannot match",
+			query: fmt.Sprintf("SELECT REPEAT('a', 300000) LIKE '%%%sx%%'", wildcards),
+		},
+		{
+			name:  "computed pattern",
+			query: "SELECT REPEAT('a', 300000) LIKE CONCAT('%', REPEAT('_', 4000), 'x%')",
+		},
+		{
+			name:  "frame column in subquery",
+			query: fmt.Sprintf("SELECT * FROM B WHERE s IN (SELECT s FROM B WHERE s LIKE '%%%sx%%')", wildcards),
+		},
+	}
+
+	db := DB{}
+	timeout := 250 * time.Millisecond
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Less(t, len(tt.query), int(setting.DefaultSQLExpressionQueryLengthLimit))
+
+			start := time.Now()
+			_, err := db.QueryFrames(context.Background(), &testTracer{}, "A", tt.query, []*data.Frame{subject}, WithTimeout(timeout))
+			elapsed := time.Since(start)
+			require.Lessf(t, elapsed, timeout+time.Second, "LIKE ran for %s with a %s timeout (err=%v)", elapsed, timeout, err)
+			if err != nil {
+				var sqlErr *ErrorWithCategory
+				require.ErrorAs(t, err, &sqlErr)
+				require.Equal(t, ErrCategoryTimeout, sqlErr.Category())
+			}
+		})
+	}
+}
+
+func TestQueryFrames_Like(t *testing.T) {
+	db := DB{}
+	frame := data.NewFrame("", data.NewField("s", nil, []string{"abc", "ABC", "a%c", "xyz", ""}))
+	frame.RefID = "B"
+
+	tests := []struct {
+		query    string
+		expected []string
+	}{
+		{query: "SELECT s FROM B WHERE s LIKE 'a%'", expected: []string{"abc", "a%c"}},
+		{query: "SELECT s FROM B WHERE s LIKE '_b_'", expected: []string{"abc"}},
+		{query: `SELECT s FROM B WHERE s LIKE 'a\\%c'`, expected: []string{"a%c"}},
+		{query: "SELECT s FROM B WHERE s LIKE 'a!%c' ESCAPE '!'", expected: []string{"a%c"}},
+		{query: "SELECT s FROM B WHERE s NOT LIKE '%c'", expected: []string{"ABC", "xyz", ""}},
+		{query: "SELECT s FROM B WHERE s LIKE ''", expected: []string{""}},
+		{query: "SELECT s FROM B WHERE s LIKE CONCAT('%', 'y', '%')", expected: []string{"xyz"}},
+		{query: "SELECT s FROM B WHERE s IN (SELECT s FROM B WHERE s LIKE '%b%')", expected: []string{"abc"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			f, err := db.QueryFrames(context.Background(), &testTracer{}, "A", tt.query, []*data.Frame{frame}, WithTimeout(time.Second))
+			require.NoError(t, err)
+			got := make([]string, f.Rows())
+			for i := range got {
+				v, ok := f.Fields[0].ConcreteAt(i)
+				require.True(t, ok)
+				got[i] = v.(string)
+			}
+			require.ElementsMatch(t, tt.expected, got)
+		})
+	}
 }
 
 type testTracer struct {

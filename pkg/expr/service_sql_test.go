@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/grafana/grafana/pkg/expr/sql"
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
+	"github.com/grafana/grafana/pkg/setting"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
@@ -243,5 +245,26 @@ func TestSQLServiceErrors(t *testing.T) {
 		require.Equal(t, sql.ErrCategoryQueryTooLong, sqlErr.Category())
 
 		require.Equal(t, 1.0, counterVal(t, s.metrics.SqlCommandCount, "error", sql.ErrCategoryQueryTooLong))
+	})
+
+	t.Run("LIKE comparison stops at the configured timeout", func(t *testing.T) {
+		query := fmt.Sprintf("SELECT REPEAT('a', 300000) LIKE '%%%sx%%'", strings.Repeat("_", 4000))
+		s, req := newMockQueryService(resp, newABSQLQueries(query))
+		s.features = featuremgmt.WithFeatures(featuremgmt.FlagSqlExpressions)
+		s.cfg.SQLExpressionQueryLengthLimit = setting.DefaultSQLExpressionQueryLengthLimit
+		s.cfg.SQLExpressionTimeout = 250 * time.Millisecond
+
+		pl, err := s.BuildPipeline(t.Context(), req)
+		require.NoError(t, err)
+
+		start := time.Now()
+		rsp, err := s.ExecutePipeline(context.Background(), time.Now(), pl)
+		elapsed := time.Since(start)
+		require.NoError(t, err)
+		require.Less(t, elapsed, s.cfg.SQLExpressionTimeout+time.Second)
+
+		var sqlErr *sql.ErrorWithCategory
+		require.ErrorAs(t, rsp.Responses["sqlExpression"].Error, &sqlErr)
+		require.Equal(t, sql.ErrCategoryTimeout, sqlErr.Category())
 	})
 }

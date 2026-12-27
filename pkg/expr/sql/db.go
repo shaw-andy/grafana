@@ -86,7 +86,10 @@ func (db *DB) QueryFrames(ctx context.Context, tracer tracing.Tracer, name strin
 	//ctx.SetSessionVariable(ctx, "secure_file_priv", "")
 
 	// TODO: Check if it's wise to reuse the existing provider, rather than creating a new one
-	a := analyzer.NewDefault(pro)
+	a := analyzer.NewBuilder(pro).
+		AddPreAnalyzeRule(replaceLikeRuleID, replaceLike).
+		AddPostValidationRule(replaceLikeRuleID, replaceLike).
+		Build()
 
 	engine := sqle.New(a, &sqle.Config{
 		IsReadOnly: true,
