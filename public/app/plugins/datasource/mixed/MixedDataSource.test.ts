@@ -1,4 +1,4 @@
-import { lastValueFrom } from 'rxjs';
+import { lastValueFrom, of } from 'rxjs';
 import { getQueryOptions } from 'test/helpers/getQueryOptions';
 import { DatasourceSrvMock, MockObservableDataSourceApi } from 'test/mocks/datasource_srv';
 
@@ -249,6 +249,91 @@ describe('MixedDatasource', () => {
     ).toEmitValuesWith((results) => {
       expect(results).toHaveLength(1);
       expect(results[0].data).toHaveLength(0);
+    });
+  });
+
+  describe('when a datasource variable resolves to the mixed datasource', () => {
+    const mixedDS = new MixedDatasource({
+      name: MIXED_DATASOURCE_NAME,
+      uid: MIXED_DATASOURCE_NAME,
+      type: 'mixed',
+      meta: { id: 'mixed', mixed: true },
+    } as DataSourceInstanceSettings);
+    let querySpy: jest.SpyInstance;
+
+    const sceneWithDsVariable = (value: string | string[]) =>
+      new SceneFlexLayout({
+        children: [],
+        $variables: new SceneVariableSet({ variables: [new CustomVariable({ name: 'ds', value })] }),
+      });
+
+    const variableRequest = (scopedVars = {}) =>
+      ({ targets: [{ refId: 'A', datasource: { uid: '$ds' } }], scopedVars }) as unknown as DataQueryRequest;
+
+    beforeEach(() => {
+      const originalQuery = MixedDatasource.prototype.query;
+      // Caps nested calls so a regression fails the call count assertions instead of hanging the test run
+      querySpy = jest.spyOn(MixedDatasource.prototype, 'query').mockImplementation(function (
+        this: MixedDatasource,
+        request
+      ) {
+        return querySpy.mock.calls.length > 5 ? of({ data: [] }) : originalQuery.call(this, request);
+      });
+      setDataSourceSrv({
+        ...datasourceSrv,
+        get: (uid: string) =>
+          uid === MIXED_DATASOURCE_NAME || uid === 'mixed-alias' ? Promise.resolve(mixedDS) : datasourceSrv.get(uid),
+        getInstanceSettings: jest.fn().mockReturnValue({ meta: {} }),
+        getList: jest.fn(),
+        reload: jest.fn(),
+        registerRuntimeDataSource: jest.fn(),
+      });
+    });
+
+    afterEach(() => {
+      querySpy.mockRestore();
+    });
+
+    it('should not run the mixed datasource again for a single value scene variable', async () => {
+      const scene = sceneWithDsVariable(MIXED_DATASOURCE_NAME);
+
+      const results = await lastValueFrom(mixedDS.query(variableRequest({ __sceneObject: { value: scene } })));
+
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(results.data).toEqual([]);
+    });
+
+    it('should only run the other datasources of a multi value scene variable', async () => {
+      const scene = sceneWithDsVariable(['B', MIXED_DATASOURCE_NAME]);
+
+      await expect(mixedDS.query(variableRequest({ __sceneObject: { value: scene } }))).toEmitValuesWith((results) => {
+        expect(results.map((result) => result.data)).toEqual([['BBBB']]);
+        expect(results[0].state).toBe(LoadingState.Done);
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not run the mixed datasource again for a dashboard template variable', async () => {
+      const templateSrv = new TemplateSrv();
+      templateSrv.init([
+        { name: 'ds', type: 'custom', current: { text: MIXED_DATASOURCE_NAME, value: MIXED_DATASOURCE_NAME } },
+      ]);
+      setTemplateSrv(templateSrv);
+
+      await lastValueFrom(mixedDS.query(variableRequest()));
+
+      expect(querySpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not run a mixed datasource loaded through another uid', async () => {
+      const scene = sceneWithDsVariable('mixed-alias');
+
+      await expect(mixedDS.query(variableRequest({ __sceneObject: { value: scene } }))).toEmitValuesWith((results) => {
+        expect(results).toHaveLength(1);
+        expect(results[0].data).toEqual([]);
+        expect(results[0].state).toBe(LoadingState.Done);
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
     });
   });
 });

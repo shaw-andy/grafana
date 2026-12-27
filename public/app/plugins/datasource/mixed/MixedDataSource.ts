@@ -88,7 +88,7 @@ export class MixedDatasource extends DataSourceApi<DataQuery> {
         }
 
         for (const uid of value) {
-          if (uid === 'default') {
+          if (uid === 'default' || isMixedDatasourceUid(uid)) {
             continue;
           }
 
@@ -108,7 +108,7 @@ export class MixedDatasource extends DataSourceApi<DataQuery> {
       }
     );
 
-    if (datasourceUid !== '') {
+    if (datasourceUid !== '' && !isMixedDatasourceUid(datasourceUid)) {
       batches.push({
         datasource: getDataSourceSrv().get(datasourceUid),
         queries: cloneDeep(queries),
@@ -125,6 +125,12 @@ export class MixedDatasource extends DataSourceApi<DataQuery> {
     const runningQueries = mixed.filter(this.isQueryable).map((query, i) =>
       from(query.datasource).pipe(
         mergeMap((api: DataSourceApi) => {
+          // A mixed datasource must never run another mixed datasource, otherwise a variable that resolves
+          // to mixed makes the request call itself forever.
+          if (isMixedDatasourceApi(api)) {
+            return of<DataQueryResponse[]>([{ data: [], state: LoadingState.Loading, key: mixedRequestId(i) }]);
+          }
+
           const dsRequest = cloneDeep(request);
           dsRequest.requestId = mixedRequestId(i, dsRequest.requestId);
           dsRequest.targets = query.queries;
@@ -185,6 +191,14 @@ export class MixedDatasource extends DataSourceApi<DataQuery> {
 
     return responses;
   }
+}
+
+function isMixedDatasourceUid(uid: string): boolean {
+  return uid === MIXED_DATASOURCE_NAME || Boolean(getDataSourceSrv().getInstanceSettings(uid)?.meta?.mixed);
+}
+
+function isMixedDatasourceApi(api: DataSourceApi): boolean {
+  return api instanceof MixedDatasource || api.uid === MIXED_DATASOURCE_NAME || Boolean(api.meta?.mixed);
 }
 
 function flattenResponses(): OperatorFunction<DataQueryResponse[][], DataQueryResponse[]> {
