@@ -20,20 +20,28 @@ var (
 	pluginProxyTransport *http.Transport
 )
 
+// newPluginProxyTransport builds the transport shared by every app plugin route.
+// Server-initiated TLS renegotiation stays disabled: plugin routes point at
+// third-party hosts, and honoring their renegotiation requests would let one
+// of them keep the Grafana process busy redoing handshakes.
+func newPluginProxyTransport(skipVerifyTLS bool) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: skipVerifyTLS,
+			Renegotiation:      tls.RenegotiateNever,
+		},
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+}
+
 func (hs *HTTPServer) ProxyPluginRequest(c *contextmodel.ReqContext) {
 	once.Do(func() {
-		pluginProxyTransport = &http.Transport{
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: hs.Cfg.PluginsAppsSkipVerifyTLS,
-				Renegotiation:      tls.RenegotiateFreelyAsClient,
-			},
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   30 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			TLSHandshakeTimeout: 10 * time.Second,
-		}
+		pluginProxyTransport = newPluginProxyTransport(hs.Cfg.PluginsAppsSkipVerifyTLS)
 	})
 
 	pluginID := web.Params(c.Req)[":pluginId"]
