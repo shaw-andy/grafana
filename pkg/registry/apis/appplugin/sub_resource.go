@@ -2,6 +2,7 @@ package appplugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,9 @@ import (
 	apppluginV0 "github.com/grafana/grafana/pkg/apis/appplugin/v0alpha1"
 	"github.com/grafana/grafana/pkg/plugins/httpresponsesender"
 )
+
+// Matches the cap on the legacy /api/plugins/:pluginId/resources handler.
+const maxResourceBodySize = 128 * 1024 * 1024 // 128 MiB
 
 type subResourceREST struct {
 	pluginID        string
@@ -77,10 +81,13 @@ func (r *subResourceREST) Connect(ctx context.Context, name string, opts runtime
 			return
 		}
 
-		body, err := io.ReadAll(req.Body)
+		body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxResourceBodySize))
 		if err != nil {
 			backend.Logger.Error("failed to read request body", "error", err)
 			m.SetError()
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				err = k8serrors.NewRequestEntityTooLargeError(fmt.Sprintf("request body exceeds %d bytes", maxResourceBodySize))
+			}
 			responder.Error(err)
 			return
 		}
