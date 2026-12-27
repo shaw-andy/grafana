@@ -54,17 +54,7 @@ func (hs *HTTPServer) GetPluginList(c *contextmodel.ReqContext) response.Respons
 	// "1" => filter out non-core plugins
 	coreFilter := c.Query("core")
 
-	// FIXME: while we don't have permissions for listing plugins we need this complex check:
-	// When using access control, should be able to list non-core plugins:
-	//  * anyone that can create a data source
-	//  * anyone that can install a plugin
-	// Fallback to only letting admins list non-core plugins
-	reqOrgAdmin := ac.ReqHasRole(org.RoleAdmin)
-	hasAccess := ac.HasAccess(hs.AccessControl, c)
-	canListNonCorePlugins := reqOrgAdmin(c) || hasAccess(ac.EvalAny(
-		ac.EvalPermission(datasources.ActionCreate),
-		ac.EvalPermission(pluginaccesscontrol.ActionInstall),
-	))
+	canViewNonCorePlugin := hs.nonCorePluginVisibility(c)
 
 	pluginSettingsMap, err := hs.pluginSettings(c.Req.Context(), c.GetOrgID())
 	if err != nil {
@@ -94,13 +84,7 @@ func (hs *HTTPServer) GetPluginList(c *contextmodel.ReqContext) response.Respons
 			continue
 		}
 
-		// FIXME: while we don't have permissions for listing plugins we need this complex check:
-		// When using access control, should be able to list non-core plugins:
-		//  * anyone that can create a data source
-		//  * anyone that can install a plugin
-		// Should be able to list this installed plugin:
-		//  * anyone that can edit its settings
-		if !pluginDef.IsCorePlugin() && !canListNonCorePlugins && !hasAccess(ac.EvalPermission(pluginaccesscontrol.ActionWrite, pluginaccesscontrol.ScopeProvider.GetResourceScope(pluginDef.ID))) {
+		if !pluginDef.IsCorePlugin() && !canViewNonCorePlugin(pluginDef.ID) {
 			continue
 		}
 
@@ -462,7 +446,43 @@ func (hs *HTTPServer) CheckHealth(c *contextmodel.ReqContext) response.Response 
 }
 
 func (hs *HTTPServer) GetPluginErrorsList(c *contextmodel.ReqContext) response.Response {
-	return response.JSON(http.StatusOK, hs.pluginErrorResolver.PluginErrors(c.Req.Context()))
+	canViewNonCorePlugin := hs.nonCorePluginVisibility(c)
+
+	// Plugins that failed to load are not in the plugin store, so their errors are
+	// treated like non-core plugins and get the same visibility rules as the plugin list.
+	pluginErrors := hs.pluginErrorResolver.PluginErrors(c.Req.Context())
+	visibleErrors := make([]*plugins.Error, 0, len(pluginErrors))
+	for _, pluginErr := range pluginErrors {
+		if canViewNonCorePlugin(pluginErr.PluginID) {
+			visibleErrors = append(visibleErrors, pluginErr)
+		}
+	}
+
+	return response.JSON(http.StatusOK, visibleErrors)
+}
+
+// nonCorePluginVisibility returns a check for whether the signed-in user may see a
+// given non-core plugin in plugin listings.
+//
+// FIXME: while we don't have permissions for listing plugins we need this complex check:
+// When using access control, should be able to list non-core plugins:
+//   - anyone that can create a data source
+//   - anyone that can install a plugin
+//
+// Fallback to only letting admins list non-core plugins.
+// Should be able to list a specific installed plugin:
+//   - anyone that can edit its settings
+func (hs *HTTPServer) nonCorePluginVisibility(c *contextmodel.ReqContext) func(pluginID string) bool {
+	reqOrgAdmin := ac.ReqHasRole(org.RoleAdmin)
+	hasAccess := ac.HasAccess(hs.AccessControl, c)
+	canListNonCorePlugins := reqOrgAdmin(c) || hasAccess(ac.EvalAny(
+		ac.EvalPermission(datasources.ActionCreate),
+		ac.EvalPermission(pluginaccesscontrol.ActionInstall),
+	))
+
+	return func(pluginID string) bool {
+		return canListNonCorePlugins || hasAccess(ac.EvalPermission(pluginaccesscontrol.ActionWrite, pluginaccesscontrol.ScopeProvider.GetResourceScope(pluginID)))
+	}
 }
 
 func (hs *HTTPServer) InstallPlugin(c *contextmodel.ReqContext) response.Response {
