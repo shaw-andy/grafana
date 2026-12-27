@@ -2,7 +2,7 @@ import { screen, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useToggle } from 'react-use';
 
-import { LoadingState } from '@grafana/data';
+import { LoadingState, renderMarkdown } from '@grafana/data';
 import { selectors } from '@grafana/e2e-selectors';
 
 import { ElementSelectionContext } from '../ElementSelectionContext/ElementSelectionContext';
@@ -59,6 +59,29 @@ it('renders a panel with subtitle and title', () => {
   setup({ title: 'A', subtitle: 'B' });
 
   expect(screen.getByText("Panel's Content").parentElement).toHaveStyle({ padding: '0px 8px 8px 8px' });
+});
+
+it('renders the subtitle without loading images from it', () => {
+  setup({ title: 'A', subtitle: renderMarkdown('**Org** ![org](/profile/switch-org/2)') });
+
+  const subtitle = screen.getByTestId(selectors.components.Panels.Panel.subtitle);
+  expect(subtitle).toHaveTextContent('Org');
+  expect(subtitle.querySelector('img')).not.toBeInTheDocument();
+});
+
+it('renders the description tooltip without loading images or style urls from it', async () => {
+  const { user } = setup({
+    title: 'A',
+    description: () =>
+      renderMarkdown('Session details ![session](/logout)\n\n<div style="background-image: url(/logout)">more</div>'),
+  });
+
+  await user.hover(screen.getByTestId(selectors.components.Panels.Panel.title('A')).querySelector('svg')!);
+
+  const tooltip = await screen.findByTestId(selectors.components.Tooltip.container);
+  expect(tooltip).toHaveTextContent('Session details');
+  expect(tooltip.querySelector('img')).not.toBeInTheDocument();
+  expect(tooltip.querySelector('[style*="url"]')).not.toBeInTheDocument();
 });
 
 it('renders an empty panel without padding', () => {

@@ -1,4 +1,11 @@
-import { sanitizeTextPanelContent, sanitizeUrl, sanitize, validatePath, PathValidationError } from './sanitize';
+import {
+  sanitizeTextPanelContent,
+  sanitizeUrl,
+  sanitize,
+  sanitizeWithoutResources,
+  validatePath,
+  PathValidationError,
+} from './sanitize';
 
 describe('sanitizeTextPanelContent', () => {
   it('should allow whitelisted styles in text panel', () => {
@@ -90,6 +97,52 @@ describe('sanitize', () => {
       const str = sanitize(html);
       expect(str).toBe('<a href="https://example.com">Link</a>');
     });
+  });
+});
+
+describe('sanitizeWithoutResources', () => {
+  it.each([
+    ['image', '<p><img src="/logout" alt="logo"> text</p>', '<p> text</p>'],
+    ['image srcset', '<img srcset="/logout 1x">', ''],
+    ['picture source', '<picture><source srcset="/logout"></picture>', ''],
+    ['audio', '<audio src="/logout"><track src="/logout"></audio>', ''],
+    ['video', '<video src="/profile/switch-org/2" poster="/logout"></video>', ''],
+    ['iframe', '<iframe src="/logout"></iframe>', ''],
+    ['object', '<object data="/logout"></object>', ''],
+    ['embed', '<embed src="/logout">', ''],
+    ['svg image', '<svg><image href="/logout"></image></svg>', ''],
+    ['image input', '<input type="image" src="/logout">', '<input type="image">'],
+    [
+      'table background',
+      '<table background="/logout"><tbody><tr><td>x</td></tr></tbody></table>',
+      '<table><tbody><tr><td>x</td></tr></tbody></table>',
+    ],
+    ['stylesheet link', '<link rel="stylesheet" href="/logout">', ''],
+    ['style element', '<style>@import "/logout";</style>', ''],
+    ['form action', '<form action="/logout"><button formaction="/logout">x</button></form>', '<button>x</button>'],
+  ])('should remove %s urls', (_label, html, expected) => {
+    expect(sanitizeWithoutResources(html)).toBe(expected);
+  });
+
+  it.each([
+    '<div style="background-image: url(/logout)">x</div>',
+    '<div style="background-image: \\75 rl(/logout)">x</div>',
+    '<div style="list-style-image: url(/logout); cursor: url(/logout), auto">x</div>',
+    '<div style="--icon: url(/logout); background: var(--icon)">x</div>',
+  ])('should remove styles that can load a url: %s', (html) => {
+    expect(sanitizeWithoutResources(html)).toBe('<div>x</div>');
+  });
+
+  it('should keep formatting styles and links', () => {
+    const html =
+      '<p><span style="color: red; font-weight: bold">Note</span> see <a href="https://example.com" target="_blank">docs</a></p>';
+    expect(sanitizeWithoutResources(html)).toBe(
+      '<p><span style="color: red; font-weight: bold">Note</span> see <a href="https://example.com" target="_blank" rel="noopener noreferrer">docs</a></p>'
+    );
+  });
+
+  it('should still remove scripts and event handlers', () => {
+    expect(sanitizeWithoutResources('<b onclick="alert(1)">x</b><script>alert(1)</script>')).toBe('<b>x</b>');
   });
 });
 
