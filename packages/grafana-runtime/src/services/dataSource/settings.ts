@@ -18,6 +18,7 @@ import { FALLBACK_TO_LEGACY_LIST_WARNING, FALLBACK_TO_LEGACY_SETTINGS_WARNING } 
 import { getExpressionDataSourceSettings, _resetForTests as resetExpressionDs } from './expressionDs';
 import { describeRef, logDataSourceWarning } from './logging';
 import { clearPluginCache } from './pluginCache';
+import { resolveDataSourceKey } from './resolveKey';
 
 let byName: Record<string, DataSourceInstanceSettings> = {};
 let byUid: Record<string, DataSourceInstanceSettings> = {};
@@ -286,7 +287,7 @@ function lookupFromMaps(
         return byType;
       }
     }
-    return byUid[defaultName] ?? byName[defaultName];
+    return resolveKey(defaultName);
   }
 
   // Template variable reference — interpolate and preserve the raw ref. The variable can
@@ -296,13 +297,9 @@ function lookupFromMaps(
   if (nameOrUid.includes('$')) {
     const interpolated = getTemplateSrv().replace(nameOrUid, scopedVars, variableInterpolation);
     if (interpolated !== nameOrUid) {
-      // The plain lookup below reads three maps; this branch must read the same three. Legacy
-      // DataSourceSrv.get() interpolates itself and then re-enters getInstanceSettings through
-      // that plain branch, so it reaches the id map and this one has to as well.
-      const resolved =
-        interpolated === 'default'
-          ? byName[defaultName]
-          : (byUid[interpolated] ?? byName[interpolated] ?? byId[interpolated]);
+      // Resolve exactly like the plain lookup below. Legacy DataSourceSrv.get() interpolates
+      // itself and then re-enters getInstanceSettings through that plain branch.
+      const resolved = resolveKey(interpolated === 'default' ? defaultName : interpolated);
       if (!resolved) {
         return undefined;
       }
@@ -316,7 +313,11 @@ function lookupFromMaps(
     }
   }
 
-  return byUid[nameOrUid] ?? byName[nameOrUid] ?? byId[nameOrUid];
+  return resolveKey(nameOrUid);
+}
+
+function resolveKey(key: string): DataSourceInstanceSettings | undefined {
+  return resolveDataSourceKey(key, { byUid, byName, byId });
 }
 
 function findByType(type: string): DataSourceInstanceSettings | undefined {
@@ -384,7 +385,7 @@ function applyFilters(filters: GetDataSourceListFilters = {}): DataSourceInstanc
       if (Array.isArray(dsValue)) {
         dsValue = dsValue[0];
       }
-      const dsSettings = !Array.isArray(dsValue) && (byName[dsValue] || byUid[dsValue]);
+      const dsSettings = !Array.isArray(dsValue) && resolveKey(dsValue);
       if (dsSettings) {
         const key = `\${${variable.name}}`;
         base.push({

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -300,6 +301,10 @@ func (ss *SqlStore) AddDataSource(ctx context.Context, cmd *datasources.AddDataS
 			return datasources.ErrDataSourceUIDInvalid.Errorf("invalid UID for datasource %s: %w", cmd.Name, err)
 		}
 
+		if err := checkIdentifierConflicts(sess, cmd.OrgID, 0, cmd.UID, cmd.Name); err != nil {
+			return err
+		}
+
 		if cmd.BeforeSave != nil {
 			cmd.BeforeSave(ctx, cmd.UID, cmd.JsonData)
 		}
@@ -373,6 +378,24 @@ func (ss *SqlStore) UpdateDataSource(ctx context.Context, cmd *datasources.Updat
 			if err := util.ValidateUID(cmd.UID); err != nil {
 				logDeprecatedInvalidDsUid(ss.logger, cmd.UID, cmd.Name, "update", err)
 				return datasources.ErrDataSourceUIDInvalid.Errorf("invalid UID for datasource %s: %w", cmd.Name, err)
+			}
+		}
+
+		current := &datasources.DataSource{ID: cmd.ID, OrgID: cmd.OrgID}
+		if has, err := sess.Get(current); err != nil {
+			return err
+		} else if has {
+			// Only identifiers that change are checked, so data sources that already share a
+			// key from before this check existed can still be updated.
+			uid, name := cmd.UID, cmd.Name
+			if uid == current.UID {
+				uid = ""
+			}
+			if name == current.Name {
+				name = ""
+			}
+			if err := checkIdentifierConflicts(sess, cmd.OrgID, cmd.ID, uid, name); err != nil {
+				return err
 			}
 		}
 
@@ -450,6 +473,50 @@ func (ss *SqlStore) UpdateDataSource(ctx context.Context, cmd *datasources.Updat
 
 		return err
 	})
+}
+
+// checkIdentifierConflicts rejects a uid that equals the name or numeric id of another data
+// source in the org, and a name that equals another data source's uid. Clients resolve a single
+// string as a uid, a name, or a legacy id, so letting these overlap would let one data source
+// answer references meant for another. Empty values are not checked. Comparison happens in Go
+// because some databases compare strings case-insensitively, while clients match exactly.
+func checkIdentifierConflicts(sess *db.Session, orgID, selfID int64, uid, name string) error {
+	if uid == "" && name == "" {
+		return nil
+	}
+
+	var (
+		clauses []string
+		args    = []any{orgID, selfID}
+	)
+	if uid != "" {
+		clauses = append(clauses, "name = ?")
+		args = append(args, uid)
+		if id, err := strconv.ParseInt(uid, 10, 64); err == nil && strconv.FormatInt(id, 10) == uid {
+			clauses = append(clauses, "id = ?")
+			args = append(args, id)
+		}
+	}
+	if name != "" {
+		clauses = append(clauses, "uid = ?")
+		args = append(args, name)
+	}
+
+	var others []*datasources.DataSource
+	if err := sess.Where("org_id = ? AND id <> ? AND ("+strings.Join(clauses, " OR ")+")", args...).
+		Cols("id", "name", "uid").Find(&others); err != nil {
+		return err
+	}
+
+	for _, other := range others {
+		if uid != "" && (other.Name == uid || strconv.FormatInt(other.ID, 10) == uid) {
+			return datasources.ErrDataSourceUidExists
+		}
+		if name != "" && other.UID == name {
+			return datasources.ErrDataSourceNameExists
+		}
+	}
+	return nil
 }
 
 func generateNewDatasourceUid(sess *db.Session, orgId int64) (string, error) {

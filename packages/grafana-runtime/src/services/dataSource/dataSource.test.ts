@@ -1,11 +1,17 @@
+import { firstValueFrom, of } from 'rxjs';
+
 import {
   DataSourceApi,
+  type DataQuery,
+  type DataQueryRequest,
   type DataQueryResponse,
   type DataSourceInstanceSettings,
   type DataSourcePluginMeta,
+  getDefaultTimeRange,
   type TestDataSourceResponse,
 } from '@grafana/data';
 
+import { DataSourceWithBackend } from '../../utils/DataSourceWithBackend';
 import { TracedError } from '../../utils/TracedError';
 import { RuntimeDataSource } from '../RuntimeDataSource';
 import { type DataSourceSrv, setDataSourceSrv } from '../dataSourceSrv';
@@ -724,5 +730,105 @@ describe('plugin', () => {
       expect(get).toHaveBeenCalledTimes(2);
       expect(logWarning).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe('data source whose uid equals another data source name or numeric id', () => {
+  const prodUrl = '/api/datasources/proxy/uid/uid-prod';
+  const queryText = 'up{job="payments"}';
+  const prod = ds({
+    id: 42,
+    uid: 'uid-prod',
+    name: 'Prod',
+    type: 'prometheus',
+    url: prodUrl,
+  });
+  const uidLikeId = ds({
+    id: 99,
+    uid: '42',
+    name: 'UidLikeId',
+    type: 'prometheus',
+    url: '/api/datasources/proxy/uid/42',
+  });
+  const uidLikeName = ds({
+    id: 100,
+    uid: 'Prod',
+    name: 'UidLikeName',
+    type: 'prometheus',
+    url: '/api/datasources/proxy/uid/Prod',
+  });
+
+  beforeEach(() => {
+    setDataSourceInstanceSettings(
+      {
+        [prod.name]: prod,
+        [uidLikeId.name]: uidLikeId,
+        [uidLikeName.name]: uidLikeName,
+      },
+      prod.name
+    );
+    setTemplateSrv({
+      getVariables: () => [],
+      replace: (value?: string) => {
+        if (value === '${dsName}') {
+          return 'Prod';
+        }
+        if (value === '${dsId}') {
+          return '42';
+        }
+        return value ?? '';
+      },
+    } as unknown as TemplateSrv);
+  });
+
+  it('loads the datasource that owns the name or numeric id', async () => {
+    class CapturingDataSource extends DataSourceApi {
+      readonly instanceSettings: DataSourceInstanceSettings;
+      constructor(settings: DataSourceInstanceSettings) {
+        super(settings);
+        this.instanceSettings = settings;
+      }
+      query(): Promise<DataQueryResponse> {
+        return Promise.resolve({ data: [] });
+      }
+      testDatasource(): Promise<TestDataSourceResponse> {
+        return Promise.resolve({ status: 'success', message: '' });
+      }
+    }
+    setDataSourcePluginImporter(jest.fn().mockResolvedValue({ DataSourceClass: CapturingDataSource, components: {} }));
+
+    const refs = ['42', 'Prod', { uid: '42', type: 'prometheus' }, '${dsId}', '${dsName}'];
+    for (const ref of refs) {
+      const loaded = (await getDataSourceInstance(ref)) as CapturingDataSource;
+      expect(loaded.uid).toBe('uid-prod');
+      expect(loaded.getRef()).toEqual({ type: 'prometheus', uid: 'uid-prod' });
+      expect(loaded.instanceSettings.url).toBe(prodUrl);
+    }
+
+    const byOwnName = (await getDataSourceInstance('UidLikeId')) as CapturingDataSource;
+    expect(byOwnName.uid).toBe('42');
+    expect(byOwnName.instanceSettings.url).toBe('/api/datasources/proxy/uid/42');
+  });
+
+  it('posts the panel query to the datasource that owns the legacy id or name', async () => {
+    const fetch = jest.fn().mockReturnValue(of({ data: { results: {} } }));
+    jest.spyOn(require('../../services/backendSrv'), 'getBackendSrv').mockReturnValue({ fetch });
+
+    const api = new DataSourceWithBackend<DataQuery & { expr: string }>(prod);
+    await firstValueFrom(
+      api.query({
+        targets: [
+          { refId: 'A', expr: queryText, datasource: { type: 'prometheus', uid: '42' } },
+          { refId: 'B', expr: queryText, datasource: { type: 'prometheus', uid: 'Prod' } },
+          { refId: 'C', expr: queryText, datasource: { type: 'prometheus', uid: '${dsId}' } },
+          { refId: 'D', expr: queryText, datasource: { type: 'prometheus', uid: '${dsName}' } },
+        ],
+        range: getDefaultTimeRange(),
+      } as DataQueryRequest<DataQuery & { expr: string }>)
+    );
+
+    const queries = fetch.mock.calls[0][0].data.queries as Array<{ expr: string; datasource: { uid: string } }>;
+    expect(queries.map((query) => query.datasource.uid)).toEqual(['uid-prod', 'uid-prod', 'uid-prod', 'uid-prod']);
+    expect(queries.map((query) => query.expr)).toEqual([queryText, queryText, queryText, queryText]);
   });
 });

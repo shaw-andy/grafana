@@ -364,7 +364,8 @@ describe('datasource_srv', () => {
       it('should load by variable', async () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const api = (await dataSourceSrv.loadDatasource('${datasource}')) as any;
-        expect(api.instanceSettings.rawRef.uid).toBe(dataSourceInit.BBB.uid);
+        expect(api.uid).toBe(dataSourceInit.BBB.uid);
+        expect(api.instanceSettings.uid).toBe(dataSourceInit.BBB.uid);
       });
 
       it('should load by name', async () => {
@@ -915,12 +916,11 @@ describe('reference resolution parity: template variable that interpolates to a 
     expect(result.uid).toBe('uid-code-charlie');
   });
 
-  it('DatasourceSrv.getInstanceSettings does NOT resolve the variable', () => {
-    // The asymmetry that hides the divergence: get() interpolates itself and then re-enters
-    // getInstanceSettings through the plain branch, which reads settingsMapById. The `$` branch
-    // never does. Because this returns undefined, the settings-level fallback stays silent and
-    // only the instance-level warning reaches production.
-    expect(legacySrv.getInstanceSettings('${dsById}')).toBeUndefined();
+  it('DatasourceSrv.getInstanceSettings resolves the variable, matching DatasourceSrv.get', () => {
+    const settings = legacySrv.getInstanceSettings('${dsById}');
+
+    expect(settings?.rawRef).toEqual({ type: 'test-db', uid: 'uid-code-charlie' });
+    expect(settings?.uid).toBe('${dsById}');
   });
 
   it('getDataSourceInstanceSettings resolves the variable, matching DatasourceSrv.get', async () => {
@@ -932,5 +932,107 @@ describe('reference resolution parity: template variable that interpolates to a 
     // The raw variable string is preserved as the identity, same as the legacy `$` branch.
     expect(settings?.name).toBe('${dsById}');
     expect(settings?.uid).toBe('${dsById}');
+  });
+});
+
+describe('data source whose uid equals another data source name or numeric id', () => {
+  const prodUrl = '/api/datasources/proxy/uid/uid-prod';
+  const sources = {
+    Prod: {
+      id: 42,
+      type: 'prometheus',
+      name: 'Prod',
+      uid: 'uid-prod',
+      url: prodUrl,
+      meta: { metrics: true, id: 'prometheus' },
+    },
+    UidLikeId: {
+      id: 99,
+      type: 'prometheus',
+      name: 'UidLikeId',
+      uid: '42',
+      url: '/api/datasources/proxy/uid/42',
+      meta: { metrics: true, id: 'prometheus' },
+    },
+    UidLikeName: {
+      id: 100,
+      type: 'prometheus',
+      name: 'UidLikeName',
+      uid: 'Prod',
+      url: '/api/datasources/proxy/uid/Prod',
+      meta: { metrics: true, id: 'prometheus' },
+    },
+  };
+
+  const collisionTemplateSrv = {
+    getVariables: () => [],
+    replace: (value: string) => value.replace('${dsName}', 'Prod').replace('${dsId}', '42'),
+  } as unknown as TemplateSrv;
+
+  let srv: DatasourceSrv;
+
+  beforeEach(() => {
+    setTemplateSrv(collisionTemplateSrv);
+    getDatasourcePluginMeta.mockImplementation(async (type: string) => ({ id: type, metrics: true }));
+    srv = new DatasourceSrv(collisionTemplateSrv);
+    srv.init(JSON.parse(JSON.stringify(sources)), 'Prod');
+  });
+
+  function expectProd(settings: { uid?: string; url?: string; rawRef?: { uid?: string } } | undefined) {
+    expect(settings?.url).toBe(prodUrl);
+    expect(settings?.rawRef?.uid ?? settings?.uid).toBe('uid-prod');
+  }
+
+  it('resolves a numeric id to the datasource with that id', () => {
+    expectProd(srv.getInstanceSettings('42'));
+    expectProd(srv.getInstanceSettings({ uid: '42', type: 'prometheus' }));
+    expectProd(srv.getInstanceSettings('${dsId}'));
+  });
+
+  it('resolves a name to the datasource with that name', () => {
+    expectProd(srv.getInstanceSettings('Prod'));
+    expectProd(srv.getInstanceSettings({ uid: 'Prod', type: 'prometheus' }));
+    expectProd(srv.getInstanceSettings('${dsName}'));
+  });
+
+  it('loads the datasource that owns the id or the name', async () => {
+    const byId = (await srv.get('42')) as TestDataSource;
+    const byName = (await srv.get('Prod')) as TestDataSource;
+    const byIdVar = (await srv.get('${dsId}')) as TestDataSource;
+    const byNameVar = (await srv.get('${dsName}')) as TestDataSource;
+
+    for (const loaded of [byId, byName, byIdVar, byNameVar]) {
+      expect(loaded.uid).toBe('uid-prod');
+      expect(loaded.instanceSettings.uid).toBe('uid-prod');
+      expect(loaded.instanceSettings.url).toBe(prodUrl);
+    }
+
+    const byOwnName = (await srv.get('UidLikeId')) as TestDataSource;
+    expect(byOwnName.uid).toBe('42');
+    expect(byOwnName.instanceSettings.url).toBe('/api/datasources/proxy/uid/42');
+  });
+
+  it('does not reuse an instance loaded through another key', async () => {
+    expect(((await srv.get('UidLikeId')) as TestDataSource).uid).toBe('42');
+    expect(((await srv.get('42')) as TestDataSource).uid).toBe('uid-prod');
+    expect(((await srv.get('UidLikeName')) as TestDataSource).uid).toBe('Prod');
+    expect(((await srv.get('Prod')) as TestDataSource).uid).toBe('uid-prod');
+  });
+
+  it('keeps a uid with the older data source when a newer one has that id or name', async () => {
+    srv.init(
+      {
+        Older: { ...sources.Prod, id: 5, name: 'Older', uid: '1000', url: '/older' },
+        '1000': { ...sources.Prod, id: 1000, name: '1000', uid: 'uid-newer', url: '/newer' },
+        'uid-older': { ...sources.Prod, id: 1001, name: 'uid-older', uid: 'uid-newest', url: '/newest' },
+        Older2: { ...sources.Prod, id: 6, name: 'Older2', uid: 'uid-older', url: '/older2' },
+      } as unknown as Record<string, DataSourceInstanceSettings>,
+      'Older'
+    );
+
+    expect(srv.getInstanceSettings({ uid: '1000', type: 'prometheus' })?.url).toBe('/older');
+    expect(srv.getInstanceSettings({ uid: 'uid-older', type: 'prometheus' })?.url).toBe('/older2');
+    expect(((await srv.get('1000')) as TestDataSource).instanceSettings.url).toBe('/older');
+    expect(((await srv.get('uid-older')) as TestDataSource).instanceSettings.url).toBe('/older2');
   });
 });

@@ -1187,3 +1187,76 @@ describe('instanceSettings', () => {
     });
   });
 });
+
+describe('data source whose uid equals another data source name or numeric id', () => {
+  const prodUrl = '/api/datasources/proxy/uid/uid-prod';
+  const prod = ds({
+    id: 42,
+    uid: 'uid-prod',
+    name: 'Prod',
+    type: 'prometheus',
+    url: prodUrl,
+  });
+  const uidLikeId = ds({
+    id: 99,
+    uid: '42',
+    name: 'UidLikeId',
+    type: 'prometheus',
+    url: '/api/datasources/proxy/uid/42',
+  });
+  const uidLikeName = ds({
+    id: 100,
+    uid: 'Prod',
+    name: 'UidLikeName',
+    type: 'prometheus',
+    url: '/api/datasources/proxy/uid/Prod',
+  });
+
+  beforeEach(() => {
+    setDataSourceInstanceSettings(
+      {
+        [prod.name]: prod,
+        [uidLikeId.name]: uidLikeId,
+        [uidLikeName.name]: uidLikeName,
+      },
+      prod.name
+    );
+    setTemplateSrv({
+      getVariables: () => [],
+      replace: (value?: string) => {
+        if (value === '${dsName}') {
+          return 'Prod';
+        }
+        if (value === '${dsId}') {
+          return '42';
+        }
+        return value ?? '';
+      },
+    } as unknown as TemplateSrv);
+  });
+
+  afterEach(() => {
+    setTemplateSrv(templateSrv);
+  });
+
+  it('resolves a numeric id, a name, and a variable to the datasource that owns that key', async () => {
+    const refs = [
+      '42',
+      'Prod',
+      { uid: '42', type: 'prometheus' },
+      { uid: 'Prod', type: 'prometheus' },
+      '${dsId}',
+      '${dsName}',
+    ];
+
+    for (const ref of refs) {
+      const settings = await getDataSourceInstanceSettings(ref);
+      expect(settings?.url).toBe(prodUrl);
+      expect(settings?.rawRef?.uid ?? settings?.uid).toBe('uid-prod');
+    }
+
+    const byOwnName = await getDataSourceInstanceSettings('UidLikeId');
+    expect(byOwnName?.uid).toBe('42');
+    expect(byOwnName?.url).toBe('/api/datasources/proxy/uid/42');
+  });
+});
