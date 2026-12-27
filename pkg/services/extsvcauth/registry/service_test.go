@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/grafana/grafana/pkg/infra/log"
@@ -77,4 +78,108 @@ func TestRegistry_CleanUpOrphanedExternalServices(t *testing.T) {
 			env.saReg.AssertExpectations(t)
 		})
 	}
+}
+
+func TestRegistry_CleanUpOrphanedExternalServices_ContinuesAfterError(t *testing.T) {
+	env := setupTestEnv(t)
+	env.saReg.On("GetExternalServiceNames", mock.Anything).Return([]string{"svc-a", "svc-b"}, nil)
+	env.saReg.On("RemoveExternalService", mock.Anything, "svc-a").Return(errors.New("db error"))
+	env.saReg.On("RemoveExternalService", mock.Anything, "svc-b").Return(errors.New("db error"))
+
+	err := env.r.CleanUpOrphanedExternalServices(context.Background())
+	require.Error(t, err)
+
+	env.saReg.AssertExpectations(t)
+}
+
+func TestRegistry_Run(t *testing.T) {
+	t.Run("should clean up services that did not register on startup", func(t *testing.T) {
+		env := setupTestEnv(t)
+		env.r.extSvcProviders = map[string]extsvcauth.AuthProvider{"sa-svc": extsvcauth.ServiceAccounts}
+		env.saReg.On("GetExternalServiceNames", mock.Anything).Return([]string{"sa-svc", "removed-sa-svc"}, nil)
+		env.saReg.On("RemoveExternalService", mock.Anything, "removed-sa-svc").Return(nil)
+
+		require.False(t, env.r.IsDisabled())
+		require.NoError(t, env.r.Run(context.Background()))
+
+		env.saReg.AssertExpectations(t)
+	})
+
+	t.Run("should be disabled when the feature is disabled", func(t *testing.T) {
+		env := setupTestEnv(t)
+		env.r.enabled = false
+
+		require.True(t, env.r.IsDisabled())
+	})
+}
+
+func TestRegistry_HasExternalService(t *testing.T) {
+	t.Run("should check the store for services not registered by this process", func(t *testing.T) {
+		env := setupTestEnv(t)
+		env.saReg.On("HasExternalService", mock.Anything, "sa-svc").Return(true, nil)
+
+		has, err := env.r.HasExternalService(context.Background(), "sa-svc")
+		require.NoError(t, err)
+		require.True(t, has)
+	})
+
+	t.Run("should not report services missing from the store", func(t *testing.T) {
+		env := setupTestEnv(t)
+		env.r.extSvcProviders = map[string]extsvcauth.AuthProvider{"sa-svc": extsvcauth.ServiceAccounts}
+		env.saReg.On("HasExternalService", mock.Anything, "sa-svc").Return(false, nil)
+
+		has, err := env.r.HasExternalService(context.Background(), "sa-svc")
+		require.NoError(t, err)
+		require.False(t, has)
+	})
+
+	t.Run("should return false when the feature is disabled", func(t *testing.T) {
+		env := setupTestEnv(t)
+		env.r.enabled = false
+
+		has, err := env.r.HasExternalService(context.Background(), "sa-svc")
+		require.NoError(t, err)
+		require.False(t, has)
+	})
+}
+
+func TestRegistry_RemoveExternalService(t *testing.T) {
+	t.Run("should remove a service registered by this process", func(t *testing.T) {
+		env := setupTestEnv(t)
+		env.r.extSvcProviders = map[string]extsvcauth.AuthProvider{"sa-svc": extsvcauth.ServiceAccounts}
+		env.saReg.On("RemoveExternalService", mock.Anything, "sa-svc").Return(nil)
+
+		require.NoError(t, env.r.RemoveExternalService(context.Background(), "sa-svc"))
+
+		env.saReg.AssertExpectations(t)
+		require.NotContains(t, env.r.extSvcProviders, "sa-svc")
+	})
+
+	t.Run("should remove a stored service that did not register in this process", func(t *testing.T) {
+		env := setupTestEnv(t)
+		env.saReg.On("HasExternalService", mock.Anything, "sa-svc").Return(true, nil)
+		env.saReg.On("RemoveExternalService", mock.Anything, "sa-svc").Return(nil)
+
+		require.NoError(t, env.r.RemoveExternalService(context.Background(), "sa-svc"))
+
+		env.saReg.AssertExpectations(t)
+	})
+
+	t.Run("should do nothing when the service is not in store", func(t *testing.T) {
+		env := setupTestEnv(t)
+		env.saReg.On("HasExternalService", mock.Anything, "sa-svc").Return(false, nil)
+
+		require.NoError(t, env.r.RemoveExternalService(context.Background(), "sa-svc"))
+
+		env.saReg.AssertNotCalled(t, "RemoveExternalService", mock.Anything, mock.Anything)
+	})
+
+	t.Run("should return the error when the store lookup fails", func(t *testing.T) {
+		env := setupTestEnv(t)
+		env.saReg.On("HasExternalService", mock.Anything, "sa-svc").Return(false, errors.New("db error"))
+
+		require.Error(t, env.r.RemoveExternalService(context.Background(), "sa-svc"))
+
+		env.saReg.AssertNotCalled(t, "RemoveExternalService", mock.Anything, mock.Anything)
+	})
 }

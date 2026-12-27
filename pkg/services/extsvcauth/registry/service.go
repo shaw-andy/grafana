@@ -4,19 +4,25 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/serverlock"
 	"github.com/grafana/grafana/pkg/infra/slugify"
+	grafanaregistry "github.com/grafana/grafana/pkg/registry"
 	"github.com/grafana/grafana/pkg/services/extsvcauth"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/serviceaccounts/extsvcaccounts"
 	"github.com/grafana/grafana/pkg/setting"
 )
 
-var _ extsvcauth.ExternalServiceRegistry = &Registry{}
+var (
+	_ extsvcauth.ExternalServiceRegistry = &Registry{}
+	_ grafanaregistry.BackgroundService  = &Registry{}
+	_ grafanaregistry.CanBeDisabled      = &Registry{}
+)
 
 var lockTimeConfig = serverlock.LockTimeConfig{
 	MaxInterval: 2 * time.Minute,
@@ -65,13 +71,13 @@ func (r *Registry) CleanUpOrphanedExternalServices(ctx context.Context) error {
 		}
 		for name, provider := range extsvcs {
 			// The service did not register this time. Removed.
-			if _, ok := r.extSvcProviders[slugify.Slugify(name)]; !ok {
+			if _, ok := r.registeredProvider(name); !ok {
 				r.logger.Info("Detected removed External Service", "service", name, "provider", provider)
 				switch provider {
 				case extsvcauth.ServiceAccounts:
 					if err := r.saReg.RemoveExternalService(ctx, name); err != nil {
-						errCleanUp = err
-						return
+						r.logger.Error("Could not remove External Service", "service", name, "error", err.Error())
+						errCleanUp = errors.Join(errCleanUp, err)
 					}
 				}
 			}
@@ -84,10 +90,27 @@ func (r *Registry) CleanUpOrphanedExternalServices(ctx context.Context) error {
 	return errCleanUp
 }
 
-// HasExternalService returns whether an external service has been saved with that name.
+// Run removes, once on startup, the external services present in store that have not been registered.
+// It runs after plugins have been loaded, as background services depend on the plugin store.
+func (r *Registry) Run(ctx context.Context) error {
+	if err := r.CleanUpOrphanedExternalServices(ctx); err != nil {
+		r.logger.Error("Could not clean up orphaned external services", "error", err)
+	}
+	return nil
+}
+
+func (r *Registry) IsDisabled() bool {
+	return !r.enabled
+}
+
+// HasExternalService returns whether an external service has been saved in store with that name.
+// The store is checked rather than the services registered by this process, so that a service
+// registered by a previous process, or that stopped registering, is still reported.
 func (r *Registry) HasExternalService(ctx context.Context, name string) (bool, error) {
-	_, ok := r.extSvcProviders[slugify.Slugify(name)]
-	return ok, nil
+	if !r.enabled {
+		return false, nil
+	}
+	return r.saReg.HasExternalService(ctx, name)
 }
 
 // GetExternalServiceNames returns the list of external services registered in store.
@@ -105,10 +128,17 @@ func (r *Registry) GetExternalServiceNames(ctx context.Context) ([]string, error
 
 // RemoveExternalService removes an external service and its associated resources from the database (ex: service account, token).
 func (r *Registry) RemoveExternalService(ctx context.Context, name string) error {
-	provider, ok := r.extSvcProviders[slugify.Slugify(name)]
+	provider, ok := r.registeredProvider(name)
 	if !ok {
-		r.logger.Debug("external service not found", "service", name)
-		return nil
+		has, err := r.HasExternalService(ctx, name)
+		if err != nil {
+			return err
+		}
+		if !has {
+			r.logger.Debug("external service not found", "service", name)
+			return nil
+		}
+		provider = extsvcauth.ServiceAccounts
 	}
 
 	switch provider {
@@ -122,7 +152,13 @@ func (r *Registry) RemoveExternalService(ctx context.Context, name string) error
 			return nil
 		}
 		r.logger.Debug("Routing External Service removal to the External Service Account service", "service", name)
-		return r.saReg.RemoveExternalService(ctx, name)
+		if err := r.saReg.RemoveExternalService(ctx, name); err != nil {
+			return err
+		}
+		r.lock.Lock()
+		delete(r.extSvcProviders, slugify.Slugify(name))
+		r.lock.Unlock()
+		return nil
 	default:
 		return extsvcauth.ErrUnknownProvider.Errorf("unknown provider '%v'", provider)
 	}
@@ -168,6 +204,14 @@ func (r *Registry) SaveExternalService(ctx context.Context, cmd *extsvcauth.Exte
 	return extSvc, errSave
 }
 
+// registeredProvider returns the provider of an external service registered by this process
+func (r *Registry) registeredProvider(name string) (extsvcauth.AuthProvider, bool) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	provider, ok := r.extSvcProviders[slugify.Slugify(name)]
+	return provider, ok
+}
+
 // retrieveExtSvcProviders fetches external services from store and map their associated provider
 func (r *Registry) retrieveExtSvcProviders(ctx context.Context) (map[string]extsvcauth.AuthProvider, error) {
 	extsvcs := map[string]extsvcauth.AuthProvider{}
@@ -183,9 +227,3 @@ func (r *Registry) retrieveExtSvcProviders(ctx context.Context) (map[string]exts
 
 	return extsvcs, nil
 }
-
-// func (r *Registry) Run(ctx context.Context) error {
-// 	// This is a one-time background job.
-// 	// Cleans up external services that have not been registered this time.
-// 	return r.CleanUpOrphanedExternalServices(ctx)
-// }
