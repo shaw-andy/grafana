@@ -53,16 +53,47 @@ const sanitizeTextPanelWhitelist = new xss.FilterXSS({
   },
 });
 
+// Functions and at-rules that make the browser fetch a resource. A same-origin fetch
+// carries the session cookie without an Origin header, so it can reach state-changing
+// GET routes such as logout.
+const CSS_RESOURCE_PATTERN = /(?:url|src|image|image-set)\(|@import/i;
+
+function decodeCssEscapes(css: string): string {
+  return css.replace(/\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\n\r\f])?|(\r\n|[\s\S]))/gi, (_match, hex, char) => {
+    if (hex === undefined) {
+      return /^[\r\n\f]/.test(char) ? '' : char;
+    }
+    const codePoint = parseInt(hex, 16);
+    if (codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+      return '\ufffd';
+    }
+    return String.fromCodePoint(codePoint);
+  });
+}
+
+function cssLoadsResource(css: string): boolean {
+  return CSS_RESOURCE_PATTERN.test(decodeCssEscapes(css));
+}
+
 /**
  * Return a sanitized string that is going to be rendered in the browser to prevent XSS attacks.
  * Note that sanitized tags will be removed, such as "<script>".
- * We don't allow form or input elements.
+ * We don't allow form or input elements, or styles that load resources.
  */
 export function sanitize(unsanitizedString: string): string {
   try {
+    DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
+      if (data.attrName === 'style' && cssLoadsResource(data.attrValue)) {
+        data.keepAttr = false;
+      }
+    });
+
     DOMPurify.addHook('afterSanitizeAttributes', (node) => {
       if (node.tagName === 'A' && node.getAttribute('target') === '_blank') {
         node.setAttribute('rel', 'noopener noreferrer');
+      }
+      if (node.nodeName.toLowerCase() === 'style' && cssLoadsResource(node.textContent ?? '')) {
+        node.parentNode?.removeChild(node);
       }
     });
 
@@ -75,6 +106,7 @@ export function sanitize(unsanitizedString: string): string {
     console.error('String could not be sanitized', unsanitizedString);
     return escapeHtml(unsanitizedString);
   } finally {
+    DOMPurify.removeHook('uponSanitizeAttribute');
     DOMPurify.removeHook('afterSanitizeAttributes');
   }
 }

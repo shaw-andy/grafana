@@ -575,6 +575,21 @@ describe('FolderReadmePanel', () => {
     expect(markdownDiv!.innerHTML).not.toContain('javascript:');
   });
 
+  it.each([
+    ['a style element', '<div><style>body { background-image: url("/logout"); }</style></div>'],
+    ['an @import rule', '<div><style>@import "/profile/switch-org/2";</style></div>'],
+    ['a style attribute', `<div style="background-image: url('/profile/switch-org/2')">org</div>`],
+    ['an escaped url', '<div style="background-image:url(/\\6c ogout)"></div>'],
+  ])('does not render CSS urls from %s in README markdown', (_name, markdownContent) => {
+    setReadmeResult({ markdownContent });
+
+    const { container } = setup();
+    const markdownDiv = container.querySelector('.markdown-html');
+    expect(markdownDiv).not.toBeNull();
+    expect(markdownDiv!.querySelector('style')).toBeNull();
+    expect(markdownDiv!.querySelector('[style]')).toBeNull();
+  });
+
   it('sanitizes mXSS payloads in README markdown', () => {
     setReadmeResult({
       markdownContent: '<div><svg><style><img src=x onerror=alert(1)></style></svg></div>',
