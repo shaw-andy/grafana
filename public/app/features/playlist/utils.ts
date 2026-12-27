@@ -4,7 +4,7 @@ import { AccessControlAction } from 'app/types/accessControl';
 import { type Playlist } from '../../api/clients/playlist/v1';
 import { contextSrv } from '../../core/services/context_srv';
 import { getGrafanaSearcher } from '../search/service/searcher';
-import { type SearchQuery } from '../search/service/types';
+import { type DashboardQueryResult, type SearchQuery } from '../search/service/types';
 
 import { type PlaylistItemUI } from './types';
 
@@ -13,46 +13,87 @@ export function useCanWritePlaylists(): boolean {
   return enabled ? contextSrv.hasPermission(AccessControlAction.PlaylistsWrite) : contextSrv.isEditor;
 }
 
+/** Upper bound on playlist dashboard searches in flight at once. */
+export const MAX_CONCURRENT_PLAYLIST_SEARCHES = 4;
+/** Dashboard uids looked up per search request; keeps the request URL a reasonable length. */
+export const PLAYLIST_UIDS_PER_SEARCH = 100;
+const DASHBOARDS_PER_TAG = 1000;
+
+async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, limit: number): Promise<Array<T | undefined>> {
+  const results: Array<T | undefined> = new Array(tasks.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) {
+      const index = next++;
+      try {
+        results[index] = await tasks[index]();
+      } catch {
+        results[index] = undefined;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  return results;
+}
+
 /** Returns a copy with the dashboards loaded */
 export async function loadDashboards(items: PlaylistItemUI[]): Promise<PlaylistItemUI[]> {
   if (!items?.length) {
     return [];
   }
 
-  const targets: SearchQuery[] = [];
+  const uids = new Set<string>();
+  const tags = new Set<string>();
   for (const item of items) {
-    const query: SearchQuery = {
-      query: '*',
-      kind: ['dashboard'],
-      limit: 1000,
-    };
-
     switch (item.type) {
       case 'dashboard_by_id':
         throw new Error('invalid item (with id)');
 
       case 'dashboard_by_uid':
-        query.uid = [item.value];
+        uids.add(item.value);
         break;
 
       case 'dashboard_by_tag':
-        query.tags = [item.value];
+        tags.add(item.value);
         break;
     }
-    targets.push(query);
   }
 
   const searcher = getGrafanaSearcher();
-  const results = await Promise.allSettled(targets.map((target) => searcher.search(target)));
+  const search = (query: SearchQuery) => async () =>
+    (await searcher.search({ query: '*', kind: ['dashboard'], ...query })).view.map((v) => ({ ...v }));
 
-  const res: PlaylistItemUI[] = [];
-  for (let i = 0; i < results.length; i++) {
-    const result = results[i];
-    const dashboards = result.status === 'fulfilled' ? result.value.view.map((v) => ({ ...v })) : [];
-    res.push({ ...items[i], dashboards });
+  const uidBatches: string[][] = [];
+  const uniqueUids = [...uids];
+  for (let i = 0; i < uniqueUids.length; i += PLAYLIST_UIDS_PER_SEARCH) {
+    uidBatches.push(uniqueUids.slice(i, i + PLAYLIST_UIDS_PER_SEARCH));
   }
+  const uniqueTags = [...tags];
 
-  return res;
+  const results = await runWithConcurrency(
+    [
+      ...uidBatches.map((batch) => search({ uid: batch, limit: batch.length })),
+      ...uniqueTags.map((tag) => search({ tags: [tag], limit: DASHBOARDS_PER_TAG })),
+    ],
+    MAX_CONCURRENT_PLAYLIST_SEARCHES
+  );
+
+  const byUid = new Map<string, DashboardQueryResult>();
+  for (const dashboards of results.slice(0, uidBatches.length)) {
+    for (const dashboard of dashboards ?? []) {
+      byUid.set(dashboard.uid, dashboard);
+    }
+  }
+  const byTag = new Map<string, DashboardQueryResult[]>();
+  uniqueTags.forEach((tag, i) => byTag.set(tag, results[uidBatches.length + i] ?? []));
+
+  return items.map((item) => {
+    if (item.type === 'dashboard_by_uid') {
+      const dashboard = byUid.get(item.value);
+      return { ...item, dashboards: dashboard ? [{ ...dashboard }] : [] };
+    }
+    return { ...item, dashboards: (byTag.get(item.value) ?? []).map((v) => ({ ...v })) };
+  });
 }
 
 export function getDefaultPlaylist(): Playlist {
