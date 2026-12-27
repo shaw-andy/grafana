@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -19,6 +20,27 @@ import (
 
 type PlaylistConfig struct {
 	EnableReconcilers bool
+}
+
+// MaxPlaylistItems bounds the dashboard searches a viewer's browser runs when the playlist is played.
+const MaxPlaylistItems = 100
+
+func validatePlaylistItems(obj resource.Object) error {
+	var items int
+	switch playlist := obj.(type) {
+	case *playlistv1.Playlist:
+		items = len(playlist.Spec.Items)
+	case *playlistv0alpha1.Playlist:
+		items = len(playlist.Spec.Items)
+	case nil:
+		return nil
+	default:
+		return fmt.Errorf("expected Playlist object, got %T", obj)
+	}
+	if items > MaxPlaylistItems {
+		return fmt.Errorf("playlist has %d items, the maximum is %d", items, MaxPlaylistItems)
+	}
+	return nil
 }
 
 func getPatchClient(restConfig rest.Config, playlistKind resource.Kind) (operator.PatchClient, error) {
@@ -58,7 +80,7 @@ func New(cfg app.Config) (app.App, error) {
 
 	playlistValidator := &simple.Validator{
 		ValidateFunc: func(ctx context.Context, req *app.AdmissionRequest) error {
-			return nil
+			return validatePlaylistItems(req.Object)
 		},
 	}
 

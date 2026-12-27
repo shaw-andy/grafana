@@ -1,5 +1,7 @@
 package playlist
 
+import "list"
+
 // Shared item definition for all versions
 #PlaylistItem: {
 	// type of the item.
@@ -36,7 +38,7 @@ playlistv1: {
 		spec: {
 			title:    string
 			interval: string
-			items: [...#Item]
+			items: list.MaxItems(100) & [...#Item]
 		}
 	}
 }
