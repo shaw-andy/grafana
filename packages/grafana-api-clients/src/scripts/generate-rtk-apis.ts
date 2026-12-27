@@ -123,7 +123,8 @@ const config: ConfigFile = {
     ...createAPIConfig('dashboard', 'v1beta1'),
     ...createAPIConfig('dashboard', 'v2beta1'),
     ...createAPIConfig('dashboard', 'v2'),
-    ...createAPIConfig('folder', 'v1beta1'),
+    // Folder names reach these paths from page addresses, so they must stay a single path segment.
+    ...createAPIConfig('folder', 'v1beta1', undefined, { encodePathParams: true }),
     ...createAPIConfig('iam', 'v0alpha1'),
     ...createAPIConfig('playlist', 'v1'),
     ...createAPIConfig('collections', 'v1alpha1'),

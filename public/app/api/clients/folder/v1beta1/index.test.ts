@@ -95,3 +95,47 @@ describe('folderAPIv1beta1 getAffectedItems', () => {
     });
   });
 });
+
+describe('folderAPIv1beta1 folder names in request paths', () => {
+  const createTestStore = () =>
+    configureStore({
+      reducer: {
+        [folderAPIv1beta1.reducerPath]: folderAPIv1beta1.reducer,
+      },
+      middleware: (getDefaultMiddleware) => getDefaultMiddleware().concat(folderAPIv1beta1.middleware),
+    });
+
+  beforeEach(() => {
+    folderAPIVersionResolver.set('v1beta1');
+  });
+
+  it('sends a folder name containing slashes as a single path segment', async () => {
+    const store = createTestStore();
+    const requestedPaths: string[] = [];
+
+    server.use(
+      http.get('/apis/folder.grafana.app/v1beta1/namespaces/:namespace/folders/:name', ({ request }) => {
+        requestedPaths.push(new URL(request.url).pathname);
+        return HttpResponse.json({ metadata: { name: 'folder-1' } });
+      })
+    );
+
+    await store.dispatch(folderAPIv1beta1.endpoints.getFolder.initiate({ name: 'team/logout' }));
+
+    expect(requestedPaths).toHaveLength(1);
+    expect(requestedPaths[0]).toMatch(
+      /^\/apis\/folder\.grafana\.app\/v1beta1\/namespaces\/[^/]+\/folders\/team%2Flogout$/
+    );
+  });
+
+  it.each(['..', '%2e%2e', '../../../../../../logout'])('refuses to request the folder name %s', async (name) => {
+    // RTK's dev-only serializability check reports the rejected request's Error payload.
+    const consoleError = jest.spyOn(console, 'error').mockImplementation();
+    const store = createTestStore();
+
+    const result = await store.dispatch(folderAPIv1beta1.endpoints.getFolder.initiate({ name }));
+
+    expect(result.error).toEqual(expect.objectContaining({ name: 'PathValidationError' }));
+    consoleError.mockRestore();
+  });
+});

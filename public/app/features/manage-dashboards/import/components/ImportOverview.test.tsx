@@ -7,7 +7,7 @@ import { type RepositoryView } from 'app/api/clients/provisioning/v0alpha1';
 import { DashboardSource } from 'app/features/manage-dashboards/types';
 import {
   RepoViewStatus,
-  type useGetResourceRepositoryView,
+  useGetResourceRepositoryView,
 } from 'app/features/provisioning/hooks/useGetResourceRepositoryView';
 
 import { ImportOverview } from './ImportOverview';
@@ -252,6 +252,31 @@ describe('ImportOverview dispatcher', () => {
       expect(screen.getByTestId('standard-v1')).toBeInTheDocument();
       expect(screen.queryByTestId('provisioned-import')).not.toBeInTheDocument();
     });
+  });
+
+  describe('folder from the page address', () => {
+    const renderAt = (folderUid: string) =>
+      render(<ImportOverview {...defaultProps} dashboard={v1Dashboard} />, {
+        historyOptions: { initialEntries: [`/dashboard/import?folderUid=${encodeURIComponent(folderUid)}`] },
+      });
+
+    it('looks up the folder UID given in the address', () => {
+      renderAt('folder_A-1');
+      expect(useGetResourceRepositoryView).toHaveBeenCalledWith(expect.objectContaining({ folderName: 'folder_A-1' }));
+    });
+
+    it.each(['../../../../../../logout', '../../../../../../profile/switch-org/2', '..', 'a\\..\\logout', 'folder.1'])(
+      'ignores %s, which is not a folder UID',
+      (folderUid) => {
+        renderAt(folderUid);
+
+        expect(useGetResourceRepositoryView).toHaveBeenCalledWith(expect.objectContaining({ folderName: '' }));
+        expect(useGetResourceRepositoryView).not.toHaveBeenCalledWith(
+          expect.objectContaining({ folderName: folderUid })
+        );
+        expect(screen.getByTestId('standard-v1')).toBeInTheDocument();
+      }
+    );
   });
 
   describe('loading state', () => {
