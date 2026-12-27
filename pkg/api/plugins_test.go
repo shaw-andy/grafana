@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,6 +40,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/authn"
 	"github.com/grafana/grafana/pkg/services/authn/authntest"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
+	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/org/orgtest"
@@ -682,6 +684,84 @@ func Test_PluginsList_AccessControl(t *testing.T) {
 			require.NoError(t, res.Body.Close())
 		})
 	}
+}
+
+func Test_PluginErrorsList_AccessControl(t *testing.T) {
+	errTracker := pluginerrs.ProvideErrorTracker()
+	errTracker.Record(context.Background(), &plugins.Error{PluginID: "test-app", SignatureStatus: plugins.SignatureStatusInvalid})
+	errTracker.Record(context.Background(), &plugins.Error{PluginID: "test-datasource", ErrorCode: plugins.ErrorCodeFailedBackendStart})
+
+	server := SetupAPITestServer(t, func(hs *HTTPServer) {
+		hs.Cfg = setting.NewCfg()
+		hs.pluginErrorResolver = pluginerrs.ProvideStore(errTracker)
+	})
+
+	tcs := []struct {
+		desc            string
+		user            *user.SignedInUser
+		expectedPlugins []string
+	}{
+		{
+			desc:            "viewer without plugin permissions sees no plugin errors",
+			user:            userWithPermissions(1, []ac.Permission{}),
+			expectedPlugins: []string{},
+		},
+		{
+			desc:            "user sees errors only for plugins they can configure",
+			user:            userWithPermissions(1, []ac.Permission{{Action: pluginaccesscontrol.ActionWrite, Scope: "plugins:id:test-app"}}),
+			expectedPlugins: []string{"test-app"},
+		},
+		{
+			desc:            "user who can create data sources sees all plugin errors",
+			user:            userWithPermissions(1, []ac.Permission{{Action: datasources.ActionCreate}}),
+			expectedPlugins: []string{"test-app", "test-datasource"},
+		},
+		{
+			desc:            "user who can install plugins sees all plugin errors",
+			user:            userWithPermissions(1, []ac.Permission{{Action: pluginaccesscontrol.ActionInstall}}),
+			expectedPlugins: []string{"test-app", "test-datasource"},
+		},
+		{
+			desc:            "org admin sees all plugin errors",
+			user:            &user.SignedInUser{UserID: 1, OrgID: 1, OrgRole: org.RoleAdmin, Permissions: map[int64]map[string][]string{1: {}}},
+			expectedPlugins: []string{"test-app", "test-datasource"},
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.desc, func(t *testing.T) {
+			res, err := server.Send(webtest.RequestWithSignedInUser(server.NewGetRequest("/api/plugins/errors"), tc.user))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, res.Body.Close()) })
+			require.Equal(t, http.StatusOK, res.StatusCode)
+
+			var result []plugins.Error
+			require.NoError(t, json.NewDecoder(res.Body).Decode(&result))
+			ids := make([]string, 0, len(result))
+			for _, pluginErr := range result {
+				ids = append(ids, pluginErr.PluginID)
+				if pluginErr.PluginID == "test-app" {
+					assert.Equal(t, plugins.ErrorCodeSignatureInvalid, pluginErr.ErrorCode)
+				}
+			}
+			assert.ElementsMatch(t, tc.expectedPlugins, ids)
+		})
+	}
+
+	t.Run("request without a session is rejected", func(t *testing.T) {
+		req := webtest.RequestWithWebContext(server.NewGetRequest("/api/plugins/errors"), &contextmodel.ReqContext{
+			SignedInUser: &user.SignedInUser{},
+			IsSignedIn:   false,
+		})
+		res, err := server.Send(req)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, res.Body.Close()) })
+		assert.Equal(t, http.StatusUnauthorized, res.StatusCode)
+
+		body, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		assert.NotContains(t, string(body), "test-app")
+	})
 }
 
 func Test_PluginsList_EmbeddedFilter(t *testing.T) {
