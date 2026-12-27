@@ -24,9 +24,18 @@ type Props = {
   onCancel: () => void;
 };
 
+// Same character set the backend accepts for folder UIDs. The value comes from the page address
+// and is used to build folder API paths, so anything else is dropped rather than requested.
+const FOLDER_UID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+
+function getInitialFolderUid(): string {
+  const { folderUid } = locationService.getSearchObject();
+  const uid = folderUid ? String(folderUid) : '';
+  return FOLDER_UID_PATTERN.test(uid) ? uid : '';
+}
+
 export function ImportOverview({ dashboard, dashboardUid, inputs, meta, source, onCancel }: Props) {
-  const searchObj = locationService.getSearchObject();
-  const initialFolderUid = searchObj.folderUid ? String(searchObj.folderUid) : '';
+  const initialFolderUid = getInitialFolderUid();
   const [selectedFolderUid, setSelectedFolderUid] = useState(initialFolderUid);
 
   const { repository, folder, status } = useGetResourceRepositoryView({
