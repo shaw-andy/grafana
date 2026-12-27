@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/endpoints/request"
@@ -21,6 +22,10 @@ import (
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"go.opentelemetry.io/otel/attribute"
 )
+
+// maxResourceBodySize matches the legacy plugin resource handler. The apiserver
+// connect handler does not apply MaxRequestBodyBytes, so this is the only cap.
+const maxResourceBodySize = 128 * 1024 * 1024 // 128 MiB
 
 type subResourceREST struct {
 	builder *DataSourceAPIBuilder
@@ -106,12 +111,15 @@ func (r *subResourceREST) Connect(ctx context.Context, name string, opts runtime
 		}
 
 		_, readBodySpan := tracing.Start(reqCtx, "datasource.resource.readRequestBody")
-		body, err := io.ReadAll(req.Body)
+		body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxResourceBodySize))
 		readBodySpan.End()
 		if err != nil {
 			_ = tracing.Error(reqSpan, err)
 			backend.Logger.Error("failed to read request body", "error", err)
 			m.SetError()
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				err = apierrors.NewRequestEntityTooLargeError(fmt.Sprintf("request body exceeded %d bytes", maxResourceBodySize))
+			}
 			responder.Error(err)
 			return
 		}

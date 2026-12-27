@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apiserver/pkg/endpoints/handlers"
 
 	datasourceV0 "github.com/grafana/grafana/pkg/apis/datasource/v0alpha1"
 )
@@ -457,4 +462,97 @@ func TestSubResourceREST_Connect(t *testing.T) {
 		require.Equal(t, "api/endpoint", capturedPath)
 		require.Equal(t, "api/endpoint?foo=bar&baz=qux", capturedURL)
 	})
+}
+
+func TestSubResourceREST_RequestBodyLimit(t *testing.T) {
+	// The apiserver connect handler does not apply MaxRequestBodyBytes, so
+	// raising it above the resource limit must not let larger bodies through.
+	newHandler := func(t *testing.T, onCall func(*backend.CallResourceRequest)) http.Handler {
+		r := &subResourceREST{builder: &DataSourceAPIBuilder{
+			client: &resourceMockClient{
+				callResourceFunc: func(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
+					onCall(req)
+					return sender.Send(&backend.CallResourceResponse{Status: http.StatusOK})
+				},
+			},
+			datasources:     &resourceMockDatasourceProvider{instanceSettings: &backend.DataSourceInstanceSettings{UID: "test-ds"}},
+			contextProvider: &resourceMockContextProvider{pluginCtx: backend.PluginContext{}},
+		}}
+
+		scheme := runtime.NewScheme()
+		require.NoError(t, metav1.AddMetaToScheme(scheme))
+		scope := &handlers.RequestScope{
+			Namer:               staticScopeNamer{namespace: "default", name: "test-ds"},
+			Serializer:          serializer.NewCodecFactory(scheme),
+			Kind:                schema.GroupVersionKind{Group: "test.datasource.grafana.app", Version: "v0alpha1", Kind: "DataSource"},
+			MaxRequestBodyBytes: maxResourceBodySize * 8,
+		}
+		return handlers.ConnectResource(r, scope, nil, "", true)
+	}
+	newPost := func(body io.Reader) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "http://localhost/apis/test.datasource.grafana.app/v0alpha1/namespaces/default/datasources/test-ds/resources/some/path", body)
+		req.ContentLength = -1
+		req.Header.Set("Accept", "application/json")
+		return req
+	}
+
+	t.Run("rejects body larger than the limit without buffering it", func(t *testing.T) {
+		body := &countingReader{remaining: maxResourceBodySize + 64*1024}
+		pluginCalled := false
+		handler := newHandler(t, func(*backend.CallResourceRequest) { pluginCalled = true })
+
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, newPost(body))
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code)
+		require.False(t, pluginCalled)
+		require.LessOrEqual(t, body.read, int64(maxResourceBodySize+1))
+	})
+
+	t.Run("forwards body within the limit", func(t *testing.T) {
+		payload := []byte(`{"ok":true}`)
+		var got []byte
+		handler := newHandler(t, func(req *backend.CallResourceRequest) { got = req.Body })
+
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, newPost(bytes.NewReader(payload)))
+
+		require.Equal(t, http.StatusOK, recorder.Code)
+		require.Equal(t, payload, got)
+	})
+}
+
+type countingReader struct {
+	remaining int64
+	read      int64
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	if r.remaining == 0 {
+		return 0, io.EOF
+	}
+	n := min(int64(len(p)), r.remaining)
+	for i := range p[:n] {
+		p[i] = 'x'
+	}
+	r.remaining -= n
+	r.read += n
+	return int(n), nil
+}
+
+type staticScopeNamer struct {
+	namespace string
+	name      string
+}
+
+func (n staticScopeNamer) Namespace(*http.Request) (string, error) {
+	return n.namespace, nil
+}
+
+func (n staticScopeNamer) Name(*http.Request) (string, string, error) {
+	return n.namespace, n.name, nil
+}
+
+func (n staticScopeNamer) ObjectName(runtime.Object) (string, string, error) {
+	return n.namespace, n.name, nil
 }
