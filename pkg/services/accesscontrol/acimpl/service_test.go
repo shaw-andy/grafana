@@ -1431,6 +1431,58 @@ func TestIntegrationService_DeleteExternalServiceRole(t *testing.T) {
 	}
 }
 
+func TestIntegrationService_DeleteUserPermissions_ClearsPermissionCache(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	tests := []struct {
+		name string
+		user *user.SignedInUser
+	}{
+		{
+			name: "user",
+			user: &user.SignedInUser{OrgID: 1, UserID: 2, OrgRole: identity.RoleViewer},
+		},
+		{
+			name: "service account",
+			user: &user.SignedInUser{OrgID: 1, UserID: 3, OrgRole: identity.RoleViewer, IsServiceAccount: true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			ac := setupTestEnv(t, false)
+			ac.cfg.RBAC.PermissionCache = true
+
+			_, err := resourcepermissions.NewStore(ac.cfg, ac.sql, ac.features).SetUserResourcePermission(ctx, tt.user.OrgID,
+				accesscontrol.User{ID: tt.user.UserID}, resourcepermissions.SetResourcePermissionCommand{
+					Actions:           []string{"dashboards:write"},
+					Resource:          "dashboards",
+					ResourceAttribute: "uid",
+					ResourceID:        "dash1",
+				}, nil)
+			require.NoError(t, err)
+
+			granted := accesscontrol.Permission{Action: "dashboards:write", Scope: "dashboards:uid:dash1"}
+			hasGrant := func() bool {
+				perms, err := ac.GetUserPermissions(ctx, tt.user, accesscontrol.Options{})
+				require.NoError(t, err)
+				for _, p := range perms {
+					if p.Action == granted.Action && p.Scope == granted.Scope {
+						return true
+					}
+				}
+				return false
+			}
+
+			require.True(t, hasGrant())
+
+			require.NoError(t, ac.DeleteUserPermissions(ctx, tt.user.OrgID, tt.user.UserID))
+
+			require.False(t, hasGrant(), "deleted grants must not be served from the permission cache")
+		})
+	}
+}
+
 func TestIntegrationService_GetRoleByName(t *testing.T) {
 	testutil.SkipIntegrationTestInShortMode(t)
 

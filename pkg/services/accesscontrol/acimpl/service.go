@@ -552,7 +552,13 @@ func (s *Service) DeleteUserPermissions(ctx context.Context, orgID int64, userID
 	ctx, span := tracer.Start(ctx, "accesscontrol.acimpl.DeleteUserPermissions")
 	defer span.End()
 
-	return s.store.DeleteUserPermissions(ctx, orgID, userID)
+	err := s.store.DeleteUserPermissions(ctx, orgID, userID)
+	// The cache must be cleared after the rows are gone, otherwise a load racing the
+	// delete could repopulate it with the removed grants. The identity type is not
+	// known from the id alone, so both user and service account keys are cleared.
+	s.ClearUserPermissionCache(&user.SignedInUser{OrgID: orgID, UserID: userID})
+	s.ClearUserPermissionCache(&user.SignedInUser{OrgID: orgID, UserID: userID, IsServiceAccount: true})
+	return err
 }
 
 func (s *Service) DeleteTeamPermissions(ctx context.Context, orgID int64, teamID int64) error {
