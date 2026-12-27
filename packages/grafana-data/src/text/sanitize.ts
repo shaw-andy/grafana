@@ -79,6 +79,172 @@ export function sanitize(unsanitizedString: string): string {
   }
 }
 
+const RESOURCE_TAGS = [
+  'form',
+  'img',
+  'picture',
+  'image',
+  'audio',
+  'video',
+  'source',
+  'track',
+  'iframe',
+  'frame',
+  'frameset',
+  'embed',
+  'object',
+  'applet',
+  'link',
+  'style',
+  'svg',
+  'math',
+];
+
+const RESOURCE_ATTRS = [
+  'src',
+  'srcset',
+  'poster',
+  'background',
+  'lowsrc',
+  'dynsrc',
+  'data',
+  'codebase',
+  'action',
+  'formaction',
+  'xlink:href',
+];
+
+const BOX_SIDES = ['top', 'right', 'bottom', 'left'];
+
+// Only properties that cannot take a url() or image value are kept, so inline styles can't make the browser fetch anything.
+const URL_FREE_STYLE_PROPERTIES = new Set([
+  'color',
+  'background-color',
+  'opacity',
+  'font',
+  'font-family',
+  'font-size',
+  'font-style',
+  'font-variant',
+  'font-weight',
+  'line-height',
+  'letter-spacing',
+  'word-spacing',
+  'text-align',
+  'text-decoration',
+  'text-decoration-line',
+  'text-decoration-color',
+  'text-decoration-style',
+  'text-decoration-thickness',
+  'text-transform',
+  'text-indent',
+  'text-overflow',
+  'white-space',
+  'word-break',
+  'word-wrap',
+  'overflow-wrap',
+  'vertical-align',
+  'display',
+  'overflow',
+  'overflow-x',
+  'overflow-y',
+  'width',
+  'height',
+  'min-width',
+  'max-width',
+  'min-height',
+  'max-height',
+  'margin',
+  'padding',
+  'border',
+  'border-width',
+  'border-style',
+  'border-color',
+  'border-radius',
+  ...BOX_SIDES.flatMap((side) => [
+    `margin-${side}`,
+    `padding-${side}`,
+    `border-${side}`,
+    `border-${side}-width`,
+    `border-${side}-style`,
+    `border-${side}-color`,
+  ]),
+  'border-top-left-radius',
+  'border-top-right-radius',
+  'border-bottom-left-radius',
+  'border-bottom-right-radius',
+  'flex',
+  'flex-direction',
+  'flex-wrap',
+  'flex-basis',
+  'flex-grow',
+  'flex-shrink',
+  'flex-flow',
+  'gap',
+  'row-gap',
+  'column-gap',
+  'order',
+  'justify-content',
+  'justify-items',
+  'justify-self',
+  'align-items',
+  'align-content',
+  'align-self',
+]);
+
+function keepUrlFreeStyles(node: Element) {
+  if (node.tagName === 'A' && node.getAttribute('target') === '_blank') {
+    node.setAttribute('rel', 'noopener noreferrer');
+  }
+
+  if (!node.hasAttribute('style')) {
+    return;
+  }
+  if (!(node instanceof HTMLElement)) {
+    node.removeAttribute('style');
+    return;
+  }
+
+  const style = node.style;
+  const declarations: string[] = [];
+  for (let i = 0; i < style.length; i++) {
+    const property = style.item(i);
+    const value = style.getPropertyValue(property);
+    if (URL_FREE_STYLE_PROPERTIES.has(property) && !/url\s*\(|image|\\/i.test(value)) {
+      declarations.push(`${property}: ${value}`);
+    }
+  }
+
+  if (declarations.length) {
+    node.setAttribute('style', declarations.join('; '));
+  } else {
+    node.removeAttribute('style');
+  }
+}
+
+/**
+ * Like `sanitize`, but also removes everything the browser would load on its own when the HTML is shown:
+ * images, audio, video, frames, embedded objects and inline style urls. Use it for user-provided HTML that
+ * is rendered to other users, such as panel descriptions, where such a request would be sent with their session.
+ */
+export function sanitizeWithoutResources(unsanitizedString: string): string {
+  try {
+    DOMPurify.addHook('afterSanitizeAttributes', keepUrlFreeStyles);
+
+    return DOMPurify.sanitize(unsanitizedString, {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: RESOURCE_TAGS,
+      FORBID_ATTR: RESOURCE_ATTRS,
+      ADD_ATTR: ['target'],
+    });
+  } catch (error) {
+    console.error('String could not be sanitized', unsanitizedString);
+    return escapeHtml(unsanitizedString);
+  } finally {
+    DOMPurify.removeHook('afterSanitizeAttributes', keepUrlFreeStyles);
+  }
+}
+
 function sanitizeTrustedTypesRSS(unsanitizedString: string): TrustedHTML {
   return DOMPurify.sanitize(unsanitizedString, {
     RETURN_TRUSTED_TYPE: true,
@@ -184,6 +350,7 @@ export const textUtil = {
   hasAnsiCodes,
   sanitize,
   sanitizeTextPanelContent,
+  sanitizeWithoutResources,
   sanitizeUrl,
   sanitizeSVGContent,
   sanitizeTrustedTypes,
