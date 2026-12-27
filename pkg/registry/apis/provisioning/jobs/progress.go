@@ -20,6 +20,13 @@ import (
 // this far apart.
 const NotifyThrottleInterval = 500 * time.Millisecond
 
+// maxRetainedMessages bounds every error and warning string list the recorder
+// keeps and copies into the job status. Results can be driven by repository
+// content (e.g. one warning per folder without _folder.json), so the lists must
+// not grow with the repository size. The per-summary Error/Warning counters
+// still count every result, so omitted messages remain accounted for.
+const maxRetainedMessages = 20
+
 // maybeNotifyProgress will only notify if a certain amount of time has passed
 // or if the job completed
 func maybeNotifyProgress(threshold time.Duration, fn ProgressFn) ProgressFn {
@@ -64,6 +71,10 @@ type jobProgressRecorder struct {
 	metrics             *JobMetrics
 	action              provisioning.JobAction
 	variance            string
+
+	// Message strings held across all summaries, bounded by maxRetainedMessages.
+	retainedSummaryErrors   int
+	retainedSummaryWarnings int
 }
 
 func NewJobProgressRecorder(progressFn ProgressFn, metrics *JobMetrics, action provisioning.JobAction) JobProgressRecorder {
@@ -143,7 +154,7 @@ func (r *jobProgressRecorder) record(ctx context.Context, result JobResourceResu
 
 		// Don't count ignored actions as errors in error count or error list
 		if result.Action() != repository.FileActionIgnored {
-			if len(r.errors) < 20 {
+			if len(r.errors) < maxRetainedMessages {
 				r.errors = append(r.errors, result.Error().Error())
 			}
 			r.errorCount++
@@ -233,9 +244,13 @@ func (r *jobProgressRecorder) ResetResults(keepWarnings bool) {
 	r.failedUpdates = nil
 
 	summaries := make(map[string]*provisioning.JobResourceSummary)
+	r.retainedSummaryErrors = 0
+	r.retainedSummaryWarnings = 0
 	for k, summary := range r.summaries {
-		if len(summary.Warnings) > 0 && keepWarnings {
+		if summary.Warning > 0 && keepWarnings {
 			summaries[k] = summary
+			r.retainedSummaryErrors += len(summary.Errors)
+			r.retainedSummaryWarnings += len(summary.Warnings)
 		}
 	}
 	r.summaries = summaries
@@ -333,12 +348,16 @@ func (r *jobProgressRecorder) updateSummary(result JobResourceResult) {
 	fileInfo = fmt.Sprintf("%s, action: %s)", fileInfo, result.Action())
 
 	if result.Error() != nil {
-		errorMsg := fmt.Sprintf("%s %s", result.Error().Error(), fileInfo)
-		summary.Errors = append(summary.Errors, errorMsg)
+		if r.retainedSummaryErrors < maxRetainedMessages {
+			summary.Errors = append(summary.Errors, fmt.Sprintf("%s %s", result.Error().Error(), fileInfo))
+			r.retainedSummaryErrors++
+		}
 		summary.Error++
 	} else if result.Warning() != nil {
-		warningMsg := fmt.Sprintf("%s %s", result.Warning().Error(), fileInfo)
-		summary.Warnings = append(summary.Warnings, warningMsg)
+		if r.retainedSummaryWarnings < maxRetainedMessages {
+			summary.Warnings = append(summary.Warnings, fmt.Sprintf("%s %s", result.Warning().Error(), fileInfo))
+			r.retainedSummaryWarnings++
+		}
 		summary.Warning++
 	} else {
 		switch result.Action() {
@@ -440,7 +459,11 @@ func (r *jobProgressRecorder) Complete(ctx context.Context, err error) provision
 	// Extract warnings from summaries
 	warnings := make([]string, 0) //nolint:prealloc
 	for _, summary := range summaries {
-		warnings = append(warnings, summary.Warnings...)
+		remaining := maxRetainedMessages - len(warnings)
+		if remaining <= 0 {
+			break
+		}
+		warnings = append(warnings, summary.Warnings[:min(remaining, len(summary.Warnings))]...)
 	}
 	jobStatus.Warnings = warnings
 

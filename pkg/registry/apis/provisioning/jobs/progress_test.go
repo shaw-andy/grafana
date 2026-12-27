@@ -1157,3 +1157,118 @@ func TestJobProgressRecorderTooManyErrorsConcurrency(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "too many errors")
 }
+
+func requireBoundedMessages(t *testing.T, status provisioning.JobStatus) {
+	t.Helper()
+
+	require.LessOrEqual(t, len(status.Errors), maxRetainedMessages)
+	require.LessOrEqual(t, len(status.Warnings), maxRetainedMessages)
+	var summaryErrors, summaryWarnings int
+	for _, summary := range status.Summary {
+		summaryErrors += len(summary.Errors)
+		summaryWarnings += len(summary.Warnings)
+	}
+	require.LessOrEqual(t, summaryErrors, maxRetainedMessages)
+	require.LessOrEqual(t, summaryWarnings, maxRetainedMessages)
+}
+
+func countWarnings(status provisioning.JobStatus) int64 {
+	var total int64
+	for _, summary := range status.Summary {
+		total += summary.Warning
+	}
+	return total
+}
+
+func TestJobProgressRecorderBoundsFolderMetadataWarnings(t *testing.T) {
+	ctx := context.Background()
+	const folders = 40
+
+	var notified []provisioning.JobStatus
+	recorder := NewJobProgressRecorder(func(_ context.Context, status provisioning.JobStatus) error {
+		notified = append(notified, status)
+		return nil
+	}, nil, provisioning.JobActionPull)
+	recorder.StrictMaxErrors(maxRetainedMessages)
+
+	for i := range folders {
+		path := fmt.Sprintf("missing-%02d/", i)
+		recorder.Record(ctx, NewFolderResult(path).
+			WithAction(repository.FileActionIgnored).
+			WithWarning(resources.NewMissingFolderMetadata(path)).
+			Build())
+		path = fmt.Sprintf("invalid-%02d/", i)
+		recorder.Record(ctx, NewFolderResult(path).
+			WithAction(repository.FileActionIgnored).
+			WithWarning(resources.NewInvalidFolderMetadata(path, errors.New("missing metadata.name"))).
+			Build())
+	}
+	recorder.SetTotal(ctx, folders*2)
+	require.NoError(t, recorder.TooManyErrors())
+
+	require.NotEmpty(t, notified)
+	for _, status := range notified {
+		requireBoundedMessages(t, status)
+	}
+
+	final := recorder.Complete(ctx, nil)
+	requireBoundedMessages(t, final)
+	require.Len(t, final.Warnings, maxRetainedMessages)
+	require.Equal(t, int64(folders*2), countWarnings(final))
+	require.Equal(t, provisioning.JobStateWarning, final.State)
+	require.Equal(t, "completed with warnings", final.Message)
+}
+
+func TestJobProgressRecorderBoundsMessagesAcrossKinds(t *testing.T) {
+	ctx := context.Background()
+	const kinds = 40
+
+	recorder := NewJobProgressRecorder(func(context.Context, provisioning.JobStatus) error { return nil }, nil, provisioning.JobActionPull)
+	for i := range kinds {
+		kind := fmt.Sprintf("Kind%02d", i)
+		recorder.Record(ctx, NewGroupKindResult("name", "example.grafana.app", kind).
+			WithPath(fmt.Sprintf("warn-%02d.json", i)).
+			WithAction(repository.FileActionUpdated).
+			WithWarning(errors.New("resource warning")).
+			Build())
+		recorder.Record(ctx, NewGroupKindResult("name", "example.grafana.app", kind).
+			WithPath(fmt.Sprintf("err-%02d.json", i)).
+			WithAction(repository.FileActionCreated).
+			WithError(errors.New("resource failed")).
+			Build())
+	}
+
+	final := recorder.Complete(ctx, nil)
+	requireBoundedMessages(t, final)
+	require.Len(t, final.Summary, kinds)
+	require.Equal(t, int64(kinds), countWarnings(final))
+
+	var errorCount int64
+	for _, summary := range final.Summary {
+		errorCount += summary.Error
+	}
+	require.Equal(t, int64(kinds), errorCount)
+}
+
+func TestJobProgressRecorderResetResultsKeepsWarningCounts(t *testing.T) {
+	ctx := context.Background()
+	const folders = maxRetainedMessages + 5
+
+	recorder := NewJobProgressRecorder(func(context.Context, provisioning.JobStatus) error { return nil }, nil, provisioning.JobActionPull)
+	for i := range folders {
+		path := fmt.Sprintf("folder-%02d/", i)
+		recorder.Record(ctx, NewFolderResult(path).
+			WithAction(repository.FileActionIgnored).
+			WithWarning(resources.NewMissingFolderMetadata(path)).
+			Build())
+	}
+	recorder.ResetResults(true)
+	recorder.Record(ctx, NewFolderResult("extra/").
+		WithAction(repository.FileActionIgnored).
+		WithWarning(resources.NewMissingFolderMetadata("extra/")).
+		Build())
+
+	final := recorder.Complete(ctx, nil)
+	requireBoundedMessages(t, final)
+	require.Equal(t, int64(folders+1), countWarnings(final))
+}

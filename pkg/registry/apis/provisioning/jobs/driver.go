@@ -316,7 +316,7 @@ func (d *jobProcessor) processKey(ctx context.Context, namespace, name string, t
 		"duration", duration,
 		"state", status.State,
 		"errorCount", len(status.Errors),
-		"warningCount", len(status.Warnings),
+		"warningCount", sumWarnings(status.Summary),
 		"message", status.Message,
 		"variance", variance,
 		"resourcesProcessed", resourcesProcessed,
@@ -626,6 +626,19 @@ func sumTotalChanges(summaries []*provisioning.JobResourceSummary) int {
 			continue
 		}
 		total += int(s.TotalChanges)
+	}
+	return total
+}
+
+// sumWarnings counts every warning recorded, including those whose messages were
+// dropped from the status once the retained message limit was reached.
+func sumWarnings(summaries []*provisioning.JobResourceSummary) int64 {
+	var total int64
+	for _, s := range summaries {
+		if s == nil {
+			continue
+		}
+		total += s.Warning
 	}
 	return total
 }
