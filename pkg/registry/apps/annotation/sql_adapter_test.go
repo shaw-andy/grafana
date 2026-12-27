@@ -20,8 +20,10 @@ import (
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/annotations"
 	"github.com/grafana/grafana/pkg/services/annotations/annotationsimpl"
+	"github.com/grafana/grafana/pkg/services/annotations/testutil"
 	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
+	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/search/model"
 	"github.com/grafana/grafana/pkg/services/tag/tagimpl"
 	"github.com/grafana/grafana/pkg/services/user"
@@ -343,4 +345,48 @@ func TestSQLAdapter_ListWithCreatedByFilter(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, result.Items, 2)
 	})
+}
+
+func TestSQLAdapter_ListWithoutDashboardBoundsDashboardPages(t *testing.T) {
+	sqlDB := db.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
+	cfg := setting.NewCfg()
+	cfg.AnnotationMaximumTagsLength = 500
+
+	pages := testutil.NewPagingDashboardSearch()
+	pages.SetSafetyBound(32)
+	repo := annotationsimpl.ProvideService(sqlDB, cfg, featuremgmt.WithFeatures(), tagimpl.ProvideService(sqlDB), tracing.InitializeTracerForTest(), nil, pages, nil)
+	adapter := NewSQLAdapter(repo, nil, annotations.CleanupSettings{})
+
+	const orgID int64 = 1
+	require.NoError(t, repo.Save(context.Background(), &annotations.Item{
+		OrgID:        orgID,
+		DashboardID:  424242,
+		DashboardUID: "not-visible",
+		Text:         "other dashboard",
+		Epoch:        1,
+	}))
+
+	viewer := &identity.StaticRequester{
+		UserID:  2,
+		OrgID:   orgID,
+		OrgRole: org.RoleViewer,
+		Permissions: map[int64]map[string][]string{
+			orgID: {accesscontrol.ActionAnnotationsRead: {accesscontrol.ScopeAnnotationsTypeOrganization, dashboards.ScopeDashboardsAll}},
+		},
+	}
+	ctx := identity.WithRequester(context.Background(), viewer)
+
+	searches := func(catalog int) int {
+		t.Helper()
+		pages.SetCatalog(testutil.VisibleDashboards(orgID, catalog))
+		pages.ResetCounts()
+		_, err := adapter.List(ctx, "default", ListOptions{Limit: 1})
+		require.NoError(t, err)
+		return pages.Calls()
+	}
+
+	smallCatalog := searches(2000)
+	largeCatalog := searches(4000)
+	require.Positive(t, largeCatalog)
+	require.LessOrEqual(t, largeCatalog, smallCatalog)
 }

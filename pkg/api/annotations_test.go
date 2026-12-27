@@ -11,15 +11,21 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/grafana/pkg/infra/db"
+	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/accesscontrol/acimpl"
 	"github.com/grafana/grafana/pkg/services/annotations"
+	"github.com/grafana/grafana/pkg/services/annotations/annotationsimpl"
 	"github.com/grafana/grafana/pkg/services/annotations/annotationstest"
+	annotationstestutil "github.com/grafana/grafana/pkg/services/annotations/testutil"
 	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/folder"
 	"github.com/grafana/grafana/pkg/services/folder/foldertest"
+	"github.com/grafana/grafana/pkg/services/tag/tagimpl"
 	"github.com/grafana/grafana/pkg/setting"
+	"github.com/grafana/grafana/pkg/util/testutil"
 	"github.com/grafana/grafana/pkg/web/webtest"
 )
 
@@ -495,4 +501,52 @@ func TestService_AnnotationTypeScopeResolver(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIntegrationGetAnnotationsBoundsDashboardPages(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	sqlStore := db.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
+	cfg := setting.NewCfg()
+	cfg.AnnotationMaximumTagsLength = 500
+
+	pages := annotationstestutil.NewPagingDashboardSearch()
+	pages.SetSafetyBound(32)
+	repo := annotationsimpl.ProvideService(sqlStore, cfg, featuremgmt.WithFeatures(), tagimpl.ProvideService(sqlStore), tracing.InitializeTracerForTest(), nil, pages, nil)
+	require.NoError(t, repo.Save(context.Background(), &annotations.Item{
+		OrgID:        1,
+		DashboardID:  424242,
+		DashboardUID: "not-visible",
+		Text:         "other dashboard",
+		Epoch:        1,
+	}))
+
+	server := SetupAPITestServer(t, func(hs *HTTPServer) {
+		hs.Cfg = setting.NewCfg()
+		hs.annotationsRepo = repo
+		hs.Features = featuremgmt.WithFeatures()
+		hs.AccessControl = acimpl.ProvideAccessControl(featuremgmt.WithFeatures())
+	})
+
+	viewer := authedUserWithPermissions(2, 1, []accesscontrol.Permission{
+		{Action: accesscontrol.ActionAnnotationsRead, Scope: accesscontrol.ScopeAnnotationsTypeOrganization},
+		{Action: accesscontrol.ActionAnnotationsRead, Scope: dashboards.ScopeDashboardsAll},
+	})
+
+	searches := func(catalog int) int {
+		t.Helper()
+		pages.SetCatalog(annotationstestutil.VisibleDashboards(1, catalog))
+		pages.ResetCounts()
+		req := webtest.RequestWithSignedInUser(server.NewRequest(http.MethodGet, "/api/annotations?limit=1", nil), viewer)
+		res, err := server.SendJSON(req)
+		require.NoError(t, err)
+		require.NoError(t, res.Body.Close())
+		require.Equal(t, http.StatusOK, res.StatusCode)
+		return pages.Calls()
+	}
+
+	smallCatalog := searches(2000)
+	largeCatalog := searches(4000)
+	require.Positive(t, largeCatalog)
+	require.LessOrEqual(t, largeCatalog, smallCatalog)
 }
