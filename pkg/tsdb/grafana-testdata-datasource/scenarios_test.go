@@ -2,8 +2,11 @@ package testdatasource
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -624,4 +627,142 @@ func TestParseLabels(t *testing.T) {
 			assert.Equal(t, tc.expected, parseLabels(tc.model, seriesIndex), fmt.Sprintf("Actual tags in test case %d doesn't match expected tags", i+1))
 		})
 	}
+}
+
+func TestPredictableCSVWave(t *testing.T) {
+	svc := ProvideService()
+
+	newQuery := func(t *testing.T, queryType string, from, to time.Time, waves []kinds.CSVWave) backend.DataQuery {
+		t.Helper()
+		body, err := json.Marshal(kinds.TestDataQuery{
+			ScenarioId: kinds.TestDataQueryTypePredictableCsvWave,
+			CsvWave:    waves,
+		})
+		require.NoError(t, err)
+		return backend.DataQuery{
+			RefID:     "A",
+			QueryType: queryType,
+			TimeRange: backend.TimeRange{From: from, To: to},
+			JSON:      body,
+		}
+	}
+
+	query := func(ctx context.Context, q backend.DataQuery) (*backend.QueryDataResponse, error) {
+		return svc.QueryData(ctx, &backend.QueryDataRequest{Queries: []backend.DataQuery{q}})
+	}
+
+	repeatedValues := func(n int) string {
+		return strings.TrimSuffix(strings.Repeat("1,", n), ",")
+	}
+
+	tooManyWaves := make([]kinds.CSVWave, maxCSVWaves+1)
+	for i := range tooManyWaves {
+		tooManyWaves[i] = kinds.CSVWave{TimeStep: 1, ValuesCSV: "1"}
+	}
+
+	start := time.Unix(0, 0)
+	queryTypes := []string{string(kinds.TestDataQueryTypePredictableCsvWave), ""}
+
+	t.Run("repeats the CSV values every period", func(t *testing.T) {
+		q := newQuery(t, "", start, start.Add(6*time.Second), []kinds.CSVWave{{TimeStep: 1, ValuesCSV: "0,1,null,3,"}})
+		resp, err := query(context.Background(), q)
+		require.NoError(t, err)
+		require.Len(t, resp.Responses["A"].Frames, 1)
+
+		frame := resp.Responses["A"].Frames[0]
+		require.Equal(t, 6, frame.Rows())
+		var got []*float64
+		for i := 0; i < frame.Rows(); i++ {
+			got = append(got, frame.Fields[1].At(i).(*float64))
+		}
+		f := func(v float64) *float64 { return &v }
+		require.Equal(t, []*float64{f(0), f(1), nil, f(3), f(0), f(1)}, got)
+	})
+
+	rejected := []struct {
+		name  string
+		waves []kinds.CSVWave
+	}{
+		{name: "too many values", waves: []kinds.CSVWave{{TimeStep: 1, ValuesCSV: repeatedValues(maxCSVWaveValues + 1)}}},
+		{name: "too many waves", waves: tooManyWaves},
+		{name: "zero time step", waves: []kinds.CSVWave{{TimeStep: 0, ValuesCSV: "1,2"}}},
+		{name: "negative time step", waves: []kinds.CSVWave{{TimeStep: -1, ValuesCSV: "1,2"}}},
+		{name: "overflowing time step", waves: []kinds.CSVWave{{TimeStep: math.MaxInt64 / 1000, ValuesCSV: "1,2"}}},
+	}
+	for _, tc := range rejected {
+		for _, queryType := range queryTypes {
+			t.Run(fmt.Sprintf("rejects %s (queryType=%q)", tc.name, queryType), func(t *testing.T) {
+				resp, err := query(context.Background(), newQuery(t, queryType, start, start.Add(2*time.Second), tc.waves))
+				if err == nil {
+					require.Empty(t, resp.Responses["A"].Frames)
+				}
+			})
+		}
+	}
+
+	t.Run("accepts the maximum number of values", func(t *testing.T) {
+		// A range at the end of the wave used to make each point scan the whole value list.
+		from := start.Add(time.Duration(maxCSVWaveValues-10) * time.Second)
+		q := newQuery(t, "", from, from.Add(10*time.Second), []kinds.CSVWave{{TimeStep: 1, ValuesCSV: repeatedValues(maxCSVWaveValues)}})
+		resp, err := query(context.Background(), q)
+		require.NoError(t, err)
+		require.Len(t, resp.Responses["A"].Frames, 1)
+		require.Equal(t, 10, resp.Responses["A"].Frames[0].Rows())
+	})
+
+	for _, queryType := range queryTypes {
+		t.Run(fmt.Sprintf("stops when the request is canceled (queryType=%q)", queryType), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			q := newQuery(t, queryType, start, start.Add(30*time.Second), []kinds.CSVWave{{TimeStep: 1, ValuesCSV: "0,1,2,3,4"}})
+			resp, err := query(ctx, q)
+			if err == nil {
+				require.Empty(t, resp.Responses["A"].Frames)
+			}
+		})
+	}
+}
+
+func TestPredictablePulse(t *testing.T) {
+	newQuery := func(timeStep, onCount, offCount int64) (backend.DataQuery, kinds.TestDataQuery) {
+		model := kinds.TestDataQuery{PulseWave: &kinds.PulseWaveQuery{
+			TimeStep: timeStep,
+			OnCount:  onCount,
+			OffCount: offCount,
+			OnValue:  1,
+			OffValue: 0,
+		}}
+		return backend.DataQuery{
+			RefID:     "A",
+			TimeRange: backend.TimeRange{From: time.Unix(0, 0), To: time.Unix(5, 0)},
+		}, model
+	}
+
+	t.Run("alternates on and off values", func(t *testing.T) {
+		q, model := newQuery(1, 2, 1)
+		frame, err := predictablePulse(context.Background(), q, model)
+		require.NoError(t, err)
+		require.Equal(t, 5, frame.Rows())
+		var got []float64
+		for i := 0; i < frame.Rows(); i++ {
+			got = append(got, *frame.Fields[1].At(i).(*float64))
+		}
+		require.Equal(t, []float64{1, 1, 0, 1, 1}, got)
+	})
+
+	t.Run("rejects an empty or invalid wave", func(t *testing.T) {
+		for _, tc := range [][3]int64{{0, 1, 1}, {-1, 1, 1}, {1, 0, 0}, {math.MaxInt64 / 1000, 1, 1}} {
+			q, model := newQuery(tc[0], tc[1], tc[2])
+			_, err := predictablePulse(context.Background(), q, model)
+			require.Error(t, err, "timeStep=%d onCount=%d offCount=%d", tc[0], tc[1], tc[2])
+		}
+	})
+
+	t.Run("stops when the request is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		q, model := newQuery(1, 2, 1)
+		_, err := predictablePulse(ctx, q, model)
+		require.ErrorIs(t, err, context.Canceled)
+	})
 }
