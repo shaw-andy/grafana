@@ -839,6 +839,69 @@ describe('Streaming JSON', () => {
     `);
   });
 
+  describe('label series limit', () => {
+    const schema = {
+      fields: [
+        { name: 'labels', type: FieldType.string },
+        { name: 'time', type: FieldType.time },
+        { name: 'speed', type: FieldType.number },
+        { name: 'light', type: FieldType.number },
+      ],
+    };
+
+    const sensors = (stream: StreamingDataFrame) => [...new Set(stream.fields.slice(1).map((f) => f.labels?.sensor))];
+
+    it('keeps at most maxLength series from a single packet', () => {
+      const stream = StreamingDataFrame.fromDataFrameJSON({ schema }, { maxLength: 4 });
+      const names = Array.from({ length: 12 }, (_, i) => `s${i}`);
+
+      stream.push({
+        data: {
+          values: [
+            names.map((n) => `sensor=${n}`),
+            names.map(() => 100),
+            names.map((_, i) => i),
+            names.map((_, i) => i),
+          ],
+        },
+      });
+
+      expect(sensors(stream)).toEqual(['s8', 's9', 's10', 's11']);
+      expect(stream.fields).toHaveLength(1 + 2 * 4);
+      expect(stream.length).toBe(1);
+    });
+
+    it('drops the least recently pushed series when a new label arrives', () => {
+      const stream = StreamingDataFrame.fromDataFrameJSON({ schema }, { maxLength: 3 });
+
+      for (let i = 0; i < 10; i++) {
+        stream.push({
+          data: {
+            values: [
+              ['sensor=steady', `sensor=s${i}`],
+              [i, i],
+              [1, i],
+              [2, i * 10],
+            ],
+          },
+        });
+        expect(sensors(stream).length).toBeLessThanOrEqual(3);
+      }
+
+      expect(sensors(stream)).toEqual(['steady', 's8', 's9']);
+      expect(stream.fields.map((f) => f.values)).toEqual([
+        [7, 8, 9],
+        [1, 1, 1],
+        [2, 2, 2],
+        [undefined, 8, undefined],
+        [undefined, 80, undefined],
+        [undefined, undefined, 9],
+        [undefined, undefined, 90],
+      ]);
+      expect(StreamingDataFrame.deserialize(stream.serialize()).fields).toHaveLength(1 + 2 * 3);
+    });
+  });
+
   describe('keep track of packets', () => {
     const json: DataFrameJSON = {
       schema: {

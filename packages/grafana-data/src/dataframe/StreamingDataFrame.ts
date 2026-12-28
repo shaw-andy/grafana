@@ -81,8 +81,10 @@ export class StreamingDataFrame implements DataFrame {
   private timeFieldIndex = -1;
   private pushMode = PushMode.wide;
 
-  // current labels
+  // current labels, in field order
   private labels: Set<string> = new Set();
+  // current labels, least recently pushed first
+  private recentLabels: Set<string> = new Set();
   readonly packetInfo: StreamPacketInfo = {
     schemaChanged: true,
     number: 0,
@@ -149,6 +151,7 @@ export class StreamingDataFrame implements DataFrame {
     this.meta = serialized.meta;
     this.length = serialized.length;
     this.labels = serialized.labels;
+    this.recentLabels = new Set(serialized.labels);
     this.schemaFields = serialized.schemaFields;
     this.timeFieldIndex = serialized.timeFieldIndex;
     this.pushMode = serialized.pushMode;
@@ -295,11 +298,19 @@ export class StreamingDataFrame implements DataFrame {
         // augment and transform data to match current schema for standard circPush() path
         const labeledTables = transpose(values);
 
-        // make sure fields are initalized for each label
-        for (const label of labeledTables.keys()) {
+        // make sure fields are initalized for each label, keeping at most maxLength series
+        const maxSeries = Math.max(1, this.options.maxLength);
+        const packetLabels = Array.from(labeledTables.keys()).slice(-maxSeries);
+        for (const label of packetLabels) {
           if (!this.labels.has(label)) {
             this.packetInfo.schemaChanged = true;
             this.addLabel(label);
+          }
+          this.recentLabels.delete(label);
+          this.recentLabels.add(label);
+
+          while (this.labels.size > maxSeries) {
+            this.removeLabel(this.recentLabels.values().next().value!);
           }
         }
 
@@ -468,6 +479,15 @@ export class StreamingDataFrame implements DataFrame {
     }
 
     this.labels.add(label);
+  }
+
+  // removes the set of fields for a label; the time field at index 0 is shared by all labels
+  private removeLabel(label: string) {
+    const index = Array.from(this.labels).indexOf(label);
+    const width = this.schemaFields.length - 1;
+    this.fields.splice(1 + index * width, width);
+    this.labels.delete(label);
+    this.recentLabels.delete(label);
   }
 
   getOptions = (): Readonly<StreamingFrameOptions> => this.options;
