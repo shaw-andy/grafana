@@ -46,6 +46,8 @@ var filterableFields = map[string]struct{}{
 	fieldTargetDatasourceUID: {},
 }
 
+const wildcardChar = "*"
+
 // buildSearchRequest translates a SearchQuery body into a ResourceSearchRequest
 // for the primary kind, federating the given kinds. It returns the resolved
 // offset so the handler can compute the next page token. The where tree is
@@ -192,6 +194,12 @@ func applyText(req *resourcepb.ResourceSearchRequest, leaf *model.CreateSearchRu
 	if len(leaf.Fields) > 0 {
 		return fmt.Errorf("per-field text search is not supported")
 	}
+	// The unified index compiles a query containing '*' into a wildcard
+	// automaton, which is expensive to build for long patterns, while the legacy
+	// backend matches it literally.
+	if strings.Contains(leaf.Value, wildcardChar) {
+		return fmt.Errorf("text value %q must not contain %q", leaf.Value, wildcardChar)
+	}
 	req.Query = leaf.Value
 	return nil
 }
@@ -227,6 +235,13 @@ func applyFilter(req *resourcepb.ResourceSearchRequest, leaf *model.CreateSearch
 	}
 	if len(leaf.Values) == 0 {
 		return fmt.Errorf("filter on %q requires at least one value", leaf.Field)
+	}
+	// The unified index reads '*' in a filter value as a wildcard, while the
+	// legacy backend matches it literally.
+	for _, v := range leaf.Values {
+		if strings.Contains(v, wildcardChar) {
+			return fmt.Errorf("filter value %q on %q must not contain %q", v, leaf.Field, wildcardChar)
+		}
 	}
 	op, err := filterOperator(leaf.Operator)
 	if err != nil {
