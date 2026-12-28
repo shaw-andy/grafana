@@ -1,6 +1,7 @@
 package search
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -410,6 +411,37 @@ func TestBuildSearchRequest_filterLeafValidation(t *testing.T) {
 	t.Run("accepts NotIn on labels", func(t *testing.T) {
 		notIn := model.CreateSearchRulesRequestSearchFilterLeafOperatorNotIn
 		require.NoError(t, build(filterLeaf(fieldLabels, notIn, "team=a")))
+	})
+}
+
+// The unified index reads '*' as a wildcard while the legacy backend matches it
+// literally, so it is rejected in every value that reaches the index.
+func TestBuildSearchRequest_rejectsAsterisks(t *testing.T) {
+	gr := alertrule.ResourceInfo.GroupResource()
+	notIn := model.CreateSearchRulesRequestSearchFilterLeafOperatorNotIn
+	build := func(node *model.CreateSearchRulesRequestSearchWhereNode) error {
+		_, _, err := buildSearchRequest(model.CreateSearchRulesRequestBody{Where: node}, "default", gr, nil)
+		return err
+	}
+
+	for name, node := range map[string]*model.CreateSearchRulesRequestSearchWhereNode{
+		"text":                andNode(textLeaf("zzzz*zzzz")),
+		"bare text":           {Text: &model.CreateSearchRulesRequestSearchTextLeaf{Value: strings.Repeat("*a", 256)}},
+		"text after filter":   andNode(filterLeaf(fieldType, opIn, "alertrule"), textLeaf("*")),
+		"receiver":            andNode(filterLeaf(fieldReceiver, opIn, "team*")),
+		"dashboard":           andNode(filterLeaf(fieldDashboardUID, opIn, "dash*")),
+		"second folder value": andNode(filterLeaf(fieldFolder, opIn, "f1", "f*")),
+		"labels value":        andNode(filterLeaf(fieldLabels, opIn, "team=alp*")),
+		"labels key":          andNode(filterLeaf(fieldLabels, opIn, "te*m")),
+		"labels NotIn":        andNode(filterLeaf(fieldLabels, notIn, "team=alp*")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, build(node), `must not contain "*"`)
+		})
+	}
+
+	t.Run("accepts text without an asterisk", func(t *testing.T) {
+		require.NoError(t, build(andNode(textLeaf("cpu usage 90%"))))
 	})
 }
 

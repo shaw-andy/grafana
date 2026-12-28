@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/grafana/grafana-app-sdk/app"
 	"github.com/grafana/grafana-app-sdk/resource"
 
+	model "github.com/grafana/grafana/apps/alerting/rules/pkg/apis/alerting/v0alpha1"
 	rulesmanifest "github.com/grafana/grafana/apps/alerting/rules/pkg/apis/manifestdata"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	searchv0 "github.com/grafana/grafana/pkg/apis/search/v0alpha1"
@@ -428,6 +430,67 @@ func TestPerKindSearch_fieldValuesFromRealIndex(t *testing.T) {
 			require.Len(t, items, 1)
 			assert.Equal(t, tc.key.Name, items[0].Resource.Name)
 			assert.Equal(t, tc.want, items[0].Fields.Object)
+		})
+	}
+}
+
+// realIndexClient serves searches from a real Bleve index, so a handler test sees
+// how the index interprets the request the handler sends it.
+type realIndexClient struct {
+	resourcepb.ResourceIndexClient
+	index unifiedresource.ResourceIndex
+	calls int
+}
+
+func (c *realIndexClient) Search(ctx context.Context, req *resourcepb.ResourceSearchRequest, _ ...grpc.CallOption) (*resourcepb.ResourceSearchResponse, error) {
+	c.calls++
+	return c.index.Search(ctx, nil, req, nil, nil)
+}
+
+func TestSearchRules_asteriskIsNotSentToTheIndex(t *testing.T) {
+	key := &resourcepb.ResourceKey{Name: "alert-1", Namespace: "default", Group: "rules.alerting.grafana.app", Resource: "alertrules"}
+	index := &realIndexClient{index: realRuleIndex(t, key, `{
+		"apiVersion":"rules.alerting.grafana.app/v0alpha1",
+		"kind":"AlertRule",
+		"metadata":{"name":"alert-1"},
+		"spec":{
+			"title":"zzzz middle zzzz",
+			"trigger":{"interval":"1m"},
+			"labels":{"team":"alpha"},
+			"notificationSettings":{"type":"SimplifiedRouting","receiver":"team-a"},
+			"expressions":{}
+		}
+	}`, builders.GetAlertRuleSearchBuilder)}
+	h := NewHandler(index, &fakeIndex{err: errors.New("recording rules are not searched")})
+
+	search := func(t *testing.T, leaf model.CreateSearchRulesRequestSearchWhereNode) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(model.CreateSearchRulesRequestBody{Where: andNode(filterLeaf(fieldType, opIn, "alertrule"), leaf)})
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		require.NoError(t, WithAPIStatusErrorResponse(h.SearchRules)(context.Background(), rec, &app.CustomRouteRequest{
+			ResourceIdentifier: resource.FullIdentifier{Namespace: key.Namespace},
+			Body:               readCloser(string(body)),
+		}))
+		return rec
+	}
+
+	rec := search(t, textLeaf("middle"))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"name":"alert-1"`)
+	require.Equal(t, 1, index.calls)
+
+	for name, leaf := range map[string]model.CreateSearchRulesRequestSearchWhereNode{
+		"text":             textLeaf("zzzz*zzzz"),
+		"long text":        textLeaf(strings.Repeat("*a", 256)),
+		"receiver":         filterLeaf(fieldReceiver, opIn, "team*"),
+		"labels NotIn":     filterLeaf(fieldLabels, model.CreateSearchRulesRequestSearchFilterLeafOperatorNotIn, "team=alp*"),
+		"long labels term": filterLeaf(fieldLabels, opIn, strings.Repeat("*a", 256)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := search(t, leaf)
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Equal(t, 1, index.calls, "a value containing '*' must not reach the index")
 		})
 	}
 }
