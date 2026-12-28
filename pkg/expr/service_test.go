@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/grafana/pkg/apimachinery/errutil"
+	"github.com/grafana/grafana/pkg/expr/mathexp/parse"
 	"github.com/grafana/grafana/pkg/expr/metrics"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/plugins"
@@ -170,6 +172,36 @@ func TestParseError(t *testing.T) {
 	require.ErrorContains(t, err, "parse")
 	require.ErrorContains(t, err, "math")
 	require.ErrorContains(t, err, "asdf")
+}
+
+func TestMathExpressionDepthLimit(t *testing.T) {
+	mathQuery := func(expression string) []Query {
+		return []Query{{
+			RefID:      "A",
+			DataSource: dataSourceModel(),
+			JSON:       json.RawMessage(fmt.Sprintf(`{ "datasource": { "uid": "__expr__", "type": "__expr__"}, "type": "math", "expression": %q }`, expression)),
+		}}
+	}
+
+	for _, op := range []string{"+", "*", "==", "&&", "||"} {
+		t.Run(op+" chain longer than the limit is rejected", func(t *testing.T) {
+			s, req := newMockQueryService(nil, mathQuery(strings.Repeat("1"+op, parse.MaxDepth+1)+"1"))
+			_, err := s.BuildPipeline(t.Context(), req)
+			require.ErrorContains(t, err, "math")
+			require.ErrorContains(t, err, "nests deeper than")
+		})
+	}
+
+	t.Run("chain at the limit is evaluated", func(t *testing.T) {
+		s, req := newMockQueryService(nil, mathQuery(strings.Repeat("1+", parse.MaxDepth)+"1"))
+		pl, err := s.BuildPipeline(t.Context(), req)
+		require.NoError(t, err)
+
+		res, err := s.ExecutePipeline(context.Background(), time.Now(), pl)
+		require.NoError(t, err)
+		require.NoError(t, res.Responses["A"].Error)
+		require.Equal(t, new(float64(parse.MaxDepth+1)), res.Responses["A"].Frames[0].Fields[0].At(0))
+	})
 }
 
 func TestSQLExpressionCellLimitFromConfig(t *testing.T) {

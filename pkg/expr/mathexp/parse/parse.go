@@ -26,7 +26,16 @@ type Tree struct {
 	lex       *lexer
 	token     [1]item // one-token lookahead for parser.
 	peekCount int
+	nesting   int          // current recursive descent depth of the parser.
+	depths    map[Node]int // depth of each operator node built so far.
 }
+
+// MaxDepth is the deepest an expression may nest, counting operator nodes,
+// parentheses and function calls. Checking and evaluating a tree recurse once
+// per level, and operator chains such as 1+1+1 are parsed in a loop into a
+// tree as deep as the chain is long, so the depth must be bounded at parse time
+// to keep those walks within the goroutine stack.
+const MaxDepth = 256
 
 // Func holds the structure of a parsed function call.
 type Func struct {
@@ -136,6 +145,8 @@ func (t *Tree) startParse(funcs []map[string]Func, lex *lexer) {
 	t.Root = nil
 	t.lex = lex
 	t.funcs = funcs
+	t.nesting = 0
+	t.depths = map[Node]int{}
 }
 
 // stopParse terminates parsing.
@@ -144,6 +155,47 @@ func (t *Tree) stopParse() {
 		t.lex.Close()
 		t.lex = nil
 	}
+	t.nesting = 0
+	t.depths = nil
+}
+
+// enter records one level of recursive descent and stops parsing once the
+// expression nests deeper than MaxDepth.
+func (t *Tree) enter() {
+	t.nesting++
+	if t.nesting > MaxDepth {
+		t.errorf("expression nests deeper than %d levels", MaxDepth)
+	}
+}
+
+func (t *Tree) leave() {
+	t.nesting--
+}
+
+// track records the depth of n from its children and stops parsing once the
+// tree is deeper than MaxDepth.
+func (t *Tree) track(n Node, children ...Node) {
+	depth := 0
+	for _, c := range children {
+		depth = max(depth, t.depths[c])
+	}
+	depth++
+	if depth > MaxDepth {
+		t.errorf("expression nests deeper than %d levels", MaxDepth)
+	}
+	t.depths[n] = depth
+}
+
+func (t *Tree) binary(operator item, arg1, arg2 Node) Node {
+	n := newBinary(operator, arg1, arg2)
+	t.track(n, arg1, arg2)
+	return n
+}
+
+func (t *Tree) unary(operator item, arg Node) Node {
+	n := newUnary(operator, arg)
+	t.track(n, arg)
+	return n
 }
 
 // Parse parses the expression definition string to construct a representation
@@ -188,7 +240,7 @@ func (t *Tree) O() Node {
 	for {
 		switch t.peek().typ {
 		case itemOr:
-			n = newBinary(t.next(), n, t.A())
+			n = t.binary(t.next(), n, t.A())
 		default:
 			return n
 		}
@@ -201,7 +253,7 @@ func (t *Tree) A() Node {
 	for {
 		switch t.peek().typ {
 		case itemAnd:
-			n = newBinary(t.next(), n, t.C())
+			n = t.binary(t.next(), n, t.C())
 		default:
 			return n
 		}
@@ -214,7 +266,7 @@ func (t *Tree) C() Node {
 	for {
 		switch t.peek().typ {
 		case itemEq, itemNotEq, itemGreater, itemGreaterEq, itemLess, itemLessEq:
-			n = newBinary(t.next(), n, t.P())
+			n = t.binary(t.next(), n, t.P())
 		default:
 			return n
 		}
@@ -227,7 +279,7 @@ func (t *Tree) P() Node {
 	for {
 		switch t.peek().typ {
 		case itemPlus, itemMinus:
-			n = newBinary(t.next(), n, t.M())
+			n = t.binary(t.next(), n, t.M())
 		default:
 			return n
 		}
@@ -240,7 +292,7 @@ func (t *Tree) M() Node {
 	for {
 		switch t.peek().typ {
 		case itemMult, itemDiv, itemMod:
-			n = newBinary(t.next(), n, t.E())
+			n = t.binary(t.next(), n, t.E())
 		default:
 			return n
 		}
@@ -253,7 +305,7 @@ func (t *Tree) E() Node {
 	for {
 		switch t.peek().typ {
 		case itemPow:
-			n = newBinary(t.next(), n, t.F())
+			n = t.binary(t.next(), n, t.F())
 		default:
 			return n
 		}
@@ -266,8 +318,12 @@ func (t *Tree) F() Node {
 	case itemNumber, itemFunc, itemVar:
 		return t.v()
 	case itemNot, itemMinus:
-		return newUnary(t.next(), t.F())
+		t.enter()
+		defer t.leave()
+		return t.unary(t.next(), t.F())
 	case itemLeftParen:
+		t.enter()
+		defer t.leave()
 		t.next()
 		n := t.O()
 		t.expect(itemRightParen, "input: F()")
@@ -317,6 +373,8 @@ func (t *Tree) Func() (f *FuncNode) {
 	}
 	f = newFunc(token.pos, token.val, funcv)
 	t.expect(itemLeftParen, "func")
+	t.enter()
+	defer t.leave()
 	for {
 		switch token = t.next(); token.typ {
 		default:
@@ -333,6 +391,7 @@ func (t *Tree) Func() (f *FuncNode) {
 			}
 			f.append(newString(token.pos, token.val, s))
 		case itemRightParen:
+			t.track(f, f.Args...)
 			return
 		}
 	}
