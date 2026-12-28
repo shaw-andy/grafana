@@ -1045,4 +1045,41 @@ describe('LiveDataStream', () => {
       expect(deps.onShutdown).not.toHaveBeenCalled();
     });
   });
+
+  describe('labels column', () => {
+    it('keeps the number of label series within the buffer maxLength', () => {
+      const buffer = { maxLength: 4, maxDelta: Infinity, action: StreamingFrameAction.Append };
+      const deps = createDeps({ defaultStreamingFrameOptions: buffer });
+      const liveDataStream = new LiveDataStream(deps);
+      const valuesCollection = new ValuesCollection<DataQueryResponse>();
+      valuesCollection.subscribeTo(liveDataStream.get({ addr: dummyLiveChannelAddress, buffer }, 'labels'));
+
+      const schema = {
+        fields: [
+          { name: 'labels', type: FieldType.string },
+          { name: 'time', type: FieldType.time },
+          { name: 'value', type: FieldType.number },
+        ],
+      };
+      for (let i = 0; i < 12; i++) {
+        deps.liveEventsObservable.next(
+          liveChannelMessageEvent({
+            ...(i === 0 ? { schema } : {}),
+            data: { values: [[`cpu=cpu${i}`], [1616403090000 + i * 1000], [i]] },
+          })
+        );
+      }
+
+      expect(valuesCollection.values).toHaveLength(12);
+      for (const { data } of valuesCollection.values) {
+        const [response] = data;
+        if (isStreamingResponseData(response, StreamingResponseDataType.FullFrame)) {
+          expect(response.frame.fields.length).toBeLessThanOrEqual(1 + 4);
+          expect(response.frame.length).toBeLessThanOrEqual(4);
+        } else {
+          expect(response.values.length).toBeLessThanOrEqual(1 + 4);
+        }
+      }
+    });
+  });
 });
