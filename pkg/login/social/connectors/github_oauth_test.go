@@ -417,6 +417,7 @@ func TestSocialGitHub_InitializeExtraFields(t *testing.T) {
 		name     string
 		settings *social.OAuthInfo
 		want     settingFields
+		wantErr  bool
 	}{
 		{
 			name: "teamIds is set",
@@ -456,22 +457,65 @@ func TestSocialGitHub_InitializeExtraFields(t *testing.T) {
 			},
 		},
 		{
-			name: "should not error when teamIds are not integers",
+			name: "teamIds and allowedOrganizations are JSON lists of strings",
+			settings: &social.OAuthInfo{
+				Extra: map[string]string{
+					"team_ids":              `["1234","5678"]`,
+					"allowed_organizations": `["org-1","org-2"]`,
+				},
+			},
+			want: settingFields{
+				teamIds:              []int{1234, 5678},
+				allowedOrganizations: []string{"org-1", "org-2"},
+			},
+		},
+		{
+			name: "fails when teamIds are not integers",
 			settings: &social.OAuthInfo{
 				Extra: map[string]string{
 					"team_ids": "abc1234,5678",
 				},
 			},
-			want: settingFields{
-				teamIds:              []int{},
-				allowedOrganizations: []string{},
+			wantErr: true,
+		},
+		{
+			name: "fails when teamIds are a JSON list of numbers",
+			settings: &social.OAuthInfo{
+				Extra: map[string]string{
+					"team_ids": "[1234, 5678]",
+				},
 			},
+			wantErr: true,
+		},
+		{
+			name: "fails when teamIds are malformed JSON",
+			settings: &social.OAuthInfo{
+				Extra: map[string]string{
+					"team_ids": "[1234,5678",
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "fails when allowedOrganizations are malformed JSON",
+			settings: &social.OAuthInfo{
+				Extra: map[string]string{
+					"allowed_organizations": `["org-1"`,
+				},
+			},
+			wantErr: true,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := mustNewGitHubProvider(t, tc.settings, &setting.Cfg{}, nil, ssosettingstests.NewFakeService(), featuremgmt.WithFeatures())
+			s, err := NewGitHubProvider(context.Background(), tc.settings, testConfigProvider(t, &setting.Cfg{}), nil, ssosettingstests.NewFakeService(), featuremgmt.WithFeatures())
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Nil(t, s)
+				return
+			}
+			require.NoError(t, err)
 
 			require.Equal(t, tc.want.teamIds, s.teamIds)
 			require.Equal(t, tc.want.allowedOrganizations, s.allowedOrganizations)
@@ -532,6 +576,35 @@ func TestSocialGitHub_Validate(t *testing.T) {
 				Settings: map[string]any{
 					"client_id": "client-id",
 					"team_ids":  "abc1234,5678,def",
+				},
+			},
+			wantErr: ssosettings.ErrBaseInvalidOAuthConfig,
+		},
+		{
+			name: "fails if team ids are a JSON list of numbers",
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_id": "client-id",
+					"team_ids":  "[1234,5678]",
+				},
+			},
+			wantErr: ssosettings.ErrBaseInvalidOAuthConfig,
+		},
+		{
+			name: "succeeds if allowed organizations are a JSON list of strings",
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_id":             "client-id",
+					"allowed_organizations": `["org-1","org-2"]`,
+				},
+			},
+		},
+		{
+			name: "fails if allowed organizations are malformed JSON",
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_id":             "client-id",
+					"allowed_organizations": `["org-1"`,
 				},
 			},
 			wantErr: ssosettings.ErrBaseInvalidOAuthConfig,
@@ -748,6 +821,42 @@ func TestGitHub_Reload_ExtraFields(t *testing.T) {
 			expectedAllowedOrganizations: []string{"uuid-1234", "uuid-5678"},
 			expectedTeamIds:              []int{123, 456},
 		},
+		{
+			name: "keeps the previous team ids when the new team ids are a JSON list of numbers",
+			info: &social.OAuthInfo{
+				ClientId: "client-id",
+				Extra: map[string]string{
+					"team_ids": "123",
+				},
+			},
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_id": "client-id",
+					"team_ids":  "[123,456]",
+				},
+			},
+			expectError:                  true,
+			expectedAllowedOrganizations: []string{},
+			expectedTeamIds:              []int{123},
+		},
+		{
+			name: "keeps the previous allowed organizations when the new value is malformed JSON",
+			info: &social.OAuthInfo{
+				ClientId: "client-id",
+				Extra: map[string]string{
+					"allowed_organizations": "previous",
+				},
+			},
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_id":             "client-id",
+					"allowed_organizations": `["uuid-1234"`,
+				},
+			},
+			expectError:                  true,
+			expectedAllowedOrganizations: []string{"previous"},
+			expectedTeamIds:              []int{},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -755,7 +864,11 @@ func TestGitHub_Reload_ExtraFields(t *testing.T) {
 			s := mustNewGitHubProvider(t, tc.info, setting.NewCfg(), nil, ssosettingstests.NewFakeService(), featuremgmt.WithFeatures())
 
 			err := s.Reload(context.Background(), tc.settings)
-			require.NoError(t, err)
+			if tc.expectError {
+				require.ErrorIs(t, err, ssosettings.ErrInvalidSettings)
+			} else {
+				require.NoError(t, err)
+			}
 
 			require.EqualValues(t, tc.expectedAllowedOrganizations, s.allowedOrganizations)
 			require.EqualValues(t, tc.expectedTeamIds, s.teamIds)

@@ -1097,6 +1097,7 @@ func TestSocialAzureAD_InitializeExtraFields(t *testing.T) {
 		name     string
 		settings *social.OAuthInfo
 		want     settingFields
+		wantErr  bool
 	}{
 		{
 			name: "forceUseGraphAPI is set to true",
@@ -1122,11 +1123,35 @@ func TestSocialAzureAD_InitializeExtraFields(t *testing.T) {
 				allowedOrganizations: []string{"uuid-1234", "uuid-5678"},
 			},
 		},
+		{
+			name: "fails when allowedOrganizations is a bracketed list that is not JSON",
+			settings: &social.OAuthInfo{
+				Extra: map[string]string{
+					"allowed_organizations": "[uuid-1234]",
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "fails when allowedOrganizations is malformed JSON",
+			settings: &social.OAuthInfo{
+				Extra: map[string]string{
+					"allowed_organizations": `["uuid-1234"`,
+				},
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := mustNewAzureADProvider(t, tc.settings, &setting.Cfg{}, nil, ssosettingstests.NewFakeService(), featuremgmt.WithFeatures(), nil)
+			s, err := NewAzureADProvider(context.Background(), tc.settings, testConfigProvider(t, &setting.Cfg{}), nil, ssosettingstests.NewFakeService(), featuremgmt.WithFeatures(), nil)
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Nil(t, s)
+				return
+			}
+			require.NoError(t, err)
 
 			require.Equal(t, tc.want.forceUseGraphAPI, s.forceUseGraphAPI)
 			require.Equal(t, tc.want.allowedOrganizations, s.allowedOrganizations)
@@ -1171,6 +1196,33 @@ func TestSocialAzureAD_Validate(t *testing.T) {
 				},
 			},
 			requester: &user.SignedInUser{IsGrafanaAdmin: true},
+		},
+		{
+			name: "succeeds if allowed organizations are a JSON list of strings",
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_authentication": "client_secret_post",
+					"client_id":             "client-id",
+					"client_secret":         "client_secret",
+					"auth_url":              "https://example.com/auth",
+					"token_url":             "https://example.com/token",
+					"allowed_organizations": `["uuid-1234","uuid-5678"]`,
+				},
+			},
+		},
+		{
+			name: "fails if allowed organizations is a bracketed list that is not JSON",
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_authentication": "client_secret_post",
+					"client_id":             "client-id",
+					"client_secret":         "client_secret",
+					"auth_url":              "https://example.com/auth",
+					"token_url":             "https://example.com/token",
+					"allowed_organizations": "[uuid-1234]",
+				},
+			},
+			wantErr: ssosettings.ErrBaseInvalidOAuthConfig,
 		},
 		{
 			name: "fails if settings map contains an invalid field",
@@ -1438,6 +1490,27 @@ func TestSocialAzureAD_Reload_ExtraFields(t *testing.T) {
 			expectedAllowedOrganizations: []string{"uuid-1234", "uuid-5678"},
 			expectedForceUseGraphApi:     false,
 		},
+		{
+			name: "keeps the previous settings when allowed organizations is a bracketed list that is not JSON",
+			info: &social.OAuthInfo{
+				ClientId: "client-id",
+				Extra: map[string]string{
+					"allowed_organizations": "previous",
+					"force_use_graph_api":   "true",
+				},
+			},
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_id":             "new-client-id",
+					"allowed_organizations": "[uuid-1234]",
+					"force_use_graph_api":   "false",
+				},
+			},
+			expectError:                  true,
+			expectedInfo:                 &social.OAuthInfo{ClientId: "client-id"},
+			expectedAllowedOrganizations: []string{"previous"},
+			expectedForceUseGraphApi:     true,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1445,7 +1518,12 @@ func TestSocialAzureAD_Reload_ExtraFields(t *testing.T) {
 			s := mustNewAzureADProvider(t, tc.info, setting.NewCfg(), nil, ssosettingstests.NewFakeService(), featuremgmt.WithFeatures(), remotecache.FakeCacheStorage{})
 
 			err := s.Reload(context.Background(), tc.settings)
-			require.NoError(t, err)
+			if tc.expectError {
+				require.ErrorIs(t, err, ssosettings.ErrInvalidSettings)
+				require.Equal(t, tc.expectedInfo.ClientId, s.info.ClientId)
+			} else {
+				require.NoError(t, err)
+			}
 
 			require.EqualValues(t, tc.expectedAllowedOrganizations, s.allowedOrganizations)
 			require.EqualValues(t, tc.expectedForceUseGraphApi, s.forceUseGraphAPI)
