@@ -640,7 +640,7 @@ func (s *Service) handlePredictableCSVWaveScenario(ctx context.Context, req *bac
 		}
 
 		respD := resp.Responses[q.RefID]
-		frames, err := predictableCSVWave(q, model)
+		frames, err := predictableCSVWave(ctx, q, model)
 		if err != nil {
 			return nil, err
 		}
@@ -661,7 +661,7 @@ func (s *Service) handlePredictablePulseScenario(ctx context.Context, req *backe
 		}
 
 		respD := resp.Responses[q.RefID]
-		frame, err := predictablePulse(q, model)
+		frame, err := predictablePulse(ctx, q, model)
 		if err != nil {
 			continue
 		}
@@ -1328,15 +1328,35 @@ func randomWalkTable(query backend.DataQuery, model kinds.TestDataQuery) *data.F
 	return frame
 }
 
-func predictableCSVWave(query backend.DataQuery, model kinds.TestDataQuery) ([]*data.Frame, error) {
+const (
+	maxCSVWaves      = 100
+	maxCSVWaveValues = 10000
+	// Upper bound for a wave step in seconds so the millisecond period never overflows int64.
+	maxPredictableTimeStepSeconds = math.MaxInt64 / 1000 / maxCSVWaveValues
+)
+
+func predictableCSVWave(ctx context.Context, query backend.DataQuery, model kinds.TestDataQuery) ([]*data.Frame, error) {
 	queries := model.CsvWave
+	if len(queries) > maxCSVWaves {
+		return nil, fmt.Errorf("too many CSV waves: %d (max %d)", len(queries), maxCSVWaves)
+	}
 
 	frames := make([]*data.Frame, 0, len(queries))
 
 	for _, subQ := range queries {
 		var err error
+		if err = ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		if subQ.TimeStep <= 0 || subQ.TimeStep > maxPredictableTimeStepSeconds {
+			return nil, fmt.Errorf("invalid CSV wave step %d: must be between 1 and %d seconds", subQ.TimeStep, maxPredictableTimeStepSeconds)
+		}
 
 		rawValues := strings.TrimRight(strings.TrimSpace(subQ.ValuesCSV), ",") // Strip Trailing Comma
+		if n := strings.Count(rawValues, ",") + 1; n > maxCSVWaveValues {
+			return nil, fmt.Errorf("too many CSV wave values: %d (max %d)", n, maxCSVWaveValues)
+		}
 		rawValesCSV := strings.Split(rawValues, ",")
 		values := make([]*float64, len(rawValesCSV))
 
@@ -1363,15 +1383,12 @@ func predictableCSVWave(query backend.DataQuery, model kinds.TestDataQuery) ([]*
 		subQ.TimeStep *= 1000 // Seconds to Milliseconds
 		valuesLen := int64(len(values))
 		getValue := func(mod int64) (*float64, error) {
-			var i int64
-			for i = 0; i < valuesLen; i++ {
-				if mod == i*subQ.TimeStep {
-					return values[i], nil
-				}
+			if mod < 0 || mod%subQ.TimeStep != 0 || mod/subQ.TimeStep >= valuesLen {
+				return nil, fmt.Errorf("did not get value at point in waveform - should not be here")
 			}
-			return nil, fmt.Errorf("did not get value at point in waveform - should not be here")
+			return values[mod/subQ.TimeStep], nil
 		}
-		fields, err := predictableSeries(query.TimeRange, subQ.TimeStep, valuesLen, getValue)
+		fields, err := predictableSeries(ctx, query.TimeRange, subQ.TimeStep, valuesLen, getValue)
 		if err != nil {
 			return nil, err
 		}
@@ -1388,7 +1405,11 @@ func predictableCSVWave(query backend.DataQuery, model kinds.TestDataQuery) ([]*
 	return frames, nil
 }
 
-func predictableSeries(timeRange backend.TimeRange, timeStep, length int64, getValue func(mod int64) (*float64, error)) (data.Fields, error) {
+func predictableSeries(ctx context.Context, timeRange backend.TimeRange, timeStep, length int64, getValue func(mod int64) (*float64, error)) (data.Fields, error) {
+	if timeStep <= 0 || length <= 0 || timeStep > math.MaxInt64/length {
+		return nil, fmt.Errorf("invalid wave: time step %dms and length %d must be positive and their product must fit in int64", timeStep, length)
+	}
+
 	from := timeRange.From.UnixNano() / int64(time.Millisecond)
 	to := timeRange.To.UnixNano() / int64(time.Millisecond)
 
@@ -1400,6 +1421,9 @@ func predictableSeries(timeRange backend.TimeRange, timeStep, length int64, getV
 	floatVec := make([]*float64, 0)
 
 	for i := 0; i < maxPoints && timeCursor < to; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		val, err := getValue(timeCursor % wavePeriod)
 		if err != nil {
 			return nil, err
@@ -1418,7 +1442,7 @@ func predictableSeries(timeRange backend.TimeRange, timeStep, length int64, getV
 	}, nil
 }
 
-func predictablePulse(query backend.DataQuery, model kinds.TestDataQuery) (*data.Frame, error) {
+func predictablePulse(ctx context.Context, query backend.DataQuery, model kinds.TestDataQuery) (*data.Frame, error) {
 	// Process Input
 	var timeStep int64
 	var onCount int64
@@ -1442,17 +1466,17 @@ func predictablePulse(query backend.DataQuery, model kinds.TestDataQuery) (*data
 		return nil, fmt.Errorf("failed to parse offValue value '%v' into float: %v", options.OffValue, err)
 	}
 
+	if timeStep <= 0 || timeStep > math.MaxInt64/1000 {
+		return nil, fmt.Errorf("invalid pulse wave step %d seconds", timeStep)
+	}
 	timeStep *= 1000                             // Seconds to Milliseconds
 	onFor := func(mod int64) (*float64, error) { // How many items in the cycle should get the on value
-		var i int64
-		for i = 0; i < onCount; i++ {
-			if mod == i*timeStep {
-				return onValue, nil
-			}
+		if mod >= 0 && mod%timeStep == 0 && mod/timeStep < onCount {
+			return onValue, nil
 		}
 		return offValue, nil
 	}
-	fields, err := predictableSeries(query.TimeRange, timeStep, onCount+offCount, onFor)
+	fields, err := predictableSeries(ctx, query.TimeRange, timeStep, onCount+offCount, onFor)
 	if err != nil {
 		return nil, err
 	}
