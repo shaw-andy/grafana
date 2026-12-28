@@ -461,24 +461,88 @@ async function distortMonacoEditor(distortions: DistortionMap) {
   if (!monacoEditor || Object.hasOwn(monacoEditor, SANDBOX_LIVE_API_PATCHED)) {
     return;
   }
-  const originalSetMonarchTokensProvider = monacoEditor.languages.setMonarchTokensProvider;
+  const languages = monacoEditor.languages;
+  const originalRegister = languages.register;
+  const originalSetMonarchTokensProvider = languages.setMonarchTokensProvider;
+
+  function getRegisterDistortion(_originalMethod: unknown, meta: SandboxPluginMeta) {
+    return function registerDistortion(language: Parameters<typeof originalRegister>[0]) {
+      const languageId = language?.id;
+      if (!isPluginLanguageId(languageId, meta.id)) {
+        logRefusedLanguage(meta.id, languageId, 'register');
+        return;
+      }
+      // Only the id is forwarded: aliases, mimetypes, extensions and firstLine patterns would let a
+      // plugin language be picked for content Grafana highlights with its own languages.
+      return originalRegister.call(languages, { id: languageId });
+    };
+  }
 
   // NOTE: this function in particular is called only once per intialized custom language inside a plugin which is a
   // rare ocurrance but if not patched it'll break the syntax highlighting for the custom language.
-  function getSetMonarchTokensProvider() {
-    return function (...args: Parameters<typeof originalSetMonarchTokensProvider>) {
-      if (args.length !== 2) {
-        return originalSetMonarchTokensProvider.apply(monacoEditor, args);
+  function getSetMonarchTokensProviderDistortion(_originalMethod: unknown, meta: SandboxPluginMeta) {
+    return function setMonarchTokensProviderDistortion(...args: Parameters<typeof originalSetMonarchTokensProvider>) {
+      const [languageId, languageDef] = args;
+      if (!isPluginLanguageId(languageId, meta.id)) {
+        logRefusedLanguage(meta.id, languageId, 'setMonarchTokensProvider');
+        return noopDisposable();
       }
       return originalSetMonarchTokensProvider.call(
-        monacoEditor,
-        args[0],
-        unboxRegexesFromMembraneProxy(args[1]) as (typeof args)[1]
+        languages,
+        languageId,
+        unboxRegexesFromMembraneProxy(languageDef) as typeof languageDef
       );
     };
   }
-  distortions.set(monacoEditor.languages.setMonarchTokensProvider, getSetMonarchTokensProvider);
+
+  // These APIs install highlighting or editing rules for every editor using `languageId`, so a sandboxed
+  // plugin may only call them for languages in its own namespace.
+  function getLanguageScopedDistortion(methodName: string) {
+    return function (originalMethod: unknown, meta: SandboxPluginMeta) {
+      return function languageScopedDistortion(languageId: unknown, ...rest: unknown[]) {
+        if (!isPluginLanguageId(languageId, meta.id)) {
+          logRefusedLanguage(meta.id, languageId, methodName);
+          return noopDisposable();
+        }
+        if (isFunction(originalMethod)) {
+          return originalMethod.call(languages, languageId, ...rest);
+        }
+      };
+    };
+  }
+
+  distortions.set(originalRegister, getRegisterDistortion);
+  distortions.set(originalSetMonarchTokensProvider, getSetMonarchTokensProviderDistortion);
+  for (const methodName of ['setTokensProvider', 'registerTokensProviderFactory', 'setLanguageConfiguration']) {
+    const method = Reflect.get(languages, methodName);
+    if (isFunction(method)) {
+      distortions.set(method, getLanguageScopedDistortion(methodName));
+    }
+  }
   Reflect.set(monacoEditor, SANDBOX_LIVE_API_PATCHED, {});
+}
+
+/**
+ * Monaco languages are shared by every editor on the page. Sandboxed plugins may only define languages
+ * named `<pluginId>/<name>`: no Grafana or other plugin language uses that namespace, including ones
+ * Grafana registers lazily when their editor first opens.
+ */
+function isPluginLanguageId(languageId: unknown, pluginId: string): languageId is string {
+  const prefix = `${pluginId}/`;
+  return typeof languageId === 'string' && languageId.length > prefix.length && languageId.startsWith(prefix);
+}
+
+function logRefusedLanguage(pluginId: string, languageId: unknown, attrOrMethod: string) {
+  logWarning(`Plugin ${pluginId} tried to call monaco.languages.${attrOrMethod} for language ${String(languageId)}`, {
+    pluginId,
+    attrOrMethod,
+    param: String(languageId),
+    entity: 'monaco',
+  });
+}
+
+function noopDisposable() {
+  return { dispose() {} };
 }
 
 async function distortPostMessage(distortions: DistortionMap) {
