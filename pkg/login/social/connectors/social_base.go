@@ -31,6 +31,7 @@ import (
 	"github.com/grafana/grafana/pkg/login/social"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/org"
+	"github.com/grafana/grafana/pkg/services/ssosettings"
 	"github.com/grafana/grafana/pkg/services/ssosettings/validation"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/util"
@@ -502,4 +503,13 @@ func validateInfo(info *social.OAuthInfo, oldInfo *social.OAuthInfo, requester i
 		validation.OrgMappingValidator(info, oldInfo, requester),
 		validation.LoginPromptValidator,
 	)
+}
+
+// allowedOrganizationsValidator rejects allowed_organizations values that cannot be parsed,
+// because an unparsable value would otherwise collapse into an empty list, which allows every user.
+func allowedOrganizationsValidator(info *social.OAuthInfo, requester identity.Requester) error {
+	if _, err := util.SplitStringWithError(info.Extra[allowedOrganizationsKey]); err != nil {
+		return ssosettings.ErrInvalidOAuthConfig("Failed to parse Allowed organizations. Allowed organizations must be a comma or space separated list, or a JSON array of strings.")
+	}
+	return nil
 }

@@ -56,7 +56,7 @@ func NewGrafanaComProvider(ctx context.Context, info *social.OAuthInfo, cfgProvi
 
 	allowedOrganizations, err := util.SplitStringWithError(info.Extra[allowedOrganizationsKey])
 	if err != nil {
-		s.log.Error("Invalid auth configuration setting", "config", allowedOrganizationsKey, "provider", social.GrafanaComProviderName, "error", err)
+		return nil, fmt.Errorf("invalid %s for OAuth provider %q: %w", allowedOrganizationsKey, social.GrafanaComProviderName, err)
 	}
 
 	provider := &SocialGrafanaCom{
@@ -91,7 +91,8 @@ func (s *SocialGrafanaCom) Validate(ctx context.Context, newSettings ssoModels.S
 	return validation.Validate(info, requester,
 		validation.MustBeEmptyValidator(info.AuthUrl, "Auth URL"),
 		validation.MustBeEmptyValidator(info.TokenUrl, "Token URL"),
-		validation.MustBeEmptyValidator(info.TeamsUrl, "Teams URL"))
+		validation.MustBeEmptyValidator(info.TeamsUrl, "Teams URL"),
+		allowedOrganizationsValidator)
 }
 
 func (s *SocialGrafanaCom) Reload(ctx context.Context, settings ssoModels.SSOSettings) error {
@@ -102,8 +103,9 @@ func (s *SocialGrafanaCom) Reload(ctx context.Context, settings ssoModels.SSOSet
 
 	allowedOrganizations, err := util.SplitStringWithError(newInfo.Extra[allowedOrganizationsKey])
 	if err != nil {
-		s.log.Error("Invalid auth configuration setting", "config", allowedOrganizationsKey, "provider", social.GrafanaComProviderName, "error", err)
+		return ssosettings.ErrInvalidSettings.Errorf("invalid %s for OAuth provider %q: %v", allowedOrganizationsKey, social.GrafanaComProviderName, err)
 	}
+
 	cfg, err := s.cfgProvider.Get(ctx)
 	if err != nil {
 		return fmt.Errorf("get configuration for OAuth provider %q: %w", social.GrafanaComProviderName, err)
