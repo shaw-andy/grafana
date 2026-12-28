@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/org/orgtest"
+	"github.com/grafana/grafana/pkg/services/ssosettings"
 	ssoModels "github.com/grafana/grafana/pkg/services/ssosettings/models"
 	"github.com/grafana/grafana/pkg/services/ssosettings/ssosettingstests"
 	"github.com/grafana/grafana/pkg/services/user"
@@ -117,6 +118,7 @@ func TestSocialGrafanaCom_InitializeExtraFields(t *testing.T) {
 		name     string
 		settings *social.OAuthInfo
 		want     settingFields
+		wantErr  bool
 	}{
 		{
 			name:     "allowedOrganizations is not set",
@@ -136,11 +138,35 @@ func TestSocialGrafanaCom_InitializeExtraFields(t *testing.T) {
 				allowedOrganizations: []string{"uuid-1234", "uuid-5678"},
 			},
 		},
+		{
+			name: "fails when allowedOrganizations is a bracketed list that is not JSON",
+			settings: &social.OAuthInfo{
+				Extra: map[string]string{
+					"allowed_organizations": "[org-1]",
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "fails when allowedOrganizations is malformed JSON",
+			settings: &social.OAuthInfo{
+				Extra: map[string]string{
+					"allowed_organizations": `["org-1"`,
+				},
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := mustNewGrafanaComProvider(t, tc.settings, &setting.Cfg{}, nil, ssosettingstests.NewFakeService(), featuremgmt.WithFeatures())
+			s, err := NewGrafanaComProvider(context.Background(), tc.settings, testConfigProvider(t, &setting.Cfg{}), nil, ssosettingstests.NewFakeService(), featuremgmt.WithFeatures())
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Nil(t, s)
+				return
+			}
+			require.NoError(t, err)
 
 			require.Equal(t, tc.want.allowedOrganizations, s.allowedOrganizations)
 		})
@@ -188,6 +214,26 @@ func TestSocialGrafanaCom_Validate(t *testing.T) {
 			name: "fails if client id does not exist",
 			settings: ssoModels.SSOSettings{
 				Settings: map[string]any{},
+			},
+			expectError: true,
+		},
+		{
+			name: "succeeds if allowed organizations are a JSON list of strings",
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_id":             "client-id",
+					"allowed_organizations": `["org-1","org-2"]`,
+				},
+			},
+			expectError: false,
+		},
+		{
+			name: "fails if allowed organizations are malformed JSON",
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_id":             "client-id",
+					"allowed_organizations": `["org-1"`,
+				},
 			},
 			expectError: true,
 		},
@@ -363,6 +409,23 @@ func TestSocialGrafanaCom_Reload_ExtraFields(t *testing.T) {
 			},
 			expectedAllowedOrganizations: []string{"uuid-1234", "uuid-5678"},
 		},
+		{
+			name: "keeps the previous allowed organizations when the new value is malformed JSON",
+			info: &social.OAuthInfo{
+				ClientId: "client-id",
+				Extra: map[string]string{
+					"allowed_organizations": "previous",
+				},
+			},
+			settings: ssoModels.SSOSettings{
+				Settings: map[string]any{
+					"client_id":             "client-id",
+					"allowed_organizations": `["uuid-1234"`,
+				},
+			},
+			expectError:                  true,
+			expectedAllowedOrganizations: []string{"previous"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -373,7 +436,11 @@ func TestSocialGrafanaCom_Reload_ExtraFields(t *testing.T) {
 			s := mustNewGrafanaComProvider(t, tc.info, cfg, nil, ssosettingstests.NewFakeService(), featuremgmt.WithFeatures())
 
 			err := s.Reload(context.Background(), tc.settings)
-			require.NoError(t, err)
+			if tc.expectError {
+				require.ErrorIs(t, err, ssosettings.ErrInvalidSettings)
+			} else {
+				require.NoError(t, err)
+			}
 
 			require.EqualValues(t, tc.expectedAllowedOrganizations, s.allowedOrganizations)
 		})
