@@ -28,7 +28,11 @@ type fileWatcher struct {
 	timers   map[string]*time.Timer
 	watcher  *fsnotify.Watcher
 	logger   logging.Logger
-	closed   bool
+	// closed and sending are guarded by timersMu. Stopping a timer does not wait
+	// for a callback that already started, so cleanup must wait for sending
+	// before it closes the events channel.
+	closed  bool
+	sending sync.WaitGroup
 }
 
 // File watcher that buffers events for 100ms before actually firing them
@@ -78,7 +82,8 @@ func NewFileWatcher(path string, accept func(string) bool) (FileWatcher, error) 
 
 // Keep watching for changes until the context is done
 func (f *fileWatcher) Watch(ctx context.Context, events chan<- string) {
-	defer f.cleanup(events)
+	ctx, cancel := context.WithCancel(ctx)
+	defer f.cleanup(cancel, events)
 
 	for {
 		select {
@@ -114,13 +119,21 @@ func (f *fileWatcher) Watch(ctx context.Context, events chan<- string) {
 			if !ok {
 				nameCopy := e.Name
 				t = time.AfterFunc(math.MaxInt64, func() {
-					// before sending the event, check if the watcher has been closed
+					f.timersMu.Lock()
 					if f.closed {
+						f.timersMu.Unlock()
 						return
 					}
+					f.sending.Add(1)
+					f.timersMu.Unlock()
+					defer f.sending.Done()
 
 					path, _ := strings.CutPrefix(nameCopy, f.prefix)
-					events <- path
+					select {
+					case events <- path:
+					case <-ctx.Done():
+						return
+					}
 
 					f.timersMu.Lock()
 					delete(f.timers, nameCopy)
@@ -134,16 +147,18 @@ func (f *fileWatcher) Watch(ctx context.Context, events chan<- string) {
 	}
 }
 
-// stop all pending timers and close the event channel
-func (f *fileWatcher) cleanup(events chan<- string) {
+// stop all pending timers, wait for in-flight sends, and close the event channel
+func (f *fileWatcher) cleanup(cancel context.CancelFunc, events chan<- string) {
 	f.timersMu.Lock()
-	defer f.timersMu.Unlock()
-
+	f.closed = true
 	for _, timer := range f.timers {
 		timer.Stop()
 	}
 	f.timers = make(map[string]*time.Timer)
+	f.timersMu.Unlock()
 
+	// Unblocks callbacks still sending when Watch exits without ctx being done.
+	cancel()
+	f.sending.Wait()
 	close(events)
-	f.closed = true
 }
