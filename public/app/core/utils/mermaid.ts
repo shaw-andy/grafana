@@ -3,9 +3,11 @@ import type { Mermaid, MermaidConfig } from 'mermaid';
 
 import { textUtil, type GrafanaTheme2 } from '@grafana/data';
 import { t } from '@grafana/i18n';
+import { config } from '@grafana/runtime';
 
 export const DIAGRAM_CLASS = 'mermaid-diagram';
 const DIAGRAM_ERROR_CLASS = 'mermaid-diagram-error';
+const STATIC_ASSET_PATH = /^[\w\-./]+$/;
 
 // Also matches already-rendered diagrams, so a theme change redraws them instead of leaving stale colors.
 const MERMAID_SELECTOR = `code.language-mermaid, pre.mermaid, .${DIAGRAM_CLASS}`;
@@ -47,7 +49,7 @@ export async function renderMermaidDiagrams(container: HTMLElement, theme: Grafa
       const diagram = document.createElement('div');
       diagram.className = cx(DIAGRAM_CLASS, styles.diagram);
       diagram.setAttribute(SOURCE_ATTR, source);
-      diagram.innerHTML = textUtil.sanitizeSVGContent(result);
+      diagram.append(dropExternalResources(textUtil.sanitizeSVGContent(result)));
       // A recovered redraw takes the earlier message with it.
       clearError(target);
       target.replaceWith(diagram);
@@ -64,11 +66,64 @@ async function renderDiagram(mermaid: Mermaid, source: string): Promise<string |
     if (!(await mermaid.parse(source, { suppressErrors: true }))) {
       return new Error(t('mermaid.invalid-syntax', 'invalid diagram syntax'));
     }
+    // mermaid fetches image shapes while measuring them, with the viewer's cookies,
+    // before it returns any SVG we could sanitize.
+    if (await hasUnapprovedImage(mermaid, source)) {
+      return new Error(t('mermaid.image-not-allowed', 'images must be Grafana static assets'));
+    }
     const { svg } = await mermaid.render(`mermaid-diagram-${++diagramSeq}`, source);
     return svg;
   } catch (error) {
     return asError(error);
   }
+}
+
+async function hasUnapprovedImage(mermaid: Mermaid, source: string): Promise<boolean> {
+  const { db } = await mermaid.mermaidAPI.getDiagramFromText(source);
+  if (!hasVertices(db)) {
+    return false;
+  }
+  return Array.from(db.getVertices().values()).some(({ img }) => img !== undefined && !isStaticAsset(String(img)));
+}
+
+function hasVertices(db: unknown): db is { getVertices(): Map<string, { img?: unknown }> } {
+  return typeof db === 'object' && db !== null && 'getVertices' in db && typeof db.getVertices === 'function';
+}
+
+/** Same-origin files under public/: requesting them cannot change the viewer's session. */
+function isStaticAsset(address: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(address, document.baseURI);
+  } catch {
+    return false;
+  }
+  return (
+    url.origin === window.location.origin &&
+    url.pathname.startsWith(`${config.appSubUrl}/public/`) &&
+    STATIC_ASSET_PATH.test(url.pathname)
+  );
+}
+
+/**
+ * Parsed inside a template so nothing loads until the cleaned nodes are inserted.
+ * Links are left alone: they only navigate when clicked.
+ */
+function dropExternalResources(svg: string): DocumentFragment {
+  const template = document.createElement('template');
+  template.innerHTML = svg;
+  template.content.querySelectorAll('*').forEach((element) => {
+    if (element.localName === 'a') {
+      return;
+    }
+    for (const { name, value } of Array.from(element.attributes)) {
+      const isHref = name === 'href' || name.endsWith(':href');
+      if (isHref && !value.startsWith('#') && !(element.localName === 'image' && isStaticAsset(value))) {
+        element.removeAttribute(name);
+      }
+    }
+  });
+  return template.content;
 }
 
 function markFailed(target: Element, source: string, error: Error, styles: Styles) {
