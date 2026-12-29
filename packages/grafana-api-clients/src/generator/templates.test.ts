@@ -24,6 +24,10 @@ describe('formatEndpoints', () => {
   it('returns a single quoted identifier for a single value', () => {
     expect(formatEndpoints('getFoo')).toBe("'getFoo'");
   });
+
+  it('escapes quotes so values stay inside the string literal', () => {
+    expect(formatEndpoints("get'Foo")).toBe("'get\\'Foo'");
+  });
 });
 
 describe('renderConfigEntry', () => {
@@ -35,6 +39,11 @@ describe('renderConfigEntry', () => {
   it('renders a config line without endpoints when empty string is given', () => {
     const result = renderConfigEntry({ groupName: 'dashboard', version: 'v1', endpoints: '' });
     expect(result).toBe(`  ...createAPIConfig('dashboard', 'v1'),`);
+  });
+
+  it('escapes quotes and backslashes in the group name', () => {
+    const result = renderConfigEntry({ groupName: "dash\\'board", version: 'v1', endpoints: '' });
+    expect(result).toBe(`  ...createAPIConfig('dash\\\\\\'board', 'v1'),`);
   });
 });
 
@@ -52,6 +61,12 @@ describe('renderBaseAPI', () => {
     expect(result).toContain(`export const API_GROUP = 'dashboard.grafana.app' as const;`);
     expect(result).toContain(`export const API_VERSION = 'v0alpha1' as const;`);
     expect(result).toContain(`reducerPath: 'dashboardAPI'`);
+  });
+
+  it('escapes quotes in the group, version and reducerPath', () => {
+    const result = renderBaseAPI({ ...input, group: "x'+y+'", reducerPath: "r'API" }, variantFor(false));
+    expect(result).toContain(`export const API_GROUP = 'x\\'+y+\\'' as const;`);
+    expect(result).toContain(`reducerPath: 'r\\'API'`);
   });
 
   it('uses the variant-specific imports', () => {
@@ -80,5 +95,14 @@ describe('getRTKClientEntries', () => {
       reducerEntry: '[dashboardAPI.reducerPath]: dashboardAPI.reducer,',
       middlewareEntry: 'dashboardAPI.middleware,',
     });
+  });
+
+  it('escapes quotes in the import path', () => {
+    const { importEntry } = getRTKClientEntries({
+      groupName: "dash'board",
+      version: 'v1',
+      reducerPath: 'dashboardAPI',
+    });
+    expect(importEntry).toBe("import { generatedAPI as dashboardAPI } from './dash\\'board/v1';");
   });
 });

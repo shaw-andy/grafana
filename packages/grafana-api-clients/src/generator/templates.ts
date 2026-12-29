@@ -8,6 +8,11 @@ export interface TemplateInput {
   endpoints: string;
 }
 
+/** Render a value as a single-quoted TypeScript string literal. */
+function toStringLiteral(value: string): string {
+  return `'${JSON.stringify(value).slice(1, -1).replace(/'/g, "\\'")}'`;
+}
+
 /** Strip surrounding quotes from a string, if present. */
 function removeQuotes(str: string): string {
   return str.replace(/^['"](.*)['"]$/, '$1');
@@ -19,7 +24,7 @@ export function formatEndpoints(endpointsInput: string): string {
     .split(',')
     .map((id) => id.trim())
     .filter(Boolean)
-    .map((op) => `'${removeQuotes(op)}'`)
+    .map((op) => toStringLiteral(removeQuotes(op)))
     .join(', ');
 }
 
@@ -30,12 +35,12 @@ export function renderBaseAPI(input: TemplateInput, variant: Variant): string {
 
 ${imports}
 
-export const API_GROUP = '${input.group}' as const;
-export const API_VERSION = '${input.version}' as const;
+export const API_GROUP = ${toStringLiteral(input.group)} as const;
+export const API_VERSION = ${toStringLiteral(input.version)} as const;
 export const BASE_URL = getAPIBaseURL(API_GROUP, API_VERSION);
 
 export const api = createApi({
-  reducerPath: '${input.reducerPath}',
+  reducerPath: ${toStringLiteral(input.reducerPath)},
   baseQuery: createBaseQuery({
     baseURL: BASE_URL,
   }),
@@ -55,7 +60,7 @@ export const generatedAPI = rawAPI.enhanceEndpoints({});
 
 export function renderConfigEntry(input: Pick<TemplateInput, 'groupName' | 'version' | 'endpoints'>): string {
   const endpointsSuffix = input.endpoints ? `, [${formatEndpoints(input.endpoints)}]` : '';
-  return `  ...createAPIConfig('${input.groupName}', '${input.version}'${endpointsSuffix}),`;
+  return `  ...createAPIConfig(${toStringLiteral(input.groupName)}, ${toStringLiteral(input.version)}${endpointsSuffix}),`;
 }
 export function getRTKClientEntries({
   groupName,
@@ -63,7 +68,7 @@ export function getRTKClientEntries({
   version,
 }: Pick<TemplateInput, 'groupName' | 'reducerPath' | 'version'>) {
   return {
-    importEntry: `import { generatedAPI as ${reducerPath} } from './${groupName}/${version}';`,
+    importEntry: `import { generatedAPI as ${reducerPath} } from ${toStringLiteral(`./${groupName}/${version}`)};`,
     reducerEntry: `[${reducerPath}.reducerPath]: ${reducerPath}.reducer,`,
     middlewareEntry: `${reducerPath}.middleware,`,
   };

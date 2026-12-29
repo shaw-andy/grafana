@@ -13,8 +13,22 @@ export interface GeneratorAnswers {
   endpoints: string;
 }
 
+// Answers end up in file paths, generated TypeScript and command arguments, so only lowercase
+// DNS-style segments are accepted (e.g. dashboard, notifications.alerting, grafana-testdata-datasource).
+const GROUP_NAME_PATTERN = '[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.[a-z0-9]+(?:-[a-z0-9]+)*)*';
+const GROUP_NAME_REGEX = new RegExp(`^${GROUP_NAME_PATTERN}$`);
+const GROUP_REGEX = new RegExp(`^${GROUP_NAME_PATTERN}\\.grafana\\.app$`);
+const IDENTIFIER_REGEX = /^[A-Za-z_$][\w$]*$/;
+const ENDPOINT_REGEX = /^['"]?[A-Za-z_$][\w$]*['"]?$/;
+
+export function validateGroupName(groupName: string): true | string {
+  return GROUP_NAME_REGEX.test(groupName ?? '')
+    ? true
+    : 'Group name may only contain lowercase letters, numbers, hyphens and dots (e.g. dashboard, notifications.alerting)';
+}
+
 export function validateGroup(group: string): true | string {
-  return group?.includes('.grafana.app') ? true : 'Group should be in format: name.grafana.app';
+  return GROUP_REGEX.test(group ?? '') ? true : 'Group should be in format: name.grafana.app';
 }
 
 export function validateVersion(version: string): true | string {
@@ -39,22 +53,55 @@ export async function confirmUpdateExistingClient(groupName: string, version: st
   return shouldUpdate;
 }
 
-function validateReducerPath(input: string): true | string {
-  return input?.endsWith('API') || input?.match(/API[a-z]\d+[a-z]*\d*$/)
+export function validateReducerPath(input: string): true | string {
+  return IDENTIFIER_REGEX.test(input ?? '') && (input.endsWith('API') || /API[a-z]\d+[a-z]*\d*$/.test(input))
     ? true
-    : 'Reducer path should end with "API" or "API<version>" (e.g. dashboardAPI, dashboardAPIv0alpha1)';
+    : 'Reducer path should be an identifier ending with "API" or "API<version>" (e.g. dashboardAPI, dashboardAPIv0alpha1)';
 }
 
-function parseGroupName(apiInfo: string): string {
-  return apiInfo.split('.grafana.app-')[0] ?? '';
+export function validateEndpoints(input: string): true | string {
+  const endpoints = (input ?? '')
+    .split(',')
+    .map((endpoint) => endpoint.trim())
+    .filter(Boolean);
+  return endpoints.every((endpoint) => ENDPOINT_REGEX.test(endpoint))
+    ? true
+    : 'Endpoints should be a comma-separated list of operation names (e.g. getDashboard, listDashboard)';
 }
 
-function parseVersion(apiInfo: string): string {
-  return apiInfo.split('.grafana.app-')[1]?.replace(/\.json$/, '') ?? '';
+/** Re-check every answer before anything is written, regardless of how the answers were collected. */
+export function assertValidAnswers(answers: Omit<GeneratorAnswers, 'isEnterprise' | 'apiInfo'>) {
+  const errors = [
+    validateGroupName(answers.groupName),
+    validateGroup(answers.group),
+    validateVersion(answers.version),
+    validateReducerPath(answers.reducerPath),
+    validateEndpoints(answers.endpoints),
+  ].filter((result): result is string => result !== true);
+
+  if (errors.length > 0) {
+    throw new Error(`Invalid API client generator answers:\n${errors.map((error) => `- ${error}`).join('\n')}`);
+  }
 }
 
-function deriveReducerPath(groupName: string, version: string): string {
-  const camel = groupName.replace(/\.([a-z])/g, (_, letter: string) => letter.toUpperCase());
+/** Derive a default group name from a snapshot filename, dropping characters a group name cannot contain. */
+export function parseGroupName(apiInfo: string): string {
+  const raw = apiInfo.split('.grafana.app-')[0] ?? '';
+  const sanitized = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9.-]/g, '')
+    .replace(/([.-])[.-]+/g, '$1')
+    .replace(/^[.-]+|[.-]+$/g, '');
+  return validateGroupName(sanitized) === true ? sanitized : '';
+}
+
+export function parseVersion(apiInfo: string): string {
+  const version = apiInfo.split('.grafana.app-')[1]?.replace(/\.json$/, '') ?? '';
+  return validateVersion(version) === true ? version : '';
+}
+
+export function deriveReducerPath(groupName: string, version: string): string {
+  const camel = groupName.replace(/[.-]([a-z0-9])/g, (_, char: string) => char.toUpperCase());
   return `${camel}API${version}`;
 }
 
@@ -93,7 +140,7 @@ export async function runPrompts(basePath: string): Promise<GeneratorAnswers> {
       name: 'groupName',
       message: 'API group name:',
       initial: defaultGroupName,
-      validate: (input: string) => (input?.trim() ? true : 'Group name is required'),
+      validate: validateGroupName,
     },
     {
       type: 'input',
@@ -120,8 +167,10 @@ export async function runPrompts(basePath: string): Promise<GeneratorAnswers> {
       type: 'input',
       name: 'endpoints',
       message: 'Endpoints to include (comma-separated, optional):',
+      validate: validateEndpoints,
     },
   ]);
 
+  assertValidAnswers(rest);
   return { isEnterprise, apiInfo, ...rest };
 }
