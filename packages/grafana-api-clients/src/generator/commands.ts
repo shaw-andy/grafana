@@ -1,4 +1,4 @@
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import path from 'path';
 
 import { type Variant, PACKAGE_ROOT } from './variants.ts';
@@ -16,10 +16,11 @@ export function getFilesToFormat(variant: Variant, groupName: string, version: s
   ];
 }
 
-function runOrWarn(label: string, command: string, cwd: string) {
+function runOrWarn(label: string, args: string[], cwd: string) {
   console.log(`🧹 Running ${label} on generated/modified files...`);
   try {
-    execSync(command, { cwd });
+    // File paths are derived from prompt answers, so they must never be parsed by a shell.
+    execFileSync('yarn', args, { cwd });
   } catch (e) {
     console.warn(`⚠️ Warning: ${label} encountered issues: ${e instanceof Error ? e.message : e}`);
   }
@@ -27,10 +28,10 @@ function runOrWarn(label: string, command: string, cwd: string) {
 
 /** Run ESLint + Prettier on the given files (paths relative to basePath). */
 export function formatFiles(basePath: string, files: string[]) {
-  const absolute = files.map((f) => `"${path.join(basePath, f)}"`).join(' ');
-  runOrWarn('ESLint', `yarn eslint --fix ${absolute}`, basePath);
+  const absolute = files.map((f) => path.join(basePath, f));
+  runOrWarn('ESLint', ['eslint', '--fix', ...absolute], basePath);
   // --ignore-path so gitignored files (local/) can still be formatted
-  runOrWarn('Prettier', `yarn prettier --write ${absolute} --ignore-path=./.prettierignore`, basePath);
+  runOrWarn('Prettier', ['prettier', '--write', ...absolute, '--ignore-path=./.prettierignore'], basePath);
 }
 
 /** Run the RTK codegen to produce endpoints.gen.ts. */
