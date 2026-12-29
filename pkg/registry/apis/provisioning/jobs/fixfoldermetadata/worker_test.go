@@ -549,6 +549,49 @@ func TestWorker_Process(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("only deletes .keep markers, not other files ending in .keep", func(t *testing.T) {
+		ctx := context.Background()
+		w := NewWorker(newFolderClientFactory(t))
+
+		mockRepo := &mockStageableRepo{MockStageableRepository: repository.NewMockStageableRepository(t)}
+		mockStaged := repository.NewMockStagedRepository(t)
+		mockProgress := jobs.NewMockJobProgressRecorder(t)
+
+		job := makeTestJob("")
+
+		tree := []repository.FileTreeEntry{
+			treeEntry("dashboards", false),
+			treeEntry("dashboards/.keep", true),
+			treeEntry("dashboards/_folder.json", true),
+			treeEntry("dashboards/notes.keep", true),
+			treeEntry("reports", false),
+			treeEntry("reports/archive.keep", true),
+		}
+
+		reports := resources.ParseFolder("reports/", "test-repo")
+
+		mockRepo.MockStageableRepository.EXPECT().Stage(mock.Anything, mock.Anything).Return(mockStaged, nil)
+
+		mockStaged.EXPECT().ReadTree(mock.Anything, "").Return(tree, nil)
+		mockStaged.EXPECT().Config().Return(repoConfig("test-repo"))
+		mockStaged.EXPECT().Create(mock.Anything, "reports/_folder.json", "", mock.Anything, mock.Anything).Return(nil)
+		// Only the marker is deleted; notes.keep and archive.keep are regular repository files.
+		mockStaged.EXPECT().Delete(mock.Anything, "dashboards/.keep", "", mock.Anything).Return(nil)
+
+		mockProgress.EXPECT().SetMessage(mock.Anything, "Writing folder metadata files on default branch").Return()
+		mockProgress.EXPECT().SetTotal(mock.Anything, 1).Return()
+		mockProgress.EXPECT().Record(mock.Anything, mock.MatchedBy(func(r jobs.JobResourceResult) bool {
+			return r.Action() == repository.FileActionCreated && r.Name() == reports.ID
+		})).Return()
+		mockProgress.EXPECT().SetFinalMessage(mock.Anything, "Folder metadata fixed on default branch").Return()
+
+		mockStaged.EXPECT().Push(mock.Anything).Return(nil)
+		mockStaged.EXPECT().Remove(mock.Anything).Return(nil)
+
+		err := w.Process(ctx, mockRepo, job, mockProgress)
+		require.NoError(t, err)
+	})
+
 	t.Run("does not attempt .keep deletion when folder has no .keep", func(t *testing.T) {
 		ctx := context.Background()
 		w := NewWorker(newFolderClientFactory(t))

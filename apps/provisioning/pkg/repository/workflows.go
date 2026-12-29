@@ -2,7 +2,6 @@ package repository
 
 import (
 	"fmt"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
@@ -87,8 +86,17 @@ func (p IncrementalSyncPolicy) CanUseIncrementalSync(deletedPaths []string, tota
 	return true
 }
 
+// KeepFileName is the legacy marker file that keeps otherwise empty directories in a repository.
+const KeepFileName = ".keep"
+
+// IsKeepFile reports whether path is the legacy empty-folder marker. Only a file named exactly
+// .keep qualifies; other files that merely end in .keep (e.g. notes.keep) are regular content.
+func IsKeepFile(path string) bool {
+	return safepath.Base(path) == KeepFileName
+}
+
 func isFolderMetadataFile(path string, folderMetadataEnabled bool) bool {
-	if strings.HasSuffix(path, ".keep") {
+	if IsKeepFile(path) {
 		return true
 	}
 	return folderMetadataEnabled && safepath.Base(path) == "_folder.json"

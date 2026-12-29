@@ -451,6 +451,32 @@ func TestIsWriteAllowed(t *testing.T) {
 	}
 }
 
+func TestIsKeepFile(t *testing.T) {
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{path: ".keep", want: true},
+		{path: "folder/.keep", want: true},
+		{path: "parent/child/.keep", want: true},
+		{path: "notes.keep", want: false},
+		{path: "folder/notes.keep", want: false},
+		{path: "folder/..keep", want: false},
+		{path: "folder/.keep.keep", want: false},
+		{path: "folder/x.keep", want: false},
+		{path: `folder\.keep`, want: false},
+		{path: "folder/.KEEP", want: false},
+		{path: "folder/.keep.json", want: false},
+		{path: "", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			require.Equal(t, tt.want, IsKeepFile(tt.path))
+		})
+	}
+}
+
 func TestCanUseIncrementalSync(t *testing.T) {
 	tests := []struct {
 		name                  string
@@ -541,6 +567,25 @@ func TestCanUseIncrementalSync(t *testing.T) {
 			deletedPaths: []string{".keep"},
 			totalChanges: 1,
 			want:         false,
+		},
+		{
+			name:         "file that only ends in .keep is not a folder marker",
+			deletedPaths: []string{"dashboards/notes.keep"},
+			totalChanges: 1,
+			want:         true,
+		},
+		{
+			name:                  "file that only ends in .keep is not a folder marker when folder metadata is on",
+			deletedPaths:          []string{"dashboards/notes.keep"},
+			folderMetadataEnabled: true,
+			totalChanges:          1,
+			want:                  true,
+		},
+		{
+			name:         "file that only ends in .keep at the root is not a folder marker",
+			deletedPaths: []string{"archive.keep"},
+			totalChanges: 1,
+			want:         true,
 		},
 		{
 			name:         "keep file deletion with other deletions in same folder",
