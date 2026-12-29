@@ -160,8 +160,23 @@ func ExportSpecificResources(ctx context.Context, options provisioning.ExportJob
 		pending = append(pending, pendingResource{item: item, shim: rk.shim})
 	}
 
-	if err := exportFolderAncestry(ctx, options, folderClient, repositoryResources, progress, folderUIDs); err != nil {
+	folderTree, err := buildFolderAncestry(ctx, folderClient, folderUIDs)
+	if err != nil {
 		return err
+	}
+
+	// The quota must cover every file this export writes, including the
+	// unmanaged parent folders generated for the requested resources, and it
+	// is checked against the same tree and resource list that are written below.
+	if err := checkSelectiveExportQuota(ctx, int64(len(pending)+folderTree.Count())); err != nil {
+		return err
+	}
+
+	if len(folderUIDs) > 0 {
+		progress.SetMessage(ctx, "export folders for selected resources")
+		if err := writeFolderTree(ctx, options, repositoryResources, folderTree, progress); err != nil {
+			return err
+		}
 	}
 
 	for _, p := range pending {

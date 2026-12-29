@@ -109,29 +109,23 @@ func checkFolderPathCollisions(ctx context.Context, tree resources.FolderTree) e
 	})
 }
 
-// exportFolderAncestry writes only the folders needed to place the selectively
-// exported resources, instead of dragging in the entire instance folder tree.
-// For every folder UID in folderUIDs it walks up to the root via the folder
-// API, collecting each ancestor so the full nested path can be reconstructed,
-// then writes that limited tree. A folder that was not explicitly requested is
-// generated here purely so its child resources resolve to a valid path.
-func exportFolderAncestry(ctx context.Context, options provisioning.ExportJobOptions, folderClient dynamic.ResourceInterface, repositoryResources resources.RepositoryResources, progress jobs.JobProgressRecorder, folderUIDs []string) error {
-	if len(folderUIDs) == 0 {
-		return nil
-	}
-
-	progress.SetMessage(ctx, "export folders for selected resources")
-
+// buildFolderAncestry assembles only the folders needed to place the
+// selectively exported resources, instead of dragging in the entire instance
+// folder tree. For every folder UID in folderUIDs it walks up to the root via
+// the folder API, collecting each unmanaged ancestor so the full nested path
+// can be reconstructed. A folder that was not explicitly requested is included
+// purely so its child resources resolve to a valid path. The returned tree is
+// exactly the set of folders the selective export writes.
+func buildFolderAncestry(ctx context.Context, folderClient dynamic.ResourceInterface, folderUIDs []string) (resources.FolderTree, error) {
 	tree := resources.NewEmptyFolderTree()
 	// seen guards against re-fetching ancestors shared by multiple resources.
 	seen := make(map[string]struct{})
 	for _, uid := range folderUIDs {
 		if err := collectFolderAncestry(ctx, uid, folderClient, tree, seen); err != nil {
-			return err
+			return nil, err
 		}
 	}
-
-	return writeFolderTree(ctx, options, repositoryResources, tree, progress)
+	return tree, nil
 }
 
 // collectFolderAncestry adds the folder identified by folderUID and its
