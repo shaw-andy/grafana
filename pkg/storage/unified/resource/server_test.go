@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1043,6 +1044,171 @@ func TestCheckQuotas(t *testing.T) {
 		require.Equal(t, float64(1), testutil.ToFloat64(
 			metrics.DegradedOperations.WithLabelValues("check_quota", "stats_error", nsr.Group, nsr.Resource)))
 	})
+}
+
+// liveStatsClient reports the backend's current count. Each read pauses after
+// counting, so creates that count without holding a shared lock all observe the
+// same value before any of them writes.
+type liveStatsClient struct {
+	*fakeResourceIndexClient
+	backend StorageBackend
+}
+
+func (c *liveStatsClient) GetStats(ctx context.Context, req *resourcepb.ResourceStatsRequest, _ ...grpc.CallOption) (*resourcepb.ResourceStatsResponse, error) {
+	parts := strings.SplitN(req.Kinds[0], "/", 2)
+	count, err := countStored(ctx, c.backend, &resourcepb.ResourceKey{Namespace: req.Namespace, Group: parts[0], Resource: parts[1]})
+	if err != nil {
+		return nil, err
+	}
+	time.Sleep(20 * time.Millisecond)
+	return &resourcepb.ResourceStatsResponse{
+		Stats: []*resourcepb.ResourceStatsResponse_Stats{{Group: parts[0], Resource: parts[1], Count: count}},
+	}, nil
+}
+
+func countStored(ctx context.Context, backend StorageBackend, key *resourcepb.ResourceKey) (int64, error) {
+	var count int64
+	_, err := backend.ListIterator(ctx, &resourcepb.ListRequest{Options: &resourcepb.ListOptions{Key: key}}, func(iter ListIterator) error {
+		for iter.Next() {
+			count++
+		}
+		return iter.Error()
+	})
+	return count, err
+}
+
+func TestCreateEnforcesQuotaUnderConcurrency(t *testing.T) {
+	const (
+		limit     = 2
+		namespace = "stacks-123"
+		group     = "dashboard.grafana.app"
+		resource  = "dashboards"
+	)
+
+	newServer := func(t *testing.T, withQueue bool) (*server, StorageBackend) {
+		t.Helper()
+		overridesFile := filepath.Join(t.TempDir(), "overrides.yaml")
+		overrides := fmt.Sprintf("overrides:\n  \"123\":\n    quotas:\n      %s/%s:\n        limit: %d\n", group, resource, limit)
+		require.NoError(t, os.WriteFile(overridesFile, []byte(overrides), 0644))
+		overridesService, err := NewOverridesService(t.Context(), log.NewNopLogger(), prometheus.NewRegistry(), tracing.NewNoopTracerService().Tracer, ReloadOptions{
+			FilePath: overridesFile,
+		})
+		require.NoError(t, err)
+
+		db, err := badger.Open(badger.DefaultOptions("").WithInMemory(true).WithLogger(nil))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		backend, err := NewKVStorageBackend(KVBackendOptions{
+			KvStore:      NewBadgerKV(db),
+			WatchOptions: WatchOptions{SettleDelay: time.Millisecond},
+		})
+		require.NoError(t, err)
+
+		opts := ResourceServerOptions{
+			Backend:          backend,
+			AccessClient:     authlib.FixedAccessClient(true),
+			SearchClient:     &liveStatsClient{fakeResourceIndexClient: newFakeResourceIndexClient(), backend: backend},
+			OverridesService: overridesService,
+			QuotasConfig:     QuotasConfig{EnforcedResources: map[string]bool{group + "/" + resource: true}},
+		}
+		if withQueue {
+			queueSrv, _ := newTestServerWithQueue(t, 100, 4)
+			opts.QOSQueue = queueSrv.queue
+		}
+		srv, err := NewResourceServer(opts)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Stop(stopCtx)
+		})
+		return srv, backend
+	}
+
+	ctx := authlib.WithAuthInfo(context.Background(), &identity.StaticRequester{
+		Type:      authlib.TypeUser,
+		Login:     "editor",
+		UserID:    42,
+		UserUID:   "u42",
+		OrgID:     123,
+		OrgRole:   identity.RoleEditor,
+		Namespace: namespace,
+	})
+	create := func(srv *server, name string) (*resourcepb.CreateResponse, error) {
+		return srv.Create(ctx, &resourcepb.CreateRequest{
+			Key: &resourcepb.ResourceKey{Group: group, Resource: resource, Namespace: namespace, Name: name},
+			Value: fmt.Appendf(nil, `{"apiVersion":"dashboard.grafana.app/v1","kind":"Dashboard","metadata":{"name":%q,"namespace":%q,"uid":%q},"spec":{"title":%q}}`,
+				name, namespace, name, name),
+		})
+	}
+	storedCount := func(t *testing.T, backend StorageBackend) int64 {
+		count, err := countStored(t.Context(), backend, &resourcepb.ResourceKey{Namespace: namespace, Group: group, Resource: resource})
+		require.NoError(t, err)
+		return count
+	}
+
+	t.Run("sequential creates stop at the limit", func(t *testing.T) {
+		srv, backend := newServer(t, false)
+		for i := range limit {
+			rsp, err := create(srv, fmt.Sprintf("dash%d", i))
+			require.NoError(t, err)
+			require.Nil(t, rsp.Error)
+		}
+		rsp, err := create(srv, "overlimit")
+		require.NoError(t, err)
+		require.NotNil(t, rsp.Error)
+		require.Equal(t, int32(http.StatusForbidden), rsp.Error.Code)
+		require.Equal(t, int64(limit), storedCount(t, backend))
+	})
+
+	for _, withQueue := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parallel creates stay within the limit (qos queue: %v)", withQueue), func(t *testing.T) {
+			const burst = 8
+			srv, backend := newServer(t, withQueue)
+			rsp, err := create(srv, "existing")
+			require.NoError(t, err)
+			require.Nil(t, rsp.Error)
+
+			var succeeded atomic.Int32
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for i := range burst {
+				wg.Go(func() {
+					<-start
+					rsp, err := create(srv, fmt.Sprintf("burst%d", i))
+					if err == nil && rsp.Error == nil {
+						succeeded.Add(1)
+					}
+				})
+			}
+			close(start)
+			wg.Wait()
+
+			require.Equal(t, int32(limit-1), succeeded.Load())
+			require.Equal(t, int64(limit), storedCount(t, backend))
+		})
+	}
+}
+
+func TestQuotaLocker(t *testing.T) {
+	var locker quotaLocker
+	unlock, err := locker.lock(t.Context(), "a")
+	require.NoError(t, err)
+
+	otherUnlock, err := locker.lock(t.Context(), "b")
+	require.NoError(t, err, "different keys do not block each other")
+	otherUnlock()
+
+	waitCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err = locker.lock(waitCtx, "a")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	unlock()
+	unlock, err = locker.lock(t.Context(), "a")
+	require.NoError(t, err)
+	unlock()
+	require.Empty(t, locker.locks)
 }
 
 func TestNewResourceServer_RequiresStatsSourceWhenQuotasEnabled(t *testing.T) {
