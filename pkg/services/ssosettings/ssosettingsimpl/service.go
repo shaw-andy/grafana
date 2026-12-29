@@ -708,8 +708,8 @@ func (s *Service) isProviderConfigurable(provider string) bool {
 	return ok && enabled
 }
 
-// removeSecrets removes all the secrets from the map and replaces them with a redacted password
-// and returns a new map
+// removeSecrets removes all the secrets from the map and replaces them with a redacted password,
+// strips credentials embedded in URLs, and returns a new map
 func removeSecrets(settings map[string]any) map[string]any {
 	result := deepCopyMap(settings)
 	configs := getConfigMaps(result)
@@ -717,8 +717,13 @@ func removeSecrets(settings map[string]any) map[string]any {
 	for _, config := range configs {
 		for k, v := range config {
 			val, ok := v.(string)
-			if ok && val != "" && IsSecretField(k) {
+			if !ok || val == "" {
+				continue
+			}
+			if IsSecretField(k) {
 				config[k] = setting.RedactedPassword
+			} else if stripped, ok := ssosettings.StripURLUserinfo(val); ok {
+				config[k] = stripped
 			}
 		}
 	}
@@ -783,7 +788,8 @@ func isMergingAllowed(fieldName string) bool {
 	return true
 }
 
-// mergeSecrets returns a new map with the current value for secrets that have not been updated
+// mergeSecrets returns a new map with the current value for secrets that have not been updated,
+// including URL credentials that were stripped by removeSecrets
 func mergeSecrets(settings map[string]any, storedSettings map[string]any) (map[string]any, error) {
 	settingsWithSecrets := deepCopyMap(settings)
 	newConfigs := getConfigMaps(settingsWithSecrets)
@@ -800,6 +806,15 @@ func mergeSecrets(settings map[string]any, storedSettings map[string]any) (map[s
 				if !isNewSecretValue(strValue) && len(storedConfigs) > i {
 					config[k] = storedConfigs[i][k] // use the currently stored value
 				}
+				continue
+			}
+
+			strValue, ok := v.(string)
+			if !ok || len(storedConfigs) <= i {
+				continue
+			}
+			if stored, ok := storedConfigs[i][k].(string); ok {
+				config[k], _ = ssosettings.RestoreURLUserinfo(strValue, stored)
 			}
 		}
 	}

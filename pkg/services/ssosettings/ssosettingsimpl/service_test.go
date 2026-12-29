@@ -2316,6 +2316,44 @@ func TestRemoveSecrets(t *testing.T) {
 	require.Equal(t, "*********", settingsWithRedactedSecrets["config"].(map[string]any)["servers"].([]any)[0].(map[string]any)["bind_password"])
 }
 
+func TestRemoveSecrets_StripsURLCredentials(t *testing.T) {
+	settings := map[string]any{
+		"auth_url":  "https://sso-user:placeholder@idp.example/auth",
+		"token_url": "https://idp.example/token",
+		"config": map[string]any{
+			"servers": []any{
+				map[string]any{"host": "ldaps://cn=admin:placeholder@ldap.example"},
+			},
+		},
+	}
+
+	redacted := removeSecrets(settings)
+	require.Equal(t, "https://idp.example/auth", redacted["auth_url"])
+	require.Equal(t, "https://idp.example/token", redacted["token_url"])
+	require.Equal(t, "ldaps://ldap.example", redacted["config"].(map[string]any)["servers"].([]any)[0].(map[string]any)["host"])
+	require.Equal(t, "https://sso-user:placeholder@idp.example/auth", settings["auth_url"])
+}
+
+func TestMergeSecrets_RestoresStrippedURLCredentials(t *testing.T) {
+	stored := map[string]any{
+		"auth_url":  "https://sso-user:placeholder@idp.example/auth",
+		"token_url": "https://sso-user:placeholder@idp.example/token",
+		"config": map[string]any{
+			"servers": []any{
+				map[string]any{"host": "ldaps://cn=admin:placeholder@ldap.example"},
+			},
+		},
+	}
+	incoming := removeSecrets(stored)
+	incoming["token_url"] = "https://idp.example/new-token"
+
+	merged, err := mergeSecrets(incoming, stored)
+	require.NoError(t, err)
+	require.Equal(t, "https://sso-user:placeholder@idp.example/auth", merged["auth_url"])
+	require.Equal(t, "https://idp.example/new-token", merged["token_url"])
+	require.Equal(t, "ldaps://cn=admin:placeholder@ldap.example", merged["config"].(map[string]any)["servers"].([]any)[0].(map[string]any)["host"])
+}
+
 func TestService_DoReload(t *testing.T) {
 	t.Parallel()
 

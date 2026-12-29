@@ -72,6 +72,33 @@ func TestReadOnlyDBService_ListRedacts(t *testing.T) {
 	assert.Equal(t, setting.RedactedPassword, got[0].Settings["client_secret"])
 }
 
+func TestReadOnlyDBService_StripsURLCredentials(t *testing.T) {
+	stored := func() map[string]any {
+		return map[string]any{
+			"client_id": "the-id",
+			"token_url": "https://sso-user:placeholder@idp.example/token",
+		}
+	}
+	svc := &readOnlyDBService{store: &fakeReadStore{
+		getFn: func(_ context.Context, provider string) (*models.SSOSettings, error) {
+			return &models.SSOSettings{Provider: provider, Settings: stored()}, nil
+		},
+		listFn: func(context.Context) ([]*models.SSOSettings, error) {
+			return []*models.SSOSettings{{Provider: "generic_oauth", Settings: stored()}}, nil
+		},
+	}}
+
+	got, err := svc.GetForProviderWithRedactedSecrets(context.Background(), "generic_oauth")
+	require.NoError(t, err)
+	assert.Equal(t, "https://idp.example/token", got.Settings["token_url"])
+	assert.Equal(t, "the-id", got.Settings["client_id"])
+
+	listed, err := svc.List(context.Background())
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, "https://idp.example/token", listed[0].Settings["token_url"])
+}
+
 func TestReadOnlyDBService_WritesUnsupported(t *testing.T) {
 	svc := &readOnlyDBService{}
 	ctx := context.Background()

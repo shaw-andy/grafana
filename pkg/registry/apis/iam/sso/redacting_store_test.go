@@ -32,7 +32,11 @@ func (f *fakeInner) List(context.Context, *internalversion.ListOptions) (runtime
 }
 
 func TestRedactingStore_CreateRedactsResponse(t *testing.T) {
-	inner := &fakeInner{created: ssoObj("generic_oauth", map[string]any{"client_id": "abc", "client_secret": "topsecret"})}
+	inner := &fakeInner{created: ssoObj("generic_oauth", map[string]any{
+		"client_id":     "abc",
+		"client_secret": "topsecret",
+		"token_url":     "https://sso-user:placeholder@idp.example/token",
+	})}
 	store, err := NewRedactingStore(inner)
 	require.NoError(t, err)
 
@@ -41,6 +45,7 @@ func TestRedactingStore_CreateRedactsResponse(t *testing.T) {
 	sso, ok := out.(*iamv0.SSOSetting)
 	require.True(t, ok)
 	assert.Equal(t, setting.RedactedPassword, sso.Spec.Settings.Object["client_secret"])
+	assert.Equal(t, "https://idp.example/token", sso.Spec.Settings.Object["token_url"])
 	assert.Equal(t, "abc", sso.Spec.Settings.Object["client_id"])
 }
 
@@ -48,10 +53,16 @@ func TestRedactingStore_ListRedactsResponse(t *testing.T) {
 	list := &iamv0.SSOSettingList{Items: []iamv0.SSOSetting{
 		// token_exchange_timeout is a legacy int64: redaction must skip non-string
 		// values rather than DeepCopy them (which panics on int64).
-		*ssoObj("generic_oauth", map[string]any{"client_id": "abc", "client_secret": "topsecret", "token_exchange_timeout": int64(30)}),
+		*ssoObj("generic_oauth", map[string]any{
+			"client_id":              "abc",
+			"client_secret":          "topsecret",
+			"token_exchange_timeout": int64(30),
+			"auth_url":               "https://sso-user:placeholder@idp.example/auth",
+		}),
 		// Nested LDAP server secret.
 		*ssoObj("ldap", map[string]any{"config": map[string]any{"servers": []any{
 			map[string]any{"host": "ldap.example", "bind_password": "ldapsecret"},
+			map[string]any{"host": "ldaps://cn=admin:placeholder@ldap2.example"},
 		}}}),
 	}}
 	store, err := NewRedactingStore(&fakeInner{listed: list})
@@ -66,10 +77,13 @@ func TestRedactingStore_ListRedactsResponse(t *testing.T) {
 	assert.Equal(t, setting.RedactedPassword, oauth["client_secret"])
 	assert.Equal(t, "abc", oauth["client_id"])
 	assert.Equal(t, int64(30), oauth["token_exchange_timeout"], "non-string value left untouched")
+	assert.Equal(t, "https://idp.example/auth", oauth["auth_url"])
 
-	server := got.Items[1].Spec.Settings.Object["config"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	servers := got.Items[1].Spec.Settings.Object["config"].(map[string]any)["servers"].([]any)
+	server := servers[0].(map[string]any)
 	assert.Equal(t, setting.RedactedPassword, server["bind_password"])
 	assert.Equal(t, "ldap.example", server["host"])
+	assert.Equal(t, "ldaps://ldap2.example", servers[1].(map[string]any)["host"])
 }
 
 func TestRedactingStore_ListPropagatesError(t *testing.T) {

@@ -415,10 +415,21 @@ func isSecretField(key string) bool {
 }
 
 // resolveSecrets restores a placeholder secret from its stored value, or drops the key
-// when there's no real value to restore, so the placeholder is never persisted.
+// when there's no real value to restore, so the placeholder is never persisted. A URL
+// sent back with its stored credentials stripped by the redaction gets them restored.
 func resolveSecrets(desired map[string]any, stored map[string]any) {
 	for key, val := range desired {
-		if str, ok := val.(string); !ok || str != setting.RedactedPassword || !isSecretField(key) {
+		str, ok := val.(string)
+		if !ok {
+			continue
+		}
+		if !isSecretField(key) {
+			if prev, ok := stored[key].(string); ok {
+				desired[key], _ = ssosettings.RestoreURLUserinfo(str, prev)
+			}
+			continue
+		}
+		if str != setting.RedactedPassword {
 			continue
 		}
 		if prev, ok := stored[key].(string); ok && prev != "" && prev != setting.RedactedPassword {
@@ -439,15 +450,22 @@ func redactSecrets(obj *iamv0.SSOSetting) *iamv0.SSOSetting {
 	return out
 }
 
-// redactSecretsInPlace masks secret-classified string values in the given
-// settings map (and nested LDAP server maps). It mutates the map directly, so
-// callers must own it — used for freshly-built List items where a DeepCopy would
-// choke on legacy non-JSON values (e.g. int64).
+// redactSecretsInPlace masks secret-classified string values and strips
+// credentials embedded in URLs in the given settings map (and nested LDAP server
+// maps). It mutates the map directly, so callers must own it — used for
+// freshly-built List items where a DeepCopy would choke on legacy non-JSON
+// values (e.g. int64).
 func redactSecretsInPlace(settings map[string]any) {
 	for _, m := range secretMaps(settings) {
 		for k, v := range m {
-			if str, ok := v.(string); ok && str != "" && isSecretField(k) {
+			str, ok := v.(string)
+			if !ok || str == "" {
+				continue
+			}
+			if isSecretField(k) {
 				m[k] = setting.RedactedPassword
+			} else if stripped, ok := ssosettings.StripURLUserinfo(str); ok {
+				m[k] = stripped
 			}
 		}
 	}
