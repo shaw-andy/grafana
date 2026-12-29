@@ -1,7 +1,7 @@
 DELETE FROM `resource_history`
 WHERE `group` = 'group'
   AND `resource` = 'res'
-  AND (`namespace`, `name`) IN (('ns1', 'name1'))
+  AND ((`namespace` = 'ns1' AND `name` = 'name1' AND `resource_version` <= 1000))
   AND NOT EXISTS (
     SELECT 1 FROM `resource` r
     WHERE r.`namespace` = `resource_history`.`namespace`
