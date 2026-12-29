@@ -715,6 +715,7 @@ type server struct {
 	storageMetrics            *StorageMetrics
 	overridesService          *OverridesService
 	quotasConfig              QuotasConfig
+	quotaLocks                quotaLocker
 	searchBackedListResources SearchBackedListConfig
 	// Kind declarations from the manifests, refreshed by the manifest watcher. List
 	// reads the selectable fields from it before asking an index about a selector.
@@ -1122,27 +1123,32 @@ func (s *server) Create(ctx context.Context, req *resourcepb.CreateRequest) (*re
 		return rsp, nil
 	}
 
-	err := s.checkQuota(ctx, NamespacedResource{
+	nsr := NamespacedResource{
 		Namespace: req.Key.Namespace,
 		Group:     req.Key.Group,
 		Resource:  req.Key.Resource,
-	})
-
-	if err != nil {
-		msg := err.Error()
-		if quotaErr, ok := errors.AsType[QuotaExceededError](err); ok {
-			msg = quotaErr.Message()
-		}
-		return &resourcepb.CreateResponse{
-			Error: &resourcepb.ErrorResult{
-				Message: msg,
-				Code:    http.StatusForbidden,
-			},
-		}, nil
 	}
+	enforceQuota := s.overridesService != nil && nsr.Namespace != "" && s.quotasConfig.ShouldEnforce(nsr.Group, nsr.Resource)
 
 	var res *resourcepb.CreateResponse
+	var err error
 	runErr := s.runInQueue(ctx, req.Key.Namespace, func(queueCtx context.Context) {
+		// The QoS queue runs several writes per tenant concurrently, so the
+		// count and the insert must share a lock or a burst of creates can
+		// all observe the same count and exceed the limit together.
+		if enforceQuota {
+			unlock, lockErr := s.quotaLocks.lock(queueCtx, nsr.String())
+			if lockErr != nil {
+				err = lockErr
+				return
+			}
+			defer unlock()
+		}
+
+		if quotaErr := s.checkQuota(queueCtx, nsr); quotaErr != nil {
+			res = quotaErrorResponse(quotaErr)
+			return
+		}
 		res, err = s.create(queueCtx, user, req)
 	})
 	if runErr != nil {
@@ -1154,6 +1160,19 @@ func (s *server) Create(ctx context.Context, req *resourcepb.CreateRequest) (*re
 	s.sleepAfterSuccessfulWriteOperation(ctx, "Create", req.Key, res, err)
 
 	return res, err
+}
+
+func quotaErrorResponse(err error) *resourcepb.CreateResponse {
+	msg := err.Error()
+	if quotaErr, ok := errors.AsType[QuotaExceededError](err); ok {
+		msg = quotaErr.Message()
+	}
+	return &resourcepb.CreateResponse{
+		Error: &resourcepb.ErrorResult{
+			Message: msg,
+			Code:    http.StatusForbidden,
+		},
+	}
 }
 
 func (s *server) create(ctx context.Context, user claims.AuthInfo, req *resourcepb.CreateRequest) (*resourcepb.CreateResponse, error) {

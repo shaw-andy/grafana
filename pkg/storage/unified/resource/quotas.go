@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/grafana/dskit/runtimeconfig"
@@ -27,6 +28,53 @@ type QuotasConfig struct {
 // the given group/resource pair.
 func (c QuotasConfig) ShouldEnforce(group, resource string) bool {
 	return c.EnforcedResources[group+"/"+resource]
+}
+
+// quotaLocker hands out one lock per key. Waiting for a lock respects context
+// cancellation, and a key's entry is dropped once nobody holds or waits on it.
+// The zero value is ready to use.
+type quotaLocker struct {
+	mu    sync.Mutex
+	locks map[string]*quotaLock
+}
+
+type quotaLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+func (l *quotaLocker) lock(ctx context.Context, key string) (func(), error) {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = make(map[string]*quotaLock)
+	}
+	entry, ok := l.locks[key]
+	if !ok {
+		entry = &quotaLock{sem: make(chan struct{}, 1)}
+		l.locks[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	release := func() {
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.locks, key)
+		}
+		l.mu.Unlock()
+	}
+
+	select {
+	case entry.sem <- struct{}{}:
+		return func() {
+			<-entry.sem
+			release()
+		}, nil
+	case <-ctx.Done():
+		release()
+		return nil, ctx.Err()
+	}
 }
 
 type QuotaExceededError struct {
