@@ -59,15 +59,28 @@ func (p ReceiverScopeProvider) GetResourceScopeUID(uid string) string {
 }
 
 // GetResourceIDFromUID converts a receiver uid to a resource id. This is necessary as resource ids are limited to 40 characters.
-// If the uid is already less than or equal to 40 characters, it is returned as is.
+// If the uid is already less than or equal to 40 characters, it is returned as is, unless it has the same shape as a
+// shortened id. Such uids are shortened as well so that a receiver uid can never equal the resource id of another,
+// longer, receiver uid and thereby share its permissions.
 func (p ReceiverScopeProvider) GetResourceIDFromUID(uid string) string {
-	if len(uid) <= util.MaxUIDLength {
+	if len(uid) <= util.MaxUIDLength && !isShortenedResourceID(uid) {
 		return uid
 	}
 	// #nosec G505 Used only for shortening the uid, not for security purposes.
 	h := sha1.New()
 	h.Write([]byte(uid))
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// isShortenedResourceID reports whether id looks like the output of GetResourceIDFromUID for a long uid,
+// i.e. a hex-encoded SHA-1 digest. Upper case is matched too because scopes may be compared case-insensitively
+// by the database.
+func isShortenedResourceID(id string) bool {
+	if len(id) != hex.EncodedLen(sha1.Size) {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
 }
 
 type RouteScopeProvider struct {

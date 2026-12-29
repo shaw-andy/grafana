@@ -151,6 +151,8 @@ func (rev *ConfigRevision) validateReceiver(p *models.Receiver) error {
 		uids[integrations.UID] = struct{}{}
 	}
 
+	// Receiver permissions are keyed by this resource id, so two receivers sharing it would share permissions.
+	resourceID := models.ScopeReceiversProvider.GetResourceIDFromUID(string(v1.ReceiverUID(p.Name)))
 	for existingUID, r := range rev.Config.Receivers {
 		if existingUID == v1.ResourceUID(p.UID) {
 			// Skip the receiver being created/updated.
@@ -158,6 +160,9 @@ func (rev *ConfigRevision) validateReceiver(p *models.Receiver) error {
 		}
 		if r.GetName() == p.Name {
 			return models.ErrReceiverInvalid(fmt.Errorf("name %q already exists", r.GetName()))
+		}
+		if models.ScopeReceiversProvider.GetResourceIDFromUID(string(existingUID)) == resourceID {
+			return models.ErrReceiverInvalid(fmt.Errorf("name %q conflicts with existing receiver %q", p.Name, r.GetName()))
 		}
 
 		for _, gr := range r.GrafanaManagedReceivers {
