@@ -2,25 +2,35 @@ package notifier
 
 import (
 	"context"
+	"crypto/sha1" // #nosec G505
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	alertingModels "github.com/grafana/alerting/models"
 	"github.com/grafana/alerting/receivers/line"
 	"github.com/grafana/alerting/receivers/schema"
 
+	"github.com/grafana/grafana/pkg/api/routing"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	"github.com/grafana/grafana/pkg/infra/db"
+	"github.com/grafana/grafana/pkg/infra/localcache"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/accesscontrol/acimpl"
+	acdatabase "github.com/grafana/grafana/pkg/services/accesscontrol/database"
+	"github.com/grafana/grafana/pkg/services/accesscontrol/ossaccesscontrol"
+	"github.com/grafana/grafana/pkg/services/accesscontrol/permreg"
+	"github.com/grafana/grafana/pkg/services/accesscontrol/resourcepermissions"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
+	"github.com/grafana/grafana/pkg/services/licensing/licensingtest"
 	ac "github.com/grafana/grafana/pkg/services/ngalert/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/ngalert/api/tooling/definitions"
 	"github.com/grafana/grafana/pkg/services/ngalert/models"
@@ -30,11 +40,19 @@ import (
 	"github.com/grafana/grafana/pkg/services/ngalert/provisioning/validation"
 	"github.com/grafana/grafana/pkg/services/ngalert/tests/fakes"
 	"github.com/grafana/grafana/pkg/services/org"
+	"github.com/grafana/grafana/pkg/services/org/orgimpl"
+	"github.com/grafana/grafana/pkg/services/quota/quotatest"
 	"github.com/grafana/grafana/pkg/services/secrets"
 	"github.com/grafana/grafana/pkg/services/secrets/database"
 	fake_secrets "github.com/grafana/grafana/pkg/services/secrets/fakes"
 	"github.com/grafana/grafana/pkg/services/secrets/manager"
+	serviceaccountsretriever "github.com/grafana/grafana/pkg/services/serviceaccounts/retriever"
+	"github.com/grafana/grafana/pkg/services/supportbundles/supportbundlestest"
+	"github.com/grafana/grafana/pkg/services/team/teamimpl"
 	"github.com/grafana/grafana/pkg/services/user"
+	"github.com/grafana/grafana/pkg/services/user/userimpl"
+	"github.com/grafana/grafana/pkg/setting"
+	"github.com/grafana/grafana/pkg/storage/legacysql"
 	"github.com/grafana/grafana/pkg/util/testutil"
 )
 
@@ -2214,4 +2232,156 @@ func receiverFingerprintCompat(t *testing.T, r *models.Receiver) string {
 	postable, err := legacy_storage.ReceiverToPostableApiReceiver(r)
 	require.NoError(t, err)
 	return v1.ReceiverFingerprint(postable)
+}
+
+func TestIntegrationReceiverService_ReceiversDoNotSharePermissions(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	ctx := context.Background()
+	sqlStore := db.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
+	features := featuremgmt.WithFeatures()
+	cfg := setting.NewCfg()
+	tracer := tracing.InitializeTracerForTest()
+
+	orgSvc, err := orgimpl.ProvideService(legacysql.NewDatabaseProvider(sqlStore), cfg, quotatest.New(false, nil))
+	require.NoError(t, err)
+	teamSvc, err := teamimpl.ProvideService(legacysql.NewDatabaseProvider(sqlStore), cfg, tracer, nil)
+	require.NoError(t, err)
+	userSvc, err := userimpl.ProvideService(
+		legacysql.NewDatabaseProvider(sqlStore), orgSvc, cfg, teamSvc, nil, tracer,
+		quotatest.New(false, nil), supportbundlestest.NewFakeBundleService(), nil,
+	)
+	require.NoError(t, err)
+
+	adminUser, err := userSvc.Create(ctx, &user.CreateUserCommand{Login: "admin", Email: "admin@example.com"})
+	require.NoError(t, err)
+	cfg.AutoAssignOrg = true
+	editorUser, err := userSvc.Create(ctx, &user.CreateUserCommand{
+		Login:          "editor",
+		Email:          "editor@example.com",
+		OrgID:          adminUser.OrgID,
+		DefaultOrgRole: string(org.RoleEditor),
+	})
+	require.NoError(t, err)
+	admin, err := userSvc.GetSignedInUser(ctx, &user.GetSignedInUserQuery{UserID: adminUser.ID, OrgID: adminUser.OrgID})
+	require.NoError(t, err)
+	editor, err := userSvc.GetSignedInUser(ctx, &user.GetSignedInUserQuery{UserID: editorUser.ID, OrgID: adminUser.OrgID})
+	require.NoError(t, err)
+
+	actionSets := resourcepermissions.NewActionSetService()
+	acSvc := acimpl.ProvideOSSService(cfg, acdatabase.ProvideService(sqlStore), actionSets, localcache.ProvideService(),
+		features, tracer, sqlStore, permreg.ProvidePermissionRegistry(), nil)
+	require.NoError(t, ac.DeclareFixedRoles(acSvc))
+	require.NoError(t, acSvc.RegisterFixedRoles(ctx))
+
+	license := licensingtest.NewFakeLicensing()
+	license.On("FeatureEnabled", mock.Anything).Return(true).Maybe()
+	receiverPerms, err := ossaccesscontrol.ProvideReceiverPermissionsService(
+		cfg, features, routing.NewRouteRegister(), sqlStore, acimpl.ProvideAccessControl(features), license, acSvc,
+		teamSvc, userSvc, serviceaccountsretriever.ProvideService(sqlStore, nil, nil, userSvc, orgSvc), actionSets,
+	)
+	require.NoError(t, err)
+
+	secretsSvc := fake_secrets.NewFakeSecretsService()
+	sut := createReceiverServiceSut(t, secretsSvc)
+	sut.authz = ac.NewReceiverAccess[*models.Receiver](acimpl.ProvideAccessControl(features), false)
+	sut.resourcePermissions = receiverPerms
+
+	reload := func(u *user.SignedInUser) {
+		t.Helper()
+		perms, err := acSvc.GetUserPermissions(ctx, u, accesscontrol.Options{ReloadCache: true})
+		require.NoError(t, err)
+		u.Permissions = map[int64]map[string][]string{u.OrgID: accesscontrol.GroupScopesByActionContext(ctx, perms)}
+	}
+	reload(admin)
+	reload(editor)
+	orgID := admin.OrgID
+
+	// longName's uid is shortened to a SHA-1 digest that is itself the uid of digestName.
+	targetName := "organization-contact-point-target-name"
+	longName := "replacement-contact-point-324708324"
+	rawDigestName, err := hex.DecodeString("e9ad9adba73973c7bd776738775f1f6b4f5ce3aeb9df973c775f7c6f5d5f")
+	require.NoError(t, err)
+	digestName := string(rawDigestName)
+	digest := sha1.Sum([]byte(models.NameToUid(longName))) // #nosec G401
+	require.Equal(t, hex.EncodeToString(digest[:]), models.NameToUid(digestName))
+	require.NotEqual(t,
+		models.ScopeReceiversProvider.GetResourceScopeUID(models.NameToUid(longName)),
+		models.ScopeReceiversProvider.GetResourceScopeUID(models.NameToUid(digestName)),
+	)
+
+	_, err = sut.CreateReceiver(ctx, slackReceiverWithSecret(targetName), orgID, admin)
+	require.NoError(t, err)
+	_, err = sut.CreateReceiver(ctx, slackReceiverWithSecret("editor-owned"), orgID, editor)
+	require.NoError(t, err)
+	reload(editor)
+	requireCannotReadSecretsOrUpdateProtected(t, sut, targetName, editor, admin)
+
+	renameReceiverAs(t, sut, targetName, longName, editor)
+	_, err = sut.CreateReceiver(ctx, slackReceiverWithSecret(digestName), orgID, editor)
+	require.NoError(t, err)
+	reload(editor)
+	requireCannotReadSecretsOrUpdateProtected(t, sut, longName, editor, admin)
+
+	renameReceiverAs(t, sut, longName, targetName, editor)
+	reload(editor)
+	requireCannotReadSecretsOrUpdateProtected(t, sut, targetName, editor, admin)
+}
+
+func slackReceiverWithSecret(name string) *models.Receiver {
+	integration := models.IntegrationGen(
+		models.IntegrationMuts.WithName(name),
+		models.IntegrationMuts.WithValidConfig("slack"),
+		models.IntegrationMuts.WithUID(""),
+	)()
+	integration.Settings["token"] = "placeholder-token"
+	integration.Settings["endpointUrl"] = "http://placeholder.example/endpoint"
+	receiver := models.ReceiverGen(
+		models.ReceiverMuts.WithName(name),
+		models.ReceiverMuts.WithIntegrations(integration),
+		models.ReceiverMuts.WithOrigin(models.ResourceOriginGrafana),
+	)()
+	return &receiver
+}
+
+func requireCannotReadSecretsOrUpdateProtected(t *testing.T, sut *ReceiverService, name string, editor, admin identity.Requester) {
+	t.Helper()
+	ctx := context.Background()
+	uid := models.NameToUid(name)
+
+	got, err := sut.GetReceiver(ctx, uid, true, editor)
+	require.ErrorIs(t, err, ac.ErrAuthorizationBase)
+	require.Nil(t, got)
+
+	before, err := sut.GetReceiver(ctx, uid, true, admin)
+	require.NoError(t, err)
+	attempt := before.Clone()
+	attempt.Integrations[0].Settings["endpointUrl"] = "http://placeholder.example/changed"
+	_, err = sut.UpdateReceiver(ctx, &attempt, secureFieldNames(&attempt), editor.GetOrgID(), editor)
+	require.Error(t, err)
+
+	after, err := sut.GetReceiver(ctx, uid, true, admin)
+	require.NoError(t, err)
+	require.Equal(t, before.Integrations[0].Settings, after.Integrations[0].Settings)
+}
+
+func renameReceiverAs(t *testing.T, sut *ReceiverService, oldName, newName string, u identity.Requester) {
+	t.Helper()
+	current, err := sut.GetReceiver(context.Background(), models.NameToUid(oldName), false, u)
+	require.NoError(t, err)
+	current.Name = newName
+	_, err = sut.UpdateReceiver(context.Background(), current, secureFieldNames(current), u.GetOrgID(), u)
+	require.NoError(t, err)
+}
+
+func secureFieldNames(receiver *models.Receiver) map[string][]string {
+	fields := make(map[string][]string, len(receiver.Integrations))
+	for _, integration := range receiver.Integrations {
+		for name, secure := range integration.SecureFields() {
+			if secure {
+				fields[integration.UID] = append(fields[integration.UID], name)
+			}
+		}
+	}
+	return fields
 }
