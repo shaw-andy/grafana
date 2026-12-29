@@ -273,6 +273,65 @@ func TestMTSettingsStore(t *testing.T) {
 				assert.Equal(t, "abc", f.upserts["auth.generic_oauth|client_id"])
 			},
 		},
+		{
+			name: "Get strips credentials embedded in endpoint URLs",
+			rows: []*settingsvc.Setting{
+				usRow("auth.generic_oauth", "auth_url", "https://sso-user:placeholder@idp.example/auth"),
+				usRow("auth.generic_oauth", "token_url", "https://sso-user:placeholder@idp.example/token"),
+				usRow("auth.generic_oauth", "api_url", "https://idp.example/api"),
+			},
+			op: func(s *MTSettingsStore) (runtime.Object, bool, error) {
+				o, e := s.Get(nsCtx(), "generic_oauth", &metav1.GetOptions{})
+				return o, false, e
+			},
+			assert: func(t *testing.T, sso *iamv0.SSOSetting, _ bool, err error, _ *fakeSettings) {
+				require.NoError(t, err)
+				require.NotNil(t, sso)
+				assert.Equal(t, map[string]any{
+					"auth_url":  "https://idp.example/auth",
+					"token_url": "https://idp.example/token",
+					"api_url":   "https://idp.example/api",
+				}, sso.Spec.Settings.Object)
+			},
+		},
+		{
+			name: "Create writes URL credentials but strips them in the response",
+			rows: nil,
+			op: func(s *MTSettingsStore) (runtime.Object, bool, error) {
+				o, e := s.Create(nsCtx(), ssoObj("generic_oauth", map[string]any{"token_url": "https://sso-user:placeholder@idp.example/token"}), nil, &metav1.CreateOptions{})
+				return o, false, e
+			},
+			assert: func(t *testing.T, sso *iamv0.SSOSetting, _ bool, err error, f *fakeSettings) {
+				require.NoError(t, err)
+				require.NotNil(t, sso)
+				assert.Equal(t, "https://sso-user:placeholder@idp.example/token", f.upserts["auth.generic_oauth|token_url"])
+				assert.Equal(t, "https://idp.example/token", sso.Spec.Settings.Object["token_url"])
+			},
+		},
+		{
+			name: "Update keeps stored URL credentials when the client sends back the stripped URL",
+			rows: []*settingsvc.Setting{
+				usRow("auth.generic_oauth", "token_url", "https://sso-user:placeholder@idp.example/token"),
+				usRow("auth.generic_oauth", "auth_url", "https://sso-user:placeholder@idp.example/auth"),
+			},
+			op: func(s *MTSettingsStore) (runtime.Object, bool, error) {
+				return s.Update(nsCtx(), "generic_oauth",
+					rest.DefaultUpdatedObjectInfo(ssoObj("generic_oauth", map[string]any{
+						"token_url": "https://idp.example/token",
+						"auth_url":  "https://idp.example/new-auth",
+					})),
+					nil, nil, false, &metav1.UpdateOptions{})
+			},
+			assert: func(t *testing.T, sso *iamv0.SSOSetting, _ bool, err error, f *fakeSettings) {
+				require.NoError(t, err)
+				require.NotNil(t, sso)
+				assert.Equal(t, map[string]string{
+					"auth.generic_oauth|token_url": "https://sso-user:placeholder@idp.example/token",
+					"auth.generic_oauth|auth_url":  "https://idp.example/new-auth",
+				}, f.upserts)
+				assert.Equal(t, "https://idp.example/token", sso.Spec.Settings.Object["token_url"])
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -376,6 +435,7 @@ func TestMTSettingsStore_List(t *testing.T) {
 		f := newFakeSettings(
 			usRow("auth.github", "enabled", "true"),
 			usRow("auth.github", "client_secret", "supersecret"),
+			usRow("auth.github", "token_url", "https://sso-user:placeholder@github.example/token"),
 			defaultRow("auth.saml", "name", "SAML"),
 			// ldap (no MT representation) and non-auth sections are never listed
 			usRow("auth.ldap", "enabled", "true"),
@@ -396,6 +456,7 @@ func TestMTSettingsStore_List(t *testing.T) {
 		// github carries a us override -> source db; the secret is redacted.
 		assert.Equal(t, iamv0.SourceDB, list.Items[0].Spec.Source)
 		assert.Equal(t, setting.RedactedPassword, list.Items[0].Spec.Settings.Object["client_secret"])
+		assert.Equal(t, "https://github.example/token", list.Items[0].Spec.Settings.Object["token_url"])
 		assert.Equal(t, "true", list.Items[0].Spec.Settings.Object["enabled"])
 
 		// saml has only a default-layer row -> source system.
@@ -427,15 +488,18 @@ func TestRedactSecretsNestedLDAP(t *testing.T) {
 		"config": map[string]any{
 			"servers": []any{
 				map[string]any{"host": "ldap.example.com", "bind_password": "topsecret"},
+				map[string]any{"host": "ldaps://cn=admin:placeholder@ldap2.example.com ldaps://ldap3.example.com"},
 			},
 		},
 	})
 
 	out := redactSecrets(in)
 
-	server := out.Spec.Settings.Object["config"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	servers := out.Spec.Settings.Object["config"].(map[string]any)["servers"].([]any)
+	server := servers[0].(map[string]any)
 	assert.Equal(t, setting.RedactedPassword, server["bind_password"])
 	assert.Equal(t, "ldap.example.com", server["host"])
+	assert.Equal(t, "ldaps://ldap2.example.com ldaps://ldap3.example.com", servers[1].(map[string]any)["host"])
 
 	// The input is left untouched (redaction works on a copy).
 	inServer := in.Spec.Settings.Object["config"].(map[string]any)["servers"].([]any)[0].(map[string]any)
