@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -18,8 +17,6 @@ import (
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/resources"
 	"github.com/grafana/grafana/pkg/util"
 )
-
-const keepFileName = ".keep"
 
 // Worker implements the fix-folder-metadata job type.
 // It scans the repository tree and writes a _folder.json metadata file for
@@ -107,7 +104,7 @@ func (w *Worker) Process(ctx context.Context, repo repository.Repository, job pr
 			if entry.Blob {
 				if resources.IsFolderMetadataFile(entry.Path) {
 					hasMetadata[safepath.Dir(entry.Path)] = struct{}{}
-				} else if isKeepFile(entry.Path) {
+				} else if repository.IsKeepFile(entry.Path) {
 					hasKeepFile[safepath.Dir(entry.Path)] = entry.Path
 				}
 				continue
@@ -195,10 +192,6 @@ func (w *Worker) Process(ctx context.Context, repo repository.Repository, job pr
 	}
 
 	return nil
-}
-
-func isKeepFile(path string) bool {
-	return strings.HasSuffix(path, keepFileName)
 }
 
 // deleteKeepFile removes a .keep file, logging but not failing on errors

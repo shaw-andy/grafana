@@ -644,6 +644,19 @@ func TestShouldUseIncrementalSync(t *testing.T) {
 		assert.False(t, got)
 	})
 
+	t.Run("should use incremental sync when only a non-marker file ending in .keep is deleted", func(t *testing.T) {
+		policy := repository.NewIncrementalSyncPolicy(true, 1000)
+		versioned.On("CompareFiles", context.Background(), obj.Status.Sync.LastRef, latestRef).Return([]repository.VersionedFileChange{
+			{
+				Action: repository.FileActionDeleted,
+				Path:   "dashboards/notes.keep",
+			},
+		}, nil).Once()
+		got, err := shouldUseIncrementalSync(context.Background(), versioned, obj, latestRef, policy)
+		assert.NoError(t, err)
+		assert.True(t, got)
+	})
+
 	t.Run("should use incremental sync when diff is one under the max size", func(t *testing.T) {
 		policy := repository.NewIncrementalSyncPolicy(false, 100)
 		changes := make([]repository.VersionedFileChange, 99)
