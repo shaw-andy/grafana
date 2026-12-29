@@ -105,6 +105,7 @@ func (r *ExportWorker) Process(ctx context.Context, repo repository.Repository, 
 		progress.Complete(ctx, err)
 		return err
 	}
+	ctx = withExportQuota(ctx, cfg.Status.Quota, quotas.NewQuotaUsageFromStats(cfg.Status.Stats))
 
 	defaultMsg := options.Message
 	if defaultMsg == "" {
@@ -169,10 +170,12 @@ func checkExportQuota(ctx context.Context, cfg *provisioning.Repository, options
 
 	var netChange int64
 	if len(options.Resources) > 0 {
-		// A selective export only writes the explicitly listed resources, so the
-		// net change is bounded by that list — not every unmanaged resource in
-		// the namespace. Counting the whole namespace here would reject exports
-		// whose actual selection stays well within quota.
+		// A selective export writes the listed resources plus the unmanaged
+		// parent folders they need, not every unmanaged resource in the
+		// namespace. The listed count is an early rejection only: the exact
+		// count, including generated parent folders, is enforced by
+		// ExportSpecificResources through checkSelectiveExportQuota before it
+		// writes anything.
 		netChange = int64(len(options.Resources))
 	} else {
 		// A full export takes over every unmanaged resource in the namespace.
@@ -187,6 +190,10 @@ func checkExportQuota(ctx context.Context, cfg *provisioning.Repository, options
 		}
 	}
 
+	return checkWithinQuota(quota, usage, netChange)
+}
+
+func checkWithinQuota(quota provisioning.QuotaStatus, usage quotas.Usage, netChange int64) error {
 	if !quotas.WouldStayWithinQuota(quota, usage, netChange) {
 		total := usage.TotalResources + netChange
 		return quotas.NewQuotaExceededError(
@@ -194,6 +201,31 @@ func checkExportQuota(ctx context.Context, cfg *provisioning.Repository, options
 		)
 	}
 	return nil
+}
+
+type exportQuotaKey struct{}
+
+type exportQuota struct {
+	quota provisioning.QuotaStatus
+	usage quotas.Usage
+}
+
+// withExportQuota binds the target repository's quota and current usage to the
+// export, so a selective export can check the exact set of files it resolved
+// (listed resources plus generated parent folders) before writing any of them.
+func withExportQuota(ctx context.Context, quota provisioning.QuotaStatus, usage quotas.Usage) context.Context {
+	return context.WithValue(ctx, exportQuotaKey{}, exportQuota{quota: quota, usage: usage})
+}
+
+// checkSelectiveExportQuota rejects a selective export whose newFiles would
+// push the repository past its quota. It is a no-op when the export was not
+// started by ExportWorker.Process, which binds the quota.
+func checkSelectiveExportQuota(ctx context.Context, newFiles int64) error {
+	q, ok := ctx.Value(exportQuotaKey{}).(exportQuota)
+	if !ok {
+		return nil
+	}
+	return checkWithinQuota(q.quota, q.usage, newFiles)
 }
 
 // countSupportedResources sums counts for resource types that support provisioning.

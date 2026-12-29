@@ -1233,6 +1233,62 @@ func TestExportWorker_ProcessQuotaNotExceeded(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The listed-resource check passes, so the selective export itself must see the
+// repository quota and usage to count the parent folders it generates.
+func TestExportWorker_ProcessBindsQuotaForSelectiveExport(t *testing.T) {
+	job := v0alpha1.Job{
+		Spec: v0alpha1.JobSpec{
+			Action: v0alpha1.JobActionPush,
+			Push: &v0alpha1.ExportJobOptions{
+				Resources: []v0alpha1.ResourceRef{{Name: "dash-1", Kind: "Dashboard", Group: resources.DashboardResource.Group}},
+			},
+		},
+	}
+
+	mockRepo := repository.NewMockRepository(t)
+	mockRepo.On("Config").Return(&v0alpha1.Repository{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-repo",
+			Namespace: "test-namespace",
+		},
+		Spec: v0alpha1.RepositorySpec{
+			Workflows: []v0alpha1.Workflow{v0alpha1.WriteWorkflow},
+		},
+		Status: v0alpha1.RepositoryStatus{
+			Quota: v0alpha1.QuotaStatus{MaxResourcesPerRepository: 3},
+			Stats: []v0alpha1.ResourceCount{{Group: "dashboard.grafana.app", Resource: "dashboards", Count: 1}},
+		},
+	})
+
+	mockProgress := jobs.NewMockJobProgressRecorder(t)
+	mockProgress.On("Complete", mock.Anything, nil).Return(v0alpha1.JobStatus{})
+
+	mockClients := resources.NewMockClientFactory(t)
+	mockClients.On("Clients", mock.Anything, "test-namespace").Return(newSupportedResourceClients(t), nil)
+
+	mockRepoResources := resources.NewMockRepositoryResourcesFactory(t)
+	mockRepoResources.On("Client", mock.Anything, mock.Anything).Return(resources.NewMockRepositoryResources(t), nil)
+
+	mockExportFn := NewMockExportFn(t)
+	mockExportFn.On("Execute", mock.Anything, "test-repo", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Run(func(args mock.Arguments) {
+			ctx := args.Get(0).(context.Context)
+			require.NoError(t, checkSelectiveExportQuota(ctx, 2))
+			var quotaErr *quotas.QuotaExceededError
+			require.ErrorAs(t, checkSelectiveExportQuota(ctx, 3), &quotaErr)
+		}).Return(nil)
+
+	mockStageFn := NewMockWrapWithStageFn(t)
+	mockStageFn.On("Execute", mock.Anything, mockRepo, mock.Anything, mock.Anything).Return(func(ctx context.Context, repo repository.Repository, stageOpts repository.StageOptions, fn func(repository.Repository, bool) error) error {
+		return fn(repo, true)
+	})
+	featuremgmt.WithEnabledFlags(t, featuremgmt.FlagProvisioningExport)
+
+	r := NewExportWorker(mockClients, mockRepoResources, resources.NewMockResourceLister(t), mockExportFn.Execute, mockStageFn.Execute, jobs.RegisterJobMetrics(prometheus.NewPedanticRegistry()))
+	err := r.Process(context.Background(), mockRepo, job, mockProgress)
+	require.NoError(t, err)
+}
+
 func TestExportWorker_ProcessQuotaUnlimited(t *testing.T) {
 	job := v0alpha1.Job{
 		Spec: v0alpha1.JobSpec{

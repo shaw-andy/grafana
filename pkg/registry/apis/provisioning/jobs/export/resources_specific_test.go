@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	provisioningV0 "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
+	"github.com/grafana/grafana/apps/provisioning/pkg/quotas"
 	"github.com/grafana/grafana/apps/provisioning/pkg/repository"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/jobs"
 	"github.com/grafana/grafana/pkg/registry/apis/provisioning/resources"
@@ -486,4 +487,114 @@ func TestExportSpecificResources_UnresolvableKindRecordsError(t *testing.T) {
 	err := ExportSpecificResources(context.Background(), options, emptyFolderClient(), resourceClients, repoResources, progress, false)
 	require.NoError(t, err)
 	repoResources.AssertNotCalled(t, "WriteResourceFileFromObject", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestExportSpecificResources_QuotaCountsGeneratedParentFolders(t *testing.T) {
+	ancestry := map[string]*unstructured.Unstructured{
+		"child":  folderObject("child", "parent"),
+		"parent": folderObject("parent", ""),
+	}
+	managedParent := folderObject("managed-folder", "")
+	managedParent.Object["metadata"].(map[string]any)["annotations"] = map[string]any{
+		"grafana.app/managedBy": "repo",
+		"grafana.app/managerId": "other-repo",
+	}
+	ancestry["managed-folder"] = managedParent
+
+	dashboards := map[string]*unstructured.Unstructured{
+		"dash-1":  dashboardInFolder("dash-1", "child"),
+		"dash-2":  dashboardInFolder("dash-2", "child"),
+		"dash-mf": dashboardInFolder("dash-mf", "managed-folder"),
+	}
+	dashRef := func(name string) provisioningV0.ResourceRef {
+		return provisioningV0.ResourceRef{Name: name, Kind: "Dashboard", Group: resources.DashboardResource.Group}
+	}
+	folderRef := provisioningV0.ResourceRef{Name: "child", Kind: resources.FolderKind.Kind, Group: resources.FolderResource.Group}
+
+	tests := []struct {
+		name          string
+		maxResources  int64
+		usage         int64
+		refs          []provisioningV0.ResourceRef
+		wantExceeded  bool
+		wantFolders   int
+		wantResources int
+	}{
+		{
+			name:         "listed dashboard fits but its unmanaged parents do not",
+			maxResources: 1,
+			refs:         []provisioningV0.ResourceRef{dashRef("dash-1")},
+			wantExceeded: true,
+		},
+		{
+			name:         "existing usage leaves no room for generated parents",
+			maxResources: 3,
+			usage:        1,
+			refs:         []provisioningV0.ResourceRef{dashRef("dash-1")},
+			wantExceeded: true,
+		},
+		{
+			name:         "shared parents still exceed when counted once",
+			maxResources: 3,
+			refs:         []provisioningV0.ResourceRef{dashRef("dash-1"), dashRef("dash-2")},
+			wantExceeded: true,
+		},
+		{
+			name:         "explicit folder counts its unmanaged ancestors",
+			maxResources: 1,
+			refs:         []provisioningV0.ResourceRef{folderRef},
+			wantExceeded: true,
+		},
+		{
+			name:          "shared parents are counted once",
+			maxResources:  4,
+			refs:          []provisioningV0.ResourceRef{dashRef("dash-1"), dashRef("dash-2")},
+			wantFolders:   2,
+			wantResources: 2,
+		},
+		{
+			name:          "managed parent is not counted",
+			maxResources:  1,
+			refs:          []provisioningV0.ResourceRef{dashRef("dash-mf")},
+			wantFolders:   0,
+			wantResources: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resourceClients := resources.NewMockResourceClients(t)
+			resourceClients.On("ForKind", mock.Anything, dashboardGVK()).
+				Return(&mockGetByName{items: dashboards}, resources.DashboardResource, nil).Maybe()
+			resourceClients.On("ForKind", mock.Anything, folderGVK()).
+				Return(emptyFolderClient(), resources.FolderResource, nil).Maybe()
+
+			// Without expectations, any folder or resource write fails the test.
+			repoResources := resources.NewMockRepositoryResources(t)
+			progress := jobs.NewMockJobProgressRecorder(t)
+			progress.On("SetMessage", mock.Anything, mock.Anything).Return()
+			if !tt.wantExceeded {
+				repoResources.On("EnsureFolderTreeExists", mock.Anything, mock.MatchedBy(func(tree resources.FolderTree) bool {
+					return tree.Count() == tt.wantFolders
+				}), mock.Anything).Return(nil).Once()
+				repoResources.On("WriteResourceFileFromObject", mock.Anything, mock.Anything, mock.Anything).
+					Return("dash.json", 0, nil).Times(tt.wantResources)
+				progress.On("Record", mock.Anything, mock.Anything).Return()
+				progress.On("TooManyErrors").Return(nil)
+			}
+
+			ctx := withExportQuota(context.Background(),
+				provisioningV0.QuotaStatus{MaxResourcesPerRepository: tt.maxResources},
+				quotas.Usage{TotalResources: tt.usage})
+			options := provisioningV0.ExportJobOptions{Branch: "feature/branch", Resources: tt.refs}
+
+			err := ExportSpecificResources(ctx, options, &mockGetByName{items: ancestry}, resourceClients, repoResources, progress, false)
+			if tt.wantExceeded {
+				var quotaErr *quotas.QuotaExceededError
+				require.ErrorAs(t, err, &quotaErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
