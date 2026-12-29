@@ -5,6 +5,7 @@ import { renderMermaidDiagrams } from './mermaid';
 const parse = jest.fn();
 const render = jest.fn();
 const initialize = jest.fn();
+const getDiagramFromText = jest.fn();
 
 jest.mock('mermaid', () => ({
   __esModule: true,
@@ -12,8 +13,15 @@ jest.mock('mermaid', () => ({
     initialize: (...args: unknown[]) => initialize(...args),
     parse: (...args: unknown[]) => parse(...args),
     render: (...args: unknown[]) => render(...args),
+    mermaidAPI: { getDiagramFromText: (...args: unknown[]) => getDiagramFromText(...args) },
   },
 }));
+
+/** What mermaid's flowchart parser hands back for nodes with an `img` shape address. */
+function flowchartWithImages(...images: string[]) {
+  const vertices = new Map(images.map((img, i) => [`N${i}`, { id: `N${i}`, img }]));
+  return { db: { getVertices: () => vertices } };
+}
 
 const theme = createTheme();
 
@@ -41,6 +49,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   parse.mockResolvedValue(true);
   render.mockResolvedValue({ svg: '<svg xmlns="http://www.w3.org/2000/svg"><text>Start</text></svg>' });
+  getDiagramFromText.mockResolvedValue(flowchartWithImages());
 });
 
 describe('renderMermaidDiagrams', () => {
@@ -88,6 +97,53 @@ describe('renderMermaidDiagrams', () => {
 
     expect(el.querySelector('script')).toBeNull();
     expect(el.querySelector('.mermaid-diagram svg text')).not.toBeNull();
+  });
+
+  it.each([
+    '/logout',
+    '/profile/switch-org/2',
+    'logout',
+    '/public/../logout',
+    '/public/%2e%2e/logout',
+    'http://other.example/x.png',
+  ])(
+    'refuses to draw a flowchart image shape addressed to %s, since mermaid fetches it while measuring',
+    async (address) => {
+      getDiagramFromText.mockResolvedValue(flowchartWithImages('public/build/img/grafana_icon.svg', address));
+
+      const el = await hydrate(FENCE);
+
+      expect(render).not.toHaveBeenCalled();
+      expect(el.querySelector('code.language-mermaid')).not.toBeNull();
+      expect(el.querySelector('.mermaid-diagram-error')?.textContent).toContain('images must be Grafana static assets');
+    }
+  );
+
+  it('draws a flowchart image shape that points at a Grafana static asset', async () => {
+    getDiagramFromText.mockResolvedValue(flowchartWithImages('public/build/img/grafana_icon.svg'));
+    render.mockResolvedValue({
+      svg: '<svg xmlns="http://www.w3.org/2000/svg"><image href="public/build/img/grafana_icon.svg"></image></svg>',
+    });
+
+    const el = await hydrate(FENCE);
+
+    expect(el.querySelector('.mermaid-diagram image')?.getAttribute('href')).toBe('public/build/img/grafana_icon.svg');
+  });
+
+  it('strips image addresses from the rendered SVG before inserting it, keeping links', async () => {
+    render.mockResolvedValue({
+      svg:
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+        '<image href="/logout"></image><image xlink:href="/profile/switch-org/2"></image>' +
+        '<a xlink:href="https://grafana.com"><text>Docs</text></a></svg>',
+    });
+
+    const el = await hydrate(FENCE);
+
+    const images = el.querySelectorAll('.mermaid-diagram image');
+    expect(images).toHaveLength(2);
+    images.forEach((image) => expect(image.attributes).toHaveLength(0));
+    expect(el.querySelector('.mermaid-diagram a')?.getAttribute('xlink:href')).toBe('https://grafana.com');
   });
 
   it('keeps the source visible and reports the error when the diagram will not parse', async () => {

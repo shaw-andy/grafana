@@ -12338,6 +12338,7 @@
     "unknown-error": "Unknown error"
   },
   "mermaid": {
+    "image-not-allowed": "images must be Grafana static assets",
     "invalid-syntax": "invalid diagram syntax",
     "render-error": "Diagram error: {{message}}"
   },
