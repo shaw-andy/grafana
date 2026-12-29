@@ -7,13 +7,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
 	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
@@ -21,8 +25,11 @@ import (
 	folder2 "github.com/grafana/grafana/pkg/services/folder"
 	. "github.com/grafana/grafana/pkg/services/ngalert/api/compat"
 	apimodels "github.com/grafana/grafana/pkg/services/ngalert/api/tooling/definitions"
+	"github.com/grafana/grafana/pkg/services/ngalert/api/validation"
 	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/services/ngalert/tests/fakes"
+	alertingprov "github.com/grafana/grafana/pkg/services/provisioning/alerting"
+	"github.com/grafana/grafana/pkg/setting"
 )
 
 //go:embed test-data/*.*
@@ -500,4 +507,80 @@ func TestExportRules(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExportRecordingRuleIsNotInterpolatedOnProvisioning(t *testing.T) {
+	const envName = "GRAFANA_RECORDING_RULE_EXPORT_TEST"
+	t.Setenv(envName, "interpolated-env-value")
+	filePath := filepath.Join(t.TempDir(), "value.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("interpolated-file-value"), 0o600))
+	fileExpr := "$__file{" + filePath + "}"
+
+	testCases := []struct {
+		name   string
+		metric string
+		refID  string
+		target string
+	}{
+		{name: "target datasource uid with file expression", metric: "recorded_metric", refID: "A", target: fileExpr},
+		{name: "target datasource uid with braced env expression", metric: "recorded_metric", refID: "A", target: "${" + envName + "}"},
+		{name: "target datasource uid with bare env expression", metric: "recorded_metric", refID: "A", target: "$" + envName},
+		{name: "from and query ref id with file expression", metric: "recorded_metric", refID: fileExpr, target: "promds"},
+		{name: "metric with file expression", metric: fileExpr, refID: "A", target: "promds"},
+		{name: "target datasource uid with escaped dollar", metric: "recorded_metric", refID: "A", target: "$$" + envName},
+	}
+
+	for _, tc := range testCases {
+		for _, format := range []string{"yaml", "json"} {
+			t.Run(tc.name+" "+format, func(t *testing.T) {
+				rule := validRecordingRule(t, tc.metric, tc.refID, tc.target)
+				groups, err := AlertingFileExportFromAlertRuleGroupWithFolderFullpath([]ngmodels.AlertRuleGroupWithFolderFullpath{
+					ngmodels.NewAlertRuleGroupWithFolderFullpath(rule.GetGroupKey(), []ngmodels.AlertRule{rule}, "Alerts"),
+				})
+				require.NoError(t, err)
+
+				rc := createTestRequestCtx()
+				rc.Req.Form.Set("format", format)
+				resp := exportResponse(&rc, groups)
+				require.Equal(t, http.StatusOK, resp.Status())
+
+				// Same parsing path as the alerting file provisioner.
+				var file *alertingprov.AlertingFileV1
+				require.NoError(t, yaml.Unmarshal(resp.Body(), &file))
+				provisioned, err := file.MapToModel()
+				require.NoError(t, err)
+				require.Len(t, provisioned.Groups, 1)
+				require.Len(t, provisioned.Groups[0].Rules, 1)
+
+				actual := provisioned.Groups[0].Rules[0]
+				require.Equal(t, rule.Record, actual.Record)
+				require.Equal(t, rule.Data[0].RefID, actual.Data[0].RefID)
+				require.Equal(t, rule.Data[0].DatasourceUID, actual.Data[0].DatasourceUID)
+				actual.IntervalSeconds = provisioned.Groups[0].Interval
+				require.NoError(t, actual.ValidateAlertRule(setting.UnifiedAlertingSettings{BaseInterval: 10 * time.Second}))
+			})
+		}
+	}
+}
+
+func validRecordingRule(t *testing.T, metric, refID, target string) ngmodels.AlertRule {
+	t.Helper()
+	node := &apimodels.PostableExtendedRuleNode{
+		ApiRuleNode: &apimodels.ApiRuleNode{},
+		GrafanaManagedAlert: &apimodels.PostableGrafanaRule{
+			Title: "recording rule",
+			UID:   "rec-rule-1",
+			Data: []apimodels.AlertQuery{{
+				RefID:             refID,
+				DatasourceUID:     "promds",
+				RelativeTimeRange: apimodels.RelativeTimeRange{From: apimodels.Duration(10 * time.Minute)},
+				Model:             json.RawMessage(`{"refId":"A"}`),
+			}},
+			Record: &apimodels.Record{Metric: metric, From: refID, TargetDatasourceUID: target},
+		},
+	}
+	limits := validation.RuleLimits{BaseInterval: 10 * time.Second, DefaultRuleEvaluationInterval: 10 * time.Second}
+	rule, err := validation.ValidateRuleNode(node, "rec-group", time.Minute, 1, "folderuid", limits)
+	require.NoError(t, err)
+	return *rule
 }

@@ -700,7 +700,27 @@ func escapeRuleGroup(group definitions.AlertRuleGroupExport) definitions.AlertRu
 	group.Name = addEscapeCharactersToString(group.Name)
 	group.Folder = addEscapeCharactersToString(group.Folder)
 	for i, rule := range group.Rules {
+		group.Rules[i].UID = addEscapeCharactersToString(rule.UID)
 		group.Rules[i].Title = addEscapeCharactersToString(rule.Title)
+		group.Rules[i].Condition = escapeStringPtr(rule.Condition)
+		group.Rules[i].DashboardUID = escapeStringPtr(rule.DashboardUID)
+		if rule.Data != nil {
+			data := make([]definitions.AlertQueryExport, len(rule.Data))
+			for j, query := range rule.Data {
+				query.RefID = addEscapeCharactersToString(query.RefID)
+				query.QueryType = escapeStringPtr(query.QueryType)
+				query.DatasourceUID = addEscapeCharactersToString(query.DatasourceUID)
+				data[j] = query
+			}
+			group.Rules[i].Data = data
+		}
+		if rule.Record != nil {
+			record := *rule.Record
+			record.Metric = addEscapeCharactersToString(record.Metric)
+			record.From = addEscapeCharactersToString(record.From)
+			record.TargetDatasourceUID = escapeStringPtr(record.TargetDatasourceUID)
+			group.Rules[i].Record = &record
+		}
 		if rule.Labels != nil {
 			group.Rules[i].Labels = escapeMapValues(*rule.Labels)
 		}
@@ -744,6 +764,14 @@ func escapeMapValues(m map[string]string) *map[string]string {
 
 func addEscapeCharactersToString(s string) string {
 	return strings.ReplaceAll(s, "$", "$$")
+}
+
+func escapeStringPtr(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	escaped := addEscapeCharactersToString(*s)
+	return &escaped
 }
 
 func exportHcl(download bool, body definitions.AlertingFileExport) response.Response {
