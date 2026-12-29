@@ -2,6 +2,7 @@ package dashboards
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -761,6 +762,61 @@ func TestIntegrationFolderPathCacheReuse(t *testing.T) {
 
 	// Second call must only create folderFour (folderTwo and folderThree from cache).
 	fakeService.AssertExpectations(t)
+}
+
+func TestPollChangesCancelWhileFilesAreChanging(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config{
+		Name:                  configName,
+		Type:                  "file",
+		OrgID:                 1,
+		UpdateIntervalSeconds: 10, // uses the file watcher
+		Options:               map[string]any{"path": dir},
+	}
+
+	// Hold walkDisk so the watcher's buffered events channel fills up and
+	// later change callbacks block while sending.
+	walking := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	fakeService := &dashboards.FakeDashboardProvisioning{}
+	fakeService.On("GetProvisionedDashboardData", mock.Anything, configName).
+		Run(func(mock.Arguments) {
+			close(walking)
+			<-release
+		}).
+		Return(nil, context.Canceled).Once()
+
+	reader, err := NewDashboardFileReader(cfg, log.New("test-logger"), fakeService, nil, nil, setting.NewCfg())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reader.pollChanges(ctx)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "first.json"), []byte("{}"), 0600))
+	select {
+	case <-walking:
+	case <-time.After(15 * time.Second):
+		t.Fatal("dashboard change was not picked up by the file watcher")
+	}
+
+	for i := range 15 {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("dash-%d.json", i)), []byte("{}"), 0600))
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pollChanges did not return after the context was cancelled")
+	}
 }
 
 type FakeFileInfo struct {
