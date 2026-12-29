@@ -17,6 +17,10 @@ const cacheKeyPrefix = "anon-device"
 const anonymousDeviceExpiration = 30 * 24 * time.Hour
 const tableName = "anon_device"
 
+// MaxDevicesPerQuery bounds how many device rows a single list or search reads,
+// since anonymous clients can grow the table without limit when no device_limit is set.
+const MaxDevicesPerQuery = 100
+
 var ErrDeviceLimitReached = fmt.Errorf("device limit reached")
 
 type AnonDBStore struct {
@@ -63,7 +67,7 @@ func (a *Device) CacheKey() string {
 }
 
 type AnonStore interface {
-	// ListDevices returns all devices that have been updated between the given times.
+	// ListDevices returns the most recently updated devices (at most MaxDevicesPerQuery) that have been updated between the given times.
 	ListDevices(ctx context.Context, from *time.Time, to *time.Time) ([]*Device, error)
 	// CreateOrUpdateDevice creates or updates a device.
 	CreateOrUpdateDevice(ctx context.Context, device *Device) error
@@ -89,6 +93,7 @@ func (s *AnonDBStore) ListDevices(ctx context.Context, from *time.Time, to *time
 		query += " WHERE updated_at BETWEEN ? AND ?"
 		args = append(args, from.UTC(), to.UTC())
 	}
+	query += " ORDER BY updated_at DESC" + s.sqlStore.GetDialect().Limit(MaxDevicesPerQuery)
 
 	err := s.sqlStore.WithDbSession(ctx, func(dbSession *sqlstore.DBSession) error {
 		return dbSession.SQL(query, args...).Find(&devices)
@@ -236,12 +241,26 @@ func (s *AnonDBStore) SearchDevices(ctx context.Context, query *SearchDeviceQuer
 			query.To = time.Now()
 		}
 
-		sess := dbSess.Table(tableName).Alias("d")
-
-		if query.Limit > 0 {
-			offset := query.Limit * (query.Page - 1)
-			sess.Limit(query.Limit, offset)
+		limit := query.Limit
+		if limit <= 0 || limit > MaxDevicesPerQuery {
+			limit = MaxDevicesPerQuery
 		}
+		page := max(query.Page, 1)
+
+		where := "d.updated_at BETWEEN ? AND ?"
+		whereArgs := []any{query.From.UTC(), query.To.UTC()}
+		if query.Query != "" {
+			sql, param := s.sqlStore.GetDialect().LikeOperator("d.client_ip", true, strings.ReplaceAll(query.Query, "\\", ""), true)
+			where += " AND " + sql
+			whereArgs = append(whereArgs, param)
+		}
+
+		if _, err := dbSess.SQL("SELECT COUNT(*) FROM "+tableName+" AS d WHERE "+where, whereArgs...).Get(&result.TotalCount); err != nil {
+			return err
+		}
+
+		sess := dbSess.Table(tableName).Alias("d").Where(where, whereArgs...)
+		sess.Limit(limit, limit*(page-1))
 		sess.Cols("d.id", "d.device_id", "d.client_ip", "d.user_agent", "d.updated_at")
 
 		if len(query.SortOpts) > 0 {
@@ -254,26 +273,11 @@ func (s *AnonDBStore) SearchDevices(ctx context.Context, query *SearchDeviceQuer
 			sess.Asc("d.user_agent")
 		}
 
-		// add to query about from and to session
-		sess.Where("d.updated_at BETWEEN ? AND ?", query.From.UTC(), query.To.UTC())
-
-		if query.Query != "" {
-			sql, param := s.sqlStore.GetDialect().LikeOperator("d.client_ip", true, strings.ReplaceAll(query.Query, "\\", ""), true)
-			sess.Where(sql, param)
-		}
-
-		// get total
-		devices, err := s.ListDevices(ctx, &query.From, &query.To)
-		if err != nil {
-			return err
-		}
-		// cast to int64
-		result.TotalCount = int64(len(devices))
 		if err := sess.Find(&result.Devices); err != nil {
 			return err
 		}
-		result.Page = query.Page
-		result.PerPage = query.Limit
+		result.Page = page
+		result.PerPage = limit
 		return nil
 	})
 	return &result, err

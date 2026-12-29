@@ -2,7 +2,10 @@ package anonimpl
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -11,17 +14,21 @@ import (
 
 	"github.com/grafana/grafana/pkg/api/routing"
 	"github.com/grafana/grafana/pkg/infra/db"
+	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/usagestats"
 	"github.com/grafana/grafana/pkg/services/accesscontrol/actest"
 	"github.com/grafana/grafana/pkg/services/anonymous"
 	"github.com/grafana/grafana/pkg/services/anonymous/anonimpl/anonstore"
+	"github.com/grafana/grafana/pkg/services/anonymous/anonimpl/api"
 	"github.com/grafana/grafana/pkg/services/anonymous/validator"
 	"github.com/grafana/grafana/pkg/services/authn"
 	"github.com/grafana/grafana/pkg/services/authn/authntest"
+	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
 	"github.com/grafana/grafana/pkg/services/org/orgtest"
 	"github.com/grafana/grafana/pkg/setting"
 	"github.com/grafana/grafana/pkg/tests/testsuite"
 	"github.com/grafana/grafana/pkg/util/testutil"
+	"github.com/grafana/grafana/pkg/web"
 )
 
 func TestMain(m *testing.M) {
@@ -433,5 +440,57 @@ func TestIntegrationAnonDeviceService_DeviceLimitWithCache(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+func TestIntegrationAnonDeviceServiceAPI_ReadsAreCapped(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	store := db.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
+	cfg := setting.NewCfg()
+	cfg.Anonymous.Enabled = true
+	anonService := ProvideAnonymousDeviceService(&usagestats.UsageStatsMock{}, &authntest.FakeService{}, store, cfg,
+		orgtest.NewOrgServiceFake(), nil, actest.FakeAccessControl{}, &routing.RouteRegisterImpl{}, validator.FakeAnonUserLimitValidator{})
+	deviceAPI := api.NewAnonDeviceServiceAPI(cfg, anonService.anonStore, actest.FakeAccessControl{}, &routing.RouteRegisterImpl{})
+
+	const total = anonstore.MaxDevicesPerQuery + 50
+	for i := 0; i < total; i++ {
+		err := anonService.TagDevice(context.Background(), &http.Request{
+			Header: http.Header{
+				"User-Agent":                            []string{"test"},
+				"X-Forwarded-For":                       []string{"10.30.30.1"},
+				http.CanonicalHeaderKey(deviceIDHeader): []string{fmt.Sprintf("device-%d", i)},
+			},
+		}, anonymous.AnonDeviceUI)
+		require.NoError(t, err)
+	}
+
+	t.Run("search caps perpage", func(t *testing.T) {
+		for _, perPage := range []int{0, total * 10} {
+			resp := deviceAPI.SearchDevices(newDeviceRequestContext(fmt.Sprintf("/api/anonymous/search?perpage=%d&page=1", perPage)))
+			require.Equal(t, http.StatusOK, resp.Status())
+
+			var result anonstore.SearchDeviceQueryResult
+			require.NoError(t, json.Unmarshal(resp.Body(), &result))
+			assert.Len(t, result.Devices, anonstore.MaxDevicesPerQuery, "perpage %d", perPage)
+			assert.Equal(t, anonstore.MaxDevicesPerQuery, result.PerPage, "perpage %d", perPage)
+			assert.Equal(t, int64(total), result.TotalCount, "perpage %d", perPage)
+		}
+	})
+
+	t.Run("list is capped", func(t *testing.T) {
+		resp := deviceAPI.ListDevices(newDeviceRequestContext("/api/anonymous/devices"))
+		require.Equal(t, http.StatusOK, resp.Status())
+
+		var devices []*anonstore.Device
+		require.NoError(t, json.Unmarshal(resp.Body(), &devices))
+		assert.Len(t, devices, anonstore.MaxDevicesPerQuery)
+	})
+}
+
+func newDeviceRequestContext(url string) *contextmodel.ReqContext {
+	return &contextmodel.ReqContext{
+		Context: &web.Context{Req: httptest.NewRequest(http.MethodGet, url, nil)},
+		Logger:  log.New("test"),
 	}
 }
