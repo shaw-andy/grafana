@@ -182,9 +182,33 @@ func TestUnifiedStorageQueries(t *testing.T) {
 						Group:       "group",
 						Resource:    "res",
 						Candidates: []gcCandidateName{
+							{Namespace: "ns1", Name: "name1", ResourceVersion: 1000},
+						},
+					},
+				},
+				{
+					Name: "multiple names",
+					Data: &sqlGarbageCollectDeleteByNamesRequest{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
+						Group:       "group",
+						Resource:    "res",
+						Candidates: []gcCandidateName{
+							{Namespace: "ns1", Name: "name1", ResourceVersion: 1000},
+							{Namespace: "ns2", Name: "name2", ResourceVersion: 2000},
+						},
+					},
+				},
+				{
+					Name: "missing resource version",
+					Data: &sqlGarbageCollectDeleteByNamesRequest{
+						SQLTemplate: mocks.NewTestingSQLTemplate(),
+						Group:       "group",
+						Resource:    "res",
+						Candidates: []gcCandidateName{
 							{Namespace: "ns1", Name: "name1"},
 						},
 					},
+					ValidationError: "missing resource version",
 				},
 			},
 			sqlChunkCandidates: {

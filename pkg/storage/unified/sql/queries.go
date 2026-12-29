@@ -438,6 +438,8 @@ func (r *sqlPruneHistoryRequest) Validate() error {
 type gcCandidateName struct {
 	Namespace string
 	Name      string
+	// ResourceVersion of the expired delete row; history rows after it are kept.
+	ResourceVersion int64
 }
 
 type sqlGarbageCollectCandidatesRequest struct {
@@ -486,6 +488,11 @@ func (r *sqlGarbageCollectDeleteByNamesRequest) Validate() error {
 	}
 	if len(r.Candidates) == 0 {
 		return fmt.Errorf("missing candidates")
+	}
+	for _, c := range r.Candidates {
+		if c.ResourceVersion <= 0 {
+			return fmt.Errorf("missing resource version for candidate %s/%s", c.Namespace, c.Name)
+		}
 	}
 	return nil
 }

@@ -1,10 +1,20 @@
 SELECT DISTINCT "namespace",
-                "name"
+                "name",
+                "resource_version"
 FROM "resource_history" h
 WHERE h."group" = 'group'
   AND h."resource" = 'res'
   AND h."action" = 3
   AND h."resource_version" < 123456
+  AND NOT EXISTS (
+    SELECT 1 FROM "resource_history" newer
+    WHERE newer."namespace" = h."namespace"
+      AND newer."group" = h."group"
+      AND newer."resource" = h."resource"
+      AND newer."name" = h."name"
+      AND newer."action" = 3
+      AND newer."resource_version" > h."resource_version"
+  )
   AND NOT EXISTS (
     SELECT 1 FROM "resource" r
     WHERE r."namespace" = h."namespace"
