@@ -447,6 +447,10 @@ func (s *Service) prepareInstanceSettings(ctx context.Context, settings *backend
 		return settings, nil // NOOP used in tests
 	}
 
+	if !plugins.IsValidPluginID(settings.Type) {
+		return nil, datasources.ErrDataSourceTypeInvalid.Errorf("type must be a valid plugin id")
+	}
+
 	// Make sure it is a known plugin type
 	p, found := s.pluginStore.Plugin(ctx, settings.Type)
 	if !found {
