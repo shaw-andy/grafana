@@ -628,6 +628,16 @@ func Test_validatePluginJSON(t *testing.T) {
 			},
 			err: ErrInvalidPluginJSON,
 		},
+		{
+			name: "Plugin ID with a query string",
+			args: args{
+				data: JSONData{
+					ID:   "p?orgId=2&z=",
+					Type: TypeApp,
+				},
+			},
+			err: ErrInvalidPluginJSON,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -635,5 +645,14 @@ func Test_validatePluginJSON(t *testing.T) {
 				t.Errorf("validatePluginJSON() = %v, want %v", err, tt.err)
 			}
 		})
+	}
+}
+
+func TestIsValidPluginID(t *testing.T) {
+	for _, id := range []string{"grafana-plugin-id", "prometheus", "__expr__", "my.app", "Plugin ID"} {
+		require.True(t, IsValidPluginID(id), id)
+	}
+	for _, id := range []string{"", ".", "..", "p?orgId=2&z=", "p#x", "p/x", `p\x`, "p%3Fx", "p\nx"} {
+		require.False(t, IsValidPluginID(id), id)
 	}
 }

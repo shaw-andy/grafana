@@ -123,6 +123,22 @@ func TestIntegrationService_AddDataSource(t *testing.T) {
 		require.EqualError(t, err, "[datasource.urlInvalid] max length is 255")
 	})
 
+	t.Run("should fail if the datasource type is not a single path segment", func(t *testing.T) {
+		dsService := initDSService(t)
+		dsService.pluginStore = &pluginstore.FakePluginStore{}
+
+		for _, dsType := range []string{"p?orgId=2&z=", "p#x", "p/x", `p\x`, "p%3Fx", ".."} {
+			cmd := &datasources.AddDataSourceCommand{
+				OrgID: 1,
+				Name:  "test",
+				Type:  dsType,
+			}
+
+			_, err := dsService.AddDataSource(context.Background(), cmd)
+			require.ErrorIs(t, err, datasources.ErrDataSourceTypeInvalid, dsType)
+		}
+	})
+
 	t.Run("should fail if the datasource managed permissions fail", func(t *testing.T) {
 		dsService := initDSService(t)
 		enableRBACManagedPermissions(t, dsService.cfg)

@@ -199,10 +199,30 @@ func ReadPluginJSON(reader io.Reader) (JSONData, error) {
 }
 
 func validatePluginJSON(data JSONData) error {
-	if data.ID == "" || !data.Type.IsValid() {
+	if !IsValidPluginID(data.ID) || !data.Type.IsValid() {
 		return ErrInvalidPluginJSON
 	}
 	return nil
+}
+
+// IsValidPluginID reports whether id can be used as a single URL path segment.
+// Plugin IDs and data source types are interpolated into request paths such as
+// /api/plugins/{id}/settings, so characters that would end the segment or start a
+// query or fragment must be rejected.
+func IsValidPluginID(id string) bool {
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	for _, r := range id {
+		if r < ' ' || r == 0x7f {
+			return false
+		}
+		switch r {
+		case '/', '\\', '?', '#', '%':
+			return false
+		}
+	}
+	return true
 }
 
 func (d JSONData) DashboardIncludes() []*Includes {
