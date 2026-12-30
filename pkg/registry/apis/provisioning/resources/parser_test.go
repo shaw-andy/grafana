@@ -2,6 +2,7 @@ package resources
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -1032,5 +1033,47 @@ func TestParsedResource_Run(t *testing.T) {
 		require.Error(t, err)
 		mc.AssertNotCalled(t, "Create")
 		mc.AssertNotCalled(t, "Update")
+	})
+
+	otherRepoObj := managedGrafanaObj("my-dash", "default", map[string]any{
+		utils.AnnoKeyManagerIdentity: "other-repo",
+	})
+	unmanagedObj := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "my-dash", "namespace": "default"},
+	}}
+
+	for name, conflicting := range map[string]*unstructured.Unstructured{
+		"unmanaged":  unmanagedObj,
+		"other repo": otherRepoObj,
+	} {
+		t.Run("create AlreadyExists on "+name+" resource is not updated", func(t *testing.T) {
+			mc := &MockDynamicResourceInterface{}
+			mc.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, alreadyExistsErr)
+			mc.On("Get", mock.Anything, "my-dash", mock.Anything, mock.Anything).Return(conflicting, nil)
+
+			parsed := newParsedResource(mc, withDryRun())
+			err := parsed.Run(t.Context())
+
+			var unmanagedErr *ResourceUnmanagedConflictError
+			var ownershipErr *ResourceOwnershipConflictError
+			require.True(t, errors.As(err, &unmanagedErr) || errors.As(err, &ownershipErr), "unexpected error: %v", err)
+			require.Nil(t, parsed.Existing)
+			mc.AssertNotCalled(t, "Update")
+		})
+	}
+
+	t.Run("resource appearing before the update fetch is not updated when unmanaged", func(t *testing.T) {
+		mc := &MockDynamicResourceInterface{}
+		mc.On("Get", mock.Anything, "my-dash", mock.Anything, mock.Anything).Return(nil, notFoundErr).Once()
+		mc.On("Get", mock.Anything, "my-dash", mock.Anything, mock.Anything).Return(unmanagedObj, nil)
+
+		parsed := newParsedResource(mc)
+		err := parsed.Run(t.Context())
+
+		var unmanagedErr *ResourceUnmanagedConflictError
+		require.ErrorAs(t, err, &unmanagedErr)
+		mc.AssertNumberOfCalls(t, "Get", 2)
+		mc.AssertNotCalled(t, "Update")
+		mc.AssertNotCalled(t, "Create")
 	})
 }

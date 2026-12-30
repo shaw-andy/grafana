@@ -534,6 +534,12 @@ func (f *ParsedResource) Run(ctx context.Context) error {
 		existing, getErr := f.Client.Get(actionsCtx, f.Obj.GetName(), metav1.GetOptions{})
 		switch {
 		case getErr == nil:
+			// The object appeared after the ownership check above (e.g. between
+			// dry run and apply), so it must pass the same check before we update
+			// it. Carrying its RV below makes the update fail if it changes again.
+			if err := CheckResourceOwnership(ctx, existing, f.Obj.GetName(), requestingManager); err != nil {
+				return err
+			}
 			f.Existing = existing
 		case apierrors.IsNotFound(getErr):
 			// Expected when the resource doesn't exist yet; the update→create
