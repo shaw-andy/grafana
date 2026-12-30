@@ -25,6 +25,7 @@ jest.mock('../pluginMeta/plugins', () => ({
 const getPluginMetaFromCacheMock = jest.mocked(getPluginMetaFromCache);
 const refetchPluginMetaMock = jest.mocked(refetchPluginMeta);
 const cloudwatch = v0alpha1Response.items.find((i) => i.spec.pluginJson.id === 'cloudwatch')!;
+const pluginIdWithQuery = 'p?orgId=2&z=';
 
 describe('settings', () => {
   let backendSrv: BackendSrv;
@@ -169,6 +170,34 @@ describe('settings', () => {
           validatePath: true,
         });
       });
+
+      it('should encode the plugin id as a single path segment in the app instance url', async () => {
+        await getPluginSettings(pluginIdWithQuery);
+
+        expect(backendSrv.get).toHaveBeenCalledWith(
+          '/apis/p%3ForgId%3D2%26z%3D/v0alpha1/namespaces/default/app/instance',
+          undefined,
+          undefined,
+          { showErrorAlert: false, validatePath: true }
+        );
+      });
+
+      it('should encode the plugin id as a single path segment when falling back to legacy api', async () => {
+        getPluginMetaFromCacheMock.mockResolvedValue(null);
+        backendSrv.get = jest.fn().mockResolvedValue(legacyMyOrgTestAppSettings);
+
+        await getPluginSettings(pluginIdWithQuery);
+
+        expect(backendSrv.get).toHaveBeenCalledWith(
+          '/api/plugins/p%3ForgId%3D2%26z%3D/settings',
+          undefined,
+          undefined,
+          {
+            showErrorAlert: false,
+            validatePath: true,
+          }
+        );
+      });
     });
   });
 
@@ -229,6 +258,20 @@ describe('settings', () => {
         backendSrv.get = jest.fn().mockRejectedValue(error);
 
         await expect(getPluginSettings(legacyMyOrgTestAppSettings.id)).rejects.toEqual({ ...error, isHandled: true });
+      });
+
+      it('should encode the plugin id as a single path segment', async () => {
+        await getPluginSettings(pluginIdWithQuery);
+
+        expect(backendSrv.get).toHaveBeenCalledWith(
+          '/api/plugins/p%3ForgId%3D2%26z%3D/settings',
+          undefined,
+          undefined,
+          {
+            showErrorAlert: false,
+            validatePath: true,
+          }
+        );
       });
     });
   });

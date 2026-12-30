@@ -16,7 +16,7 @@ export function getLegacySettings(pluginId: string, showErrorAlert?: boolean): P
   logPluginSettingsDebug('PluginSettings: getting legacy plugin settings', { pluginId });
 
   return getBackendSrv()
-    .get(`/api/plugins/${pluginId}/settings`, undefined, undefined, options)
+    .get(`/api/plugins/${encodeURIComponent(pluginId)}/settings`, undefined, undefined, options)
     .catch((err) => {
       // User does not have access to plugin
       if (isAuthError(err)) {
@@ -35,7 +35,7 @@ export function getAppPluginSettings(pluginId: string, showErrorAlert?: boolean)
 
   return getBackendSrv()
     .get<v0alpha1Settings>(
-      `/apis/${pluginId}/${getApiVersion()}/namespaces/${getNamespace()}/app/instance`,
+      `/apis/${encodeURIComponent(pluginId)}/${getApiVersion()}/namespaces/${getNamespace()}/app/instance`,
       undefined,
       undefined,
       options
