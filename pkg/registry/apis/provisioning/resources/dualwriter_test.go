@@ -262,6 +262,90 @@ func newSyncEnabledConfig(name string) *provisioning.Repository {
 	}
 }
 
+// TestDualReadWriter_CreateConflictRechecksOwnership covers a dashboard name that
+// is missing during the dry run but exists by the time the save or move is applied
+// to Grafana: the apply must not take over a resource the repository does not own.
+func TestDualReadWriter_CreateConflictRechecksOwnership(t *testing.T) {
+	unmanaged := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "dashboard.grafana.app/v1",
+		"kind":       "Dashboard",
+		"metadata":   map[string]any{"name": "my-dash", "namespace": "default"},
+	}}
+	isDryRun := func(opts metav1.CreateOptions) bool { return len(opts.DryRun) > 0 }
+
+	// newDestination returns a dashboard parsed at path whose name is missing on
+	// the first lookup and resolves to an unmanaged dashboard afterwards.
+	newDestination := func(path string) (*ParsedResource, *MockDynamicResourceInterface) {
+		mc := &MockDynamicResourceInterface{}
+		mc.On("Get", mock.Anything, "my-dash", mock.Anything, mock.Anything).
+			Return(nil, apierrors.NewNotFound(schema.GroupResource{Resource: "dashboards"}, "my-dash")).Once()
+		mc.On("Get", mock.Anything, "my-dash", mock.Anything, mock.Anything).Return(unmanaged, nil)
+		mc.On("Create", mock.Anything, mock.Anything, mock.MatchedBy(isDryRun), mock.Anything).
+			Return(&unstructured.Unstructured{}, nil)
+		mc.On("Create", mock.Anything, mock.Anything, mock.MatchedBy(func(opts metav1.CreateOptions) bool { return !isDryRun(opts) }), mock.Anything).
+			Return(nil, apierrors.NewAlreadyExists(schema.GroupResource{Resource: "dashboards"}, "my-dash"))
+
+		parsed := newParsedResource(mc)
+		parsed.Info = &repository.FileInfo{Path: path}
+		return parsed, mc
+	}
+
+	t.Run("create", func(t *testing.T) {
+		parsed, mc := newDestination("team/dash.json")
+
+		rw := repository.NewMockReaderWriter(t)
+		rw.On("Config").Return(newSyncEnabledConfig(testRepoName))
+		rw.On("Create", mock.Anything, "team/dash.json", "", mock.Anything, "save").Return(nil)
+		rw.On("Read", mock.Anything, "team/dash.json", "").Return(&repository.FileInfo{Path: "team/dash.json", Hash: "abc"}, nil)
+
+		parser := NewMockParser(t)
+		parser.On("Parse", mock.Anything, mock.Anything).Return(parsed, nil)
+
+		dw := NewDualReadWriter(rw, parser, NewFolderManager(rw, nil, NewEmptyFolderTree(), FolderKind), stubAuthorizer{}, false)
+		_, err := dw.CreateResource(context.Background(), DualWriteOptions{
+			Path:    "team/dash.json",
+			Message: "save",
+			Data:    []byte(`{}`),
+		})
+
+		var unmanagedErr *ResourceUnmanagedConflictError
+		require.ErrorAs(t, err, &unmanagedErr)
+		mc.AssertNotCalled(t, "Update")
+	})
+
+	t.Run("move", func(t *testing.T) {
+		parsed, mc := newDestination("new/dash.json")
+
+		sourceClient := &MockDynamicResourceInterface{}
+		sourceClient.On("Delete", mock.Anything, "source-dash", mock.Anything, mock.Anything).Return(nil)
+		source := newParsedResource(sourceClient)
+		source.Obj.SetName("source-dash")
+		source.Info = &repository.FileInfo{Path: "old/dash.json"}
+
+		rw := repository.NewMockReaderWriter(t)
+		rw.On("Config").Return(newSyncEnabledConfig(testRepoName))
+		rw.On("Read", mock.Anything, "old/dash.json", "").Return(&repository.FileInfo{Path: "old/dash.json", Data: []byte(`{}`)}, nil)
+		rw.On("Delete", mock.Anything, "old/dash.json", "", "move").Return(nil)
+		rw.On("Create", mock.Anything, "new/dash.json", "", mock.Anything, "move").Return(nil)
+
+		parser := NewMockParser(t)
+		parser.On("Parse", mock.Anything, mock.MatchedBy(func(info *repository.FileInfo) bool { return info.Path == "old/dash.json" })).Return(source, nil)
+		parser.On("Parse", mock.Anything, mock.MatchedBy(func(info *repository.FileInfo) bool { return info.Path == "new/dash.json" })).Return(parsed, nil)
+
+		dw := NewDualReadWriter(rw, parser, NewFolderManager(rw, nil, NewEmptyFolderTree(), FolderKind), stubAuthorizer{}, false)
+		_, err := dw.MoveResource(context.Background(), DualWriteOptions{
+			OriginalPath: "old/dash.json",
+			Path:         "new/dash.json",
+			Message:      "move",
+			Data:         []byte(`{}`),
+		})
+
+		var unmanagedErr *ResourceUnmanagedConflictError
+		require.ErrorAs(t, err, &unmanagedErr)
+		mc.AssertNotCalled(t, "Update")
+	})
+}
+
 // TestEnsureFolderPathExist_UsesStableUID verifies that EnsureFolderPathExist uses
 // the stable UID from _folder.json instead of the hash-derived UID when the file exists.
 func TestEnsureFolderPathExist_UsesStableUID(t *testing.T) {
