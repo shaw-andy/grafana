@@ -7,7 +7,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"filippo.io/age"
 	"github.com/stretchr/testify/assert"
@@ -16,10 +20,12 @@ import (
 	"github.com/grafana/grafana/pkg/infra/kvstore"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
+	contextmodel "github.com/grafana/grafana/pkg/services/contexthandler/model"
 	"github.com/grafana/grafana/pkg/services/supportbundles"
 	"github.com/grafana/grafana/pkg/services/supportbundles/bundleregistry"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/setting"
+	"github.com/grafana/grafana/pkg/web"
 )
 
 const (
@@ -131,6 +137,94 @@ func TestService_bundleEncryptDecryptMultipleRecipients(t *testing.T) {
 	assert.NotZero(t, len(tarBytes2))
 
 	confirmFilesInTar(t, tarBytes2)
+}
+
+func TestService_runRemovesExpiredBundlesUntilStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Service{
+			enabled: true,
+			log:     log.New("test"),
+			store:   newStore(kvstore.NewFakeKVStore()),
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- s.Run(ctx) }()
+
+		// Let the startup cleanup and the first scheduled cleanup run.
+		time.Sleep(cleanUpInterval)
+		synctest.Wait()
+
+		created, err := s.store.Create(ctx, &user.SignedInUser{UserID: 1, Login: "bob"})
+		require.NoError(t, err)
+		require.NoError(t, s.store.Update(ctx, created.UID, supportbundles.StateComplete, []byte("archive")))
+
+		time.Sleep(time.Until(time.Unix(created.ExpiresAt, 0)) + cleanUpInterval)
+		synctest.Wait()
+
+		_, err = s.store.Get(ctx, created.UID)
+		require.Error(t, err, "expired bundle should be removed from the store")
+
+		select {
+		case <-done:
+			t.Fatal("cleanup loop exited before the service was stopped")
+		default:
+		}
+
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
+func TestService_expiredBundleIsNotReadable(t *testing.T) {
+	ctx := context.Background()
+	usr := &user.SignedInUser{UserID: 1, Login: "bob", IsGrafanaAdmin: true}
+	st := newStore(kvstore.NewFakeKVStore())
+	s := &Service{
+		log:   log.New("test"),
+		store: st,
+	}
+
+	expired, err := s.store.Create(ctx, usr)
+	require.NoError(t, err)
+	require.NoError(t, s.store.Update(ctx, expired.UID, supportbundles.StateComplete, []byte("expired-archive")))
+	stored, err := s.store.Get(ctx, expired.UID)
+	require.NoError(t, err)
+	stored.ExpiresAt = time.Now().Add(-time.Minute).Unix()
+	require.NoError(t, st.set(ctx, stored))
+
+	current, err := s.store.Create(ctx, usr)
+	require.NoError(t, err)
+	require.NoError(t, s.store.Update(ctx, current.UID, supportbundles.StateComplete, []byte("current-archive")))
+
+	_, err = s.get(ctx, expired.UID)
+	require.ErrorIs(t, err, errBundleExpired)
+
+	bundles, err := s.list(ctx)
+	require.NoError(t, err)
+	require.Len(t, bundles, 1)
+	require.Equal(t, current.UID, bundles[0].UID)
+
+	resp := s.handleDownload(newDownloadRequest(expired.UID, usr))
+	require.NotEqual(t, http.StatusOK, resp.Status())
+	require.NotContains(t, string(resp.Body()), "expired-archive")
+
+	resp = s.handleDownload(newDownloadRequest(current.UID, usr))
+	require.Equal(t, http.StatusOK, resp.Status())
+	require.Equal(t, "current-archive", string(resp.Body()))
+}
+
+func newDownloadRequest(uid string, usr *user.SignedInUser) *contextmodel.ReqContext {
+	req := web.SetURLParams(httptest.NewRequest(http.MethodGet, rootUrl+"/"+uid, nil), map[string]string{":uid": uid})
+	return &contextmodel.ReqContext{
+		Context: &web.Context{
+			Req:  req,
+			Resp: web.NewResponseWriter(http.MethodGet, httptest.NewRecorder()),
+		},
+		SignedInUser: usr,
+		IsSignedIn:   true,
+		Logger:       log.NewNopLogger(),
+	}
 }
 
 func decryptTar(t *testing.T, tarBytes []byte, privateKey string) []byte {
