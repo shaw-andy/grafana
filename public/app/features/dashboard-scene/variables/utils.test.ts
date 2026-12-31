@@ -3,6 +3,7 @@ import { type Dashboard } from '@grafana/schema';
 import { variableAdapters } from 'app/features/variables/adapters';
 import { createCustomVariableAdapter } from 'app/features/variables/custom/adapter';
 import { createDataSourceVariableAdapter } from 'app/features/variables/datasource/adapter';
+import { MAX_USAGE_TREE_NODES } from 'app/features/variables/inspect/utils';
 import { createQueryVariableAdapter } from 'app/features/variables/query/adapter';
 
 import {
@@ -10,6 +11,7 @@ import {
   getVariableName,
   createDependencyNodes,
   createUsagesNetwork,
+  getVariableUsages,
   transformUsagesToNetwork,
 } from './utils';
 
@@ -147,6 +149,54 @@ describe('transformUsagesToNetwork', () => {
     expect(network).toHaveLength(2);
     expect(network[0].nodes).toContainEqual({ id: 'dashboard', label: 'dashboard' });
     expect(network[0].edges).toHaveLength(2);
+  });
+});
+
+function nestedReference(depth: number): unknown {
+  let value: unknown = '$query0';
+  for (let index = 0; index < depth; index++) {
+    value = { level: value };
+  }
+  return value;
+}
+
+describe('usage tree limits', () => {
+  const variable = new TestVariable({ name: 'query0', query: 'A.*', value: '', text: '', options: [] });
+
+  it('counts each leaf of a small usage tree', () => {
+    const count = getVariableUsages('query0', [
+      { variable, tree: { title: '$query0', description: 'uses $query0', nested: { expr: '$query0' } } },
+    ]);
+
+    expect(count).toBe(3);
+  });
+
+  it('counts leaves of a deeply nested usage tree without exhausting the call stack', () => {
+    const count = getVariableUsages('query0', [{ variable, tree: nestedReference(10000) }]);
+
+    expect(Number.isFinite(count)).toBe(true);
+    expect(count).toBeGreaterThanOrEqual(0);
+  });
+
+  it('builds a usage network for a deeply nested tree without exhausting the call stack', () => {
+    const network = transformUsagesToNetwork([{ variable, tree: nestedReference(10000) }]);
+
+    expect(network).toHaveLength(1);
+    expect(network[0].nodes[0]).toEqual({ id: 'dashboard', label: 'dashboard' });
+    expect(network[0].nodes.length).toBeGreaterThan(0);
+    expect(network[0].edges.length).toBeLessThan(network[0].nodes.length);
+  });
+
+  it('caps the usage network and leaf count for a very wide tree', () => {
+    const tree: Record<string, string> = {};
+    for (let index = 0; index < MAX_USAGE_TREE_NODES + 100; index++) {
+      tree[`field${index}`] = '$query0';
+    }
+
+    const network = transformUsagesToNetwork([{ variable, tree }]);
+
+    expect(network[0].nodes).toHaveLength(MAX_USAGE_TREE_NODES);
+    expect(getVariableUsages('query0', [{ variable, tree }])).toBe(MAX_USAGE_TREE_NODES);
   });
 });
 

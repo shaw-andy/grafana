@@ -122,64 +122,85 @@ const validVariableNames: Record<string, RegExp[]> = {
   query: [/^timeFilter$/],
 };
 
-export const getPropsWithVariable = (variableId: string, parent: { key: string; value: any }, result: any) => {
-  const stringValues = Object.keys(parent.value).reduce<Record<string, string>>((all, key) => {
-    const value = parent.value[key];
-    if (!value || typeof value !== 'string') {
-      return all;
-    }
+// Dashboard models are user-supplied, so walks over them and over the usage trees built from them are
+// bounded to keep the variables settings page responsive. Past these limits results are partial.
+export const MAX_USAGE_WALK_DEPTH = 64;
+export const MAX_USAGE_WALK_NODES = 500_000;
+export const MAX_USAGE_TREE_NODES = 10_000;
 
-    const isValidName = validVariableNames[key]
-      ? validVariableNames[key].find((regex: RegExp) => regex.test(variableId))
-      : undefined;
+export interface UsageWalkBudget {
+  remaining: number;
+}
 
-    let hasVariable = containsVariable(value, variableId);
-    if (key === 'repeat' && value === variableId) {
-      // repeat stores value without variable format
-      hasVariable = true;
-    }
+export const createUsageWalkBudget = (): UsageWalkBudget => ({ remaining: MAX_USAGE_WALK_NODES });
 
-    if (!isValidName && hasVariable) {
-      all = {
-        ...all,
-        [key]: value,
-      };
-    }
+/**
+ * Returns the parts of `parent.value` that reference `variableId`. Pass the same `budget` to every call
+ * made for one dashboard so the total work stays bounded regardless of the number of variables.
+ */
+export const getPropsWithVariable = (
+  variableId: string,
+  parent: { key: string; value: any },
+  result: any,
+  budget: UsageWalkBudget = createUsageWalkBudget()
+) => {
+  const props = collectPropsWithVariable(variableId, parent, budget, 0);
 
-    return all;
-  }, {});
-
-  const objectValues = Object.keys(parent.value).reduce<Record<string, object>>((all, key) => {
-    const value = parent.value[key];
-    if (value && typeof value === 'object' && Object.keys(value).length) {
-      let id = value.title || value.name || value.id || key;
-      if (Array.isArray(parent.value) && parent.key === 'panels') {
-        id = `${id}[${value.id}]`;
-      }
-
-      const newResult = getPropsWithVariable(variableId, { key, value }, {});
-
-      if (Object.keys(newResult).length) {
-        all = {
-          ...all,
-          [id]: newResult,
-        };
-      }
-    }
-
-    return all;
-  }, {});
-
-  if (Object.keys(stringValues).length || Object.keys(objectValues).length) {
-    result = {
-      ...result,
-      ...stringValues,
-      ...objectValues,
-    };
+  if (Object.keys(props).length) {
+    return { ...result, ...props };
   }
 
   return result;
 };
+
+function collectPropsWithVariable(
+  variableId: string,
+  parent: { key: string; value: object },
+  budget: UsageWalkBudget,
+  depth: number
+): Record<string, unknown> {
+  const stringValues: Record<string, string> = Object.create(null);
+  const objectValues: Record<string, object> = Object.create(null);
+
+  for (const [key, value] of Object.entries(parent.value)) {
+    if (budget.remaining <= 0) {
+      break;
+    }
+    budget.remaining--;
+
+    if (value && typeof value === 'string') {
+      const isValidName = Object.prototype.hasOwnProperty.call(validVariableNames, key)
+        ? validVariableNames[key].find((regex: RegExp) => regex.test(variableId))
+        : undefined;
+
+      let hasVariable = containsVariable(value, variableId);
+      if (key === 'repeat' && value === variableId) {
+        // repeat stores value without variable format
+        hasVariable = true;
+      }
+
+      if (!isValidName && hasVariable) {
+        stringValues[key] = value;
+      }
+      continue;
+    }
+
+    if (value && typeof value === 'object' && depth < MAX_USAGE_WALK_DEPTH) {
+      const newResult = collectPropsWithVariable(variableId, { key, value }, budget, depth + 1);
+
+      if (Object.keys(newResult).length) {
+        let id = value.title || value.name || value.id || key;
+        if (Array.isArray(parent.value) && parent.key === 'panels') {
+          id = `${id}[${value.id}]`;
+        }
+
+        objectValues[id] = newResult;
+      }
+    }
+  }
+
+  return { ...stringValues, ...objectValues };
+}
 
 export const createUsagesNetwork = (
   variables: BaseVariableModel[],
@@ -192,10 +213,11 @@ export const createUsagesNetwork = (
   const unUsed: BaseVariableModel[] = [];
   let usages: VariableUsageTree[] = [];
   const model = dashboard.getSaveModelCloneOld();
+  const budget = createUsageWalkBudget();
 
   for (const variable of variables) {
     const variableId = variable.id;
-    const props = getPropsWithVariable(variableId, { key: 'model', value: model }, {});
+    const props = getPropsWithVariable(variableId, { key: 'model', value: model }, {}, budget);
     if (!Object.keys(props).length && !isAdHoc(variable)) {
       unUsed.push(variable);
     }
@@ -234,8 +256,9 @@ function createUnknownsNetwork(variables: BaseVariableModel[], dashboard: Dashbo
   const model = dashboard.getSaveModelCloneOld();
 
   const unknownVariables = getUnknownVariableStrings(variables, model);
+  const budget = createUsageWalkBudget();
   for (const unknownVariable of unknownVariables) {
-    const props = getPropsWithVariable(unknownVariable, { key: 'model', value: model }, {});
+    const props = getPropsWithVariable(unknownVariable, { key: 'model', value: model }, {}, budget);
     if (Object.keys(props).length) {
       const variable = { id: unknownVariable, name: unknownVariable } as unknown as BaseVariableModel;
       unknown.push({ variable, tree: props });
@@ -282,9 +305,17 @@ export function getDependentPanels(variables: string[], panelsByVarUsage: Record
   return new Set(thePanels);
 }
 
-export const traverseTree = (usage: UsagesToNetwork, parent: { id: string; value: any }): UsagesToNetwork => {
+export const traverseTree = (
+  usage: UsagesToNetwork,
+  parent: { id: string; value: any },
+  depth = 0
+): UsagesToNetwork => {
   const { id, value } = parent;
   const { nodes, edges } = usage;
+
+  if (nodes.length >= MAX_USAGE_TREE_NODES) {
+    return usage;
+  }
 
   if (value && typeof value === 'string') {
     const leafId = `${parent.id}-${value}`;
@@ -294,13 +325,16 @@ export const traverseTree = (usage: UsagesToNetwork, parent: { id: string; value
     return usage;
   }
 
-  if (value && typeof value === 'object') {
+  if (value && typeof value === 'object' && depth < MAX_USAGE_WALK_DEPTH) {
     const keys = Object.keys(value);
     for (const key of keys) {
+      if (nodes.length >= MAX_USAGE_TREE_NODES) {
+        break;
+      }
       const leafId = `${parent.id}-${key}`;
       nodes.push({ id: leafId, label: key });
       edges.push({ from: leafId, to: id });
-      usage = traverseTree(usage, { id: leafId, value: value[key] });
+      usage = traverseTree(usage, { id: leafId, value: value[key] }, depth + 1);
     }
 
     return usage;
@@ -328,16 +362,27 @@ export const transformUsagesToNetwork = (usages: VariableUsageTree[]): UsagesToN
   return results;
 };
 
-const countLeaves = (object: object): number => {
-  const total = Object.values(object).reduce<number>((count, value) => {
-    if (typeof value === 'object') {
-      return count + countLeaves(value);
+export const countLeaves = (
+  object: object,
+  budget: UsageWalkBudget = { remaining: MAX_USAGE_TREE_NODES },
+  depth = 0
+): number => {
+  let count = 0;
+
+  for (const value of Object.values(object)) {
+    if (budget.remaining <= 0) {
+      break;
     }
+    budget.remaining--;
 
-    return count + 1;
-  }, 0);
+    if (typeof value !== 'object') {
+      count++;
+    } else if (value && depth < MAX_USAGE_WALK_DEPTH) {
+      count += countLeaves(value, budget, depth + 1);
+    }
+  }
 
-  return total;
+  return count;
 };
 
 export const getVariableUsages = (variableId: string, usages: VariableUsageTree[]): number => {

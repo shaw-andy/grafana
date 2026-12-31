@@ -13,6 +13,7 @@ import {
   getPanelVars,
   getPropsWithVariable,
   getVariableName,
+  MAX_USAGE_WALK_DEPTH,
 } from './utils';
 
 describe('getPropsWithVariable', () => {
@@ -1989,3 +1990,76 @@ const dashWithAllVariables = {
   version: 6,
   weekStart: '',
 } as unknown as DashboardModel;
+
+function optionsWithVariableReferences(fieldCount: number, variableId: string): Record<string, string> {
+  const options: Record<string, string> = {};
+  for (let index = 0; index < fieldCount; index++) {
+    options[`field${index}`] = `$${variableId}`;
+  }
+  return options;
+}
+
+function nestedVariableReference(depth: number, variableId: string): unknown {
+  let value: unknown = `$${variableId}`;
+  for (let index = 0; index < depth; index++) {
+    value = { level: value };
+  }
+  return value;
+}
+
+describe('getPropsWithVariable limits', () => {
+  const variableId = 'query0';
+
+  it('reports every matching field of a wide options map', () => {
+    const started = performance.now();
+    const result = getPropsWithVariable(
+      variableId,
+      { key: 'model', value: { options: optionsWithVariableReferences(8000, variableId) } },
+      {}
+    );
+    const elapsed = performance.now() - started;
+
+    expect(Object.keys(result.options)).toHaveLength(8000);
+    expect(result.options.field7999).toBe('$query0');
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  it('stops walking once the shared budget is spent', () => {
+    const budget = { remaining: 3 };
+    const model = { key: 'model', value: optionsWithVariableReferences(10, variableId) };
+
+    expect(getPropsWithVariable(variableId, model, {}, budget)).toEqual({
+      field0: '$query0',
+      field1: '$query0',
+      field2: '$query0',
+    });
+    expect(budget.remaining).toBe(0);
+    expect(getPropsWithVariable(variableId, model, {}, budget)).toEqual({});
+  });
+
+  it('reports references nested within the depth limit', () => {
+    const result = getPropsWithVariable(
+      variableId,
+      { key: 'model', value: nestedVariableReference(MAX_USAGE_WALK_DEPTH, variableId) },
+      {}
+    );
+
+    expect(JSON.stringify(result)).toContain('$query0');
+  });
+
+  it('skips references nested deeper than the depth limit without exhausting the call stack', () => {
+    const result = getPropsWithVariable(
+      variableId,
+      { key: 'model', value: { options: nestedVariableReference(10000, variableId) } },
+      {}
+    );
+
+    expect(result).toEqual({});
+  });
+
+  it('treats inherited object property names as regular keys', () => {
+    const result = getPropsWithVariable(variableId, { key: 'model', value: { constructor: '$query0' } }, {});
+
+    expect(result).toEqual({ constructor: '$query0' });
+  });
+});
