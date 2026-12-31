@@ -2,6 +2,7 @@ package supportbundlesimpl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -26,6 +27,8 @@ const (
 	cleanUpInterval       = 24 * time.Hour
 	bundleCreationTimeout = 20 * time.Minute
 )
+
+var errBundleExpired = errors.New("support bundle has expired")
 
 type Service struct {
 	accessControl  ac.AccessControl
@@ -104,13 +107,14 @@ func (s *Service) Run(ctx context.Context) error {
 	ticker := time.NewTicker(cleanUpInterval)
 	defer ticker.Stop()
 	s.cleanup(ctx)
-	select {
-	case <-ticker.C:
-		s.cleanup(ctx)
-	case <-ctx.Done():
-		break
+	for {
+		select {
+		case <-ticker.C:
+			s.cleanup(ctx)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	return ctx.Err()
 }
 
 func (s *Service) create(ctx context.Context, collectors []string, usr identity.Requester) (*supportbundles.Bundle, error) {
@@ -134,12 +138,37 @@ func (s *Service) create(ctx context.Context, collectors []string, usr identity.
 	return bundle, nil
 }
 
+// get and list hide expired bundles so they stay unreadable even if a cleanup
+// pass has not removed them from the store yet.
 func (s *Service) get(ctx context.Context, uid string) (*supportbundles.Bundle, error) {
-	return s.store.Get(ctx, uid)
+	bundle, err := s.store.Get(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	if isExpired(bundle, time.Now()) {
+		return nil, errBundleExpired
+	}
+	return bundle, nil
 }
 
 func (s *Service) list(ctx context.Context) ([]supportbundles.Bundle, error) {
-	return s.store.List()
+	bundles, err := s.store.List()
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	res := make([]supportbundles.Bundle, 0, len(bundles))
+	for _, b := range bundles {
+		if !isExpired(&b, now) {
+			res = append(res, b)
+		}
+	}
+	return res, nil
+}
+
+func isExpired(b *supportbundles.Bundle, now time.Time) bool {
+	return now.Unix() >= b.ExpiresAt
 }
 
 func (s *Service) remove(ctx context.Context, uid string) error {
@@ -159,18 +188,21 @@ func (s *Service) remove(ctx context.Context, uid string) error {
 }
 
 func (s *Service) cleanup(ctx context.Context) {
-	bundles, err := s.list(ctx)
+	bundles, err := s.store.List()
 	if err != nil {
 		s.log.Error("Failed to list bundles to clean up", "error", err)
+		return
 	}
 
-	if err == nil {
-		for _, b := range bundles {
-			if time.Now().Unix() >= b.ExpiresAt {
-				if err := s.remove(ctx, b.UID); err != nil {
-					s.log.Error("Failed to cleanup bundle", "error", err)
-				}
-			}
+	now := time.Now()
+	for _, b := range bundles {
+		if !isExpired(&b, now) {
+			continue
+		}
+		// Expired bundles are removed regardless of state: a bundle still pending
+		// past its expiry outlived bundleCreationTimeout and will never complete.
+		if err := s.store.Remove(ctx, b.UID); err != nil {
+			s.log.Error("Failed to cleanup bundle", "uid", b.UID, "error", err)
 		}
 	}
 }
