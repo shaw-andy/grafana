@@ -3,6 +3,7 @@ package resourcepermissions
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -20,16 +21,21 @@ import (
 	"github.com/grafana/grafana/pkg/api/routing"
 	grafanarest "github.com/grafana/grafana/pkg/apiserver/rest"
 	"github.com/grafana/grafana/pkg/infra/db"
+	"github.com/grafana/grafana/pkg/infra/localcache"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/plugins"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
 	"github.com/grafana/grafana/pkg/services/accesscontrol/acimpl"
 	"github.com/grafana/grafana/pkg/services/accesscontrol/actest"
+	"github.com/grafana/grafana/pkg/services/accesscontrol/database"
+	"github.com/grafana/grafana/pkg/services/accesscontrol/permreg"
 	"github.com/grafana/grafana/pkg/services/contexthandler/ctxkey"
+	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/licensing/licensingtest"
 	"github.com/grafana/grafana/pkg/services/notebooks"
+	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/org/orgimpl"
 	"github.com/grafana/grafana/pkg/services/quota/quotatest"
 	"github.com/grafana/grafana/pkg/services/serviceaccounts"
@@ -843,6 +849,85 @@ func TestIsActionSetEnabledResource_Notebook(t *testing.T) {
 		assert.True(t, isActionSetEnabledResource(notebooks.ScopeNotebooksRoot+":edit"))
 		assert.True(t, isActionSetEnabledResource(notebooks.ScopeNotebooksRoot+":admin"))
 	})
+}
+
+func TestIntegrationService_DeleteResourcePermissionsInvalidatesPermissionCache(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	const orgID, uid = int64(1), "reused-uid"
+	scope := dashboards.ScopeDashboardsProvider.GetResourceScopeUID(uid)
+	opts := Options{
+		Resource:          dashboards.ScopeDashboardsRoot,
+		ResourceAttribute: "uid",
+		Assignments:       Assignments{Users: true, Teams: true, BuiltInRoles: true},
+		PermissionsToActions: map[string][]string{
+			"View": {dashboards.ActionDashboardsRead},
+			"Edit": {dashboards.ActionDashboardsRead, dashboards.ActionDashboardsWrite},
+		},
+	}
+
+	deletions := map[string]func(t *testing.T, service *Service){
+		"service": func(t *testing.T, service *Service) {
+			require.NoError(t, service.DeleteResourcePermissions(context.Background(), orgID, uid))
+		},
+		"store": func(t *testing.T, service *Service) {
+			require.NoError(t, service.store.DeleteResourcePermissions(context.Background(), orgID, &DeleteResourcePermissionsCmd{
+				Resource: dashboards.ScopeDashboardsRoot, ResourceAttribute: "uid", ResourceID: uid,
+			}))
+		},
+		"session helper": func(t *testing.T, service *Service) {
+			require.NoError(t, service.sqlStore.WithTransactionalDbSession(context.Background(), func(sess *db.Session) error {
+				return DeleteScopePermissions(sess, orgID, scope)
+			}))
+		},
+	}
+
+	for name, deleteFn := range deletions {
+		t.Run(name, func(t *testing.T) {
+			service, userSvc, teamSvc := setupTestEnvironment(t, opts)
+			cfg := setting.NewCfg()
+			cfg.RBAC.PermissionCache = true
+			acSvc := acimpl.ProvideOSSService(cfg, database.ProvideService(service.sqlStore), service.actionSetSvc,
+				localcache.ProvideService(), featuremgmt.WithFeatures(), tracing.InitializeTracerForTest(),
+				service.sqlStore, permreg.ProvidePermissionRegistry(), nil)
+
+			grantee, err := userSvc.Create(context.Background(), &user.CreateUserCommand{Login: "grantee", OrgID: orgID})
+			require.NoError(t, err)
+			member, err := userSvc.Create(context.Background(), &user.CreateUserCommand{Login: "member", OrgID: orgID})
+			require.NoError(t, err)
+			editor, err := userSvc.Create(context.Background(), &user.CreateUserCommand{Login: "editor", OrgID: orgID})
+			require.NoError(t, err)
+			grantedTeam, err := teamSvc.CreateTeam(context.Background(), &team.CreateTeamCommand{Name: "granted", Email: "granted@example.com", OrgID: orgID})
+			require.NoError(t, err)
+
+			_, err = service.SetUserPermission(context.Background(), orgID, accesscontrol.User{ID: grantee.ID}, uid, "Edit")
+			require.NoError(t, err)
+			_, err = service.SetTeamPermission(context.Background(), orgID, grantedTeam.ID, uid, "Edit")
+			require.NoError(t, err)
+			_, err = service.SetBuiltInRolePermission(context.Background(), orgID, string(org.RoleEditor), uid, "Edit")
+			require.NoError(t, err)
+
+			users := []*user.SignedInUser{
+				{UserID: grantee.ID, OrgID: orgID, OrgRole: org.RoleViewer},
+				{UserID: member.ID, OrgID: orgID, OrgRole: org.RoleViewer, TeamIDs: []int64{grantedTeam.ID}},
+				{UserID: editor.ID, OrgID: orgID, OrgRole: org.RoleEditor},
+			}
+			canWrite := func(t *testing.T, u *user.SignedInUser) bool {
+				permissions, err := acSvc.GetUserPermissions(context.Background(), u, accesscontrol.Options{})
+				require.NoError(t, err)
+				return slices.Contains(accesscontrol.GroupScopesByActionContext(context.Background(), permissions)[dashboards.ActionDashboardsWrite], scope)
+			}
+			for _, u := range users {
+				require.True(t, canWrite(t, u), "user %d should be granted before the delete", u.UserID)
+			}
+
+			deleteFn(t, service)
+
+			for _, u := range users {
+				require.False(t, canWrite(t, u), "user %d must not keep the deleted grant", u.UserID)
+			}
+		})
+	}
 }
 
 func setupTestEnvironment(t *testing.T, ops Options) (*Service, user.Service, team.Service) {

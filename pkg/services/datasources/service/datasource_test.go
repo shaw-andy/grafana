@@ -893,6 +893,28 @@ func TestIntegrationService_DeleteDataSource(t *testing.T) {
 
 		permissionSvc.AssertExpectations(t)
 	})
+
+	t.Run("should invalidate the org permission cache after the delete commits", func(t *testing.T) {
+		sqlStore := db.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
+		secretsService := secretsmng.SetupTestService(t, fakes.NewFakeSecretsStore())
+		secretsStore := secretskvs.NewSQLSecretsKVStore(sqlStore, secretsService, log.New("test.logger"))
+		const orgID = 3101
+
+		var generationInTransaction uint64
+		permissionSvc := acmock.NewMockedPermissionsService()
+		permissionSvc.On("DeleteResourcePermissions", mock.Anything, int64(orgID), "ds-uid").Run(func(mock.Arguments) {
+			generationInTransaction = accesscontrol.PermissionCacheGeneration(orgID)
+		}).Return(nil).Once()
+		features := featuremgmt.WithFeatures()
+		dsService, err := ProvideService(sqlStore, secretsService, secretsStore, &setting.Cfg{}, features, acmock.New(), permissionSvc, quotatest.New(false, nil), &pluginstore.FakePluginStore{}, &pluginfakes.FakePluginClient{}, nil, ProvideDataSourceRetriever(sqlStore, features))
+		require.NoError(t, err)
+
+		err = dsService.DeleteDataSource(context.Background(), &datasources.DeleteDataSourceCommand{UID: "ds-uid", OrgID: orgID})
+		require.NoError(t, err)
+
+		permissionSvc.AssertExpectations(t)
+		require.Greater(t, accesscontrol.PermissionCacheGeneration(orgID), generationInTransaction)
+	})
 }
 
 func TestService_NameScopeResolver(t *testing.T) {

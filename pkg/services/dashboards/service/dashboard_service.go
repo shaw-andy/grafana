@@ -40,6 +40,7 @@ import (
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/registry"
 	"github.com/grafana/grafana/pkg/services/accesscontrol"
+	"github.com/grafana/grafana/pkg/services/accesscontrol/resourcepermissions"
 	"github.com/grafana/grafana/pkg/services/apiserver/endpoints/request"
 	"github.com/grafana/grafana/pkg/services/dashboards"
 	"github.com/grafana/grafana/pkg/services/dashboards/dashboardaccess"
@@ -2463,7 +2464,7 @@ func (dr *DashboardServiceImpl) cleanupAfterDelete(ctx context.Context, orgID in
 		)
 	}
 
-	return dr.sqlStore.WithTransactionalDbSession(ctx, func(sess *db.Session) error {
+	err := dr.sqlStore.WithTransactionalDbSession(ctx, func(sess *db.Session) error {
 		for _, stmnt := range sqlStatements {
 			_, err := sess.Exec(append([]any{stmnt.SQL}, stmnt.args...)...)
 			if err != nil {
@@ -2471,22 +2472,9 @@ func (dr *DashboardServiceImpl) cleanupAfterDelete(ctx context.Context, orgID in
 			}
 		}
 
-		return dr.deleteResourcePermissions(sess, orgID, accesscontrol.GetResourceScopeUID("dashboards", uid))
+		// FIXME: Remove me and handle nested deletions in the service with the DashboardPermissionsService
+		return resourcepermissions.DeleteScopePermissions(sess, orgID, accesscontrol.GetResourceScopeUID("dashboards", uid))
 	})
-}
-
-// FIXME: Remove me and handle nested deletions in the service with the DashboardPermissionsService
-func (dr *DashboardServiceImpl) deleteResourcePermissions(sess *db.Session, orgID int64, resourceScope string) error {
-	var permissionIDs []int64
-	err := sess.SQL("SELECT permission.id FROM permission INNER JOIN role ON permission.role_id = role.id WHERE permission.scope = ? AND role.org_id = ?", resourceScope, orgID).Find(&permissionIDs)
-	if err != nil {
-		return err
-	}
-
-	if len(permissionIDs) == 0 {
-		return nil
-	}
-
-	_, err = sess.In("id", permissionIDs).Delete(&accesscontrol.Permission{})
+	accesscontrol.InvalidateOrgPermissionCache(orgID)
 	return err
 }
