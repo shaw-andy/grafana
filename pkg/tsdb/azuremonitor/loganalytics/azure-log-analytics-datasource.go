@@ -838,16 +838,16 @@ func getCorrelationWorkspaces(ctx context.Context, baseResource string, resource
 		if err != nil {
 			return AzureCorrelationAPIResponse{}, backend.DownstreamError(err)
 		}
-		body, err := io.ReadAll(res.Body)
-		if err != nil {
-			return AzureCorrelationAPIResponse{}, backend.DownstreamError(err)
-		}
-
 		defer func() {
 			if err := res.Body.Close(); err != nil {
 				azMonService.Logger.Warn("Failed to close response body", "err", err)
 			}
 		}()
+
+		body, err := utils.ReadResponseBody(res.Body)
+		if err != nil {
+			return AzureCorrelationAPIResponse{}, backend.DownstreamError(err)
+		}
 
 		if res.StatusCode/100 != 2 {
 			if res.StatusCode == 404 {
@@ -913,7 +913,7 @@ func (e *AzureLogAnalyticsDatasource) unmarshalResponse(res *http.Response) (Azu
 	}()
 
 	if res.StatusCode/100 != 2 {
-		body, readErr := io.ReadAll(res.Body)
+		body, readErr := utils.ReadResponseBody(res.Body)
 		if readErr != nil {
 			return AzureLogAnalyticsResponse{}, fmt.Errorf("non-2xx response %s and failed to read body: %w", res.Status, readErr)
 		}
@@ -924,7 +924,7 @@ func (e *AzureLogAnalyticsDatasource) unmarshalResponse(res *http.Response) (Azu
 	// UseNumber preserves int64 precision; downstream converters in
 	// azure-response-table-frame.go type-assert cells to json.Number and
 	// fail on any other numeric type, so this must stay.
-	d := json.NewDecoder(res.Body)
+	d := json.NewDecoder(utils.LimitResponseBody(res.Body))
 	d.UseNumber()
 	if err := d.Decode(&data); err != nil {
 		return AzureLogAnalyticsResponse{}, err

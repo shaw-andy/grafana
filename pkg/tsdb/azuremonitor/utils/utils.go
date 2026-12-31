@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -14,6 +15,52 @@ import (
 )
 
 const SubscriptionsApiVersion = "2020-01-01"
+
+// MaxResponseBodyBytes caps how much of an Azure response body is read into
+// memory. The route URL can point at any host, so the body size is untrusted.
+const MaxResponseBodyBytes = 32 * 1024 * 1024 // 32 MB
+
+var ErrResponseBodyTooLarge = errors.New("response body too large")
+
+type limitedBodyReader struct {
+	r         io.Reader
+	remaining int64
+	err       error
+}
+
+// LimitResponseBody returns a reader over r that fails with
+// ErrResponseBodyTooLarge once more than MaxResponseBodyBytes have been read.
+func LimitResponseBody(r io.Reader) io.Reader {
+	return &limitedBodyReader{r: r, remaining: MaxResponseBodyBytes}
+}
+
+func (l *limitedBodyReader) Read(p []byte) (int, error) {
+	if l.err != nil {
+		return 0, l.err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	// Read one byte past the limit so a body of exactly the limit still succeeds.
+	if int64(len(p)) > l.remaining+1 {
+		p = p[:l.remaining+1]
+	}
+	n, err := l.r.Read(p)
+	if int64(n) <= l.remaining {
+		l.remaining -= int64(n)
+		return n, err
+	}
+	n = int(l.remaining)
+	l.remaining = 0
+	l.err = backend.DownstreamError(fmt.Errorf("%w: exceeds %d bytes", ErrResponseBodyTooLarge, MaxResponseBodyBytes))
+	return n, l.err
+}
+
+// ReadResponseBody reads r in full, failing with ErrResponseBodyTooLarge if it
+// is larger than MaxResponseBodyBytes.
+func ReadResponseBody(r io.Reader) ([]byte, error) {
+	return io.ReadAll(LimitResponseBody(r))
+}
 
 func GetFirstSubscriptionOrDefault(ctx context.Context, dsInfo types.DatasourceInfo, logger log.Logger) (string, error) {
 	if dsInfo.Settings.SubscriptionId != "" {
@@ -54,7 +101,7 @@ func ParseSubscriptions(res *http.Response, logger log.Logger) ([]string, error)
 			SubscriptionId string `json:"subscriptionId"`
 		}
 	}
-	err := json.NewDecoder(res.Body).Decode(&target)
+	err := json.NewDecoder(LimitResponseBody(res.Body)).Decode(&target)
 	if err != nil {
 		return nil, err
 	}

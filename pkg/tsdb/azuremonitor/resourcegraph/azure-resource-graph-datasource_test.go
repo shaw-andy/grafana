@@ -1,10 +1,12 @@
 package resourcegraph
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/loganalytics"
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/types"
+	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/utils"
 )
 
 func TestBuildingAzureResourceGraphQueries(t *testing.T) {
@@ -174,4 +177,27 @@ func TestUnmarshalResponse200(t *testing.T) {
 
 	assert.NoError(t, err2)
 	assert.Equal(t, expectedRes, res)
+}
+
+var oversizedPayload = sync.OnceValue(func() []byte {
+	return bytes.Repeat([]byte("a"), utils.MaxResponseBodyBytes)
+})
+
+// oversizedJSONBody returns a valid JSON document just over utils.MaxResponseBodyBytes.
+func oversizedJSONBody(prefix, suffix string) io.Reader {
+	return io.MultiReader(strings.NewReader(prefix), bytes.NewReader(oversizedPayload()), strings.NewReader(suffix))
+}
+
+func TestUnmarshalResponseRejectsOversizedBody(t *testing.T) {
+	datasource := &AzureResourceGraphDatasource{}
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			_, err := datasource.unmarshalResponse(&http.Response{
+				StatusCode: status,
+				Status:     http.StatusText(status),
+				Body:       io.NopCloser(oversizedJSONBody(`{"data":{"name":"`, `","columns":[],"rows":[]}}`)),
+			})
+			require.ErrorIs(t, err, utils.ErrResponseBodyTooLarge)
+		})
+	}
 }

@@ -1,9 +1,11 @@
 package metrics
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,11 +25,13 @@ import (
 	"github.com/grafana/grafana-azure-sdk-go/v2/azcredentials"
 	"github.com/grafana/grafana-azure-sdk-go/v2/azusercontext"
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/backend/httpclient"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/kinds/dataquery"
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/testdata"
 	azTime "github.com/grafana/grafana/pkg/tsdb/azuremonitor/time"
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/types"
+	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/utils"
 )
 
 func TestAzureMonitorBuildQueries(t *testing.T) {
@@ -1252,4 +1256,47 @@ func TestRetrieveSubscriptionDetails_ServicePrincipalAuthSharesAcrossUsers(t *te
 	_, err = ds.retrieveSubscriptionDetails(srv.Client(), ctxWithUserLogin("bob"), "sub-a", srv.URL, 1, 1, creds)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), hits.Load(), "service-principal mode shares cache across users")
+}
+
+var oversizedPayload = sync.OnceValue(func() []byte {
+	return bytes.Repeat([]byte("a"), utils.MaxResponseBodyBytes)
+})
+
+// oversizedJSONBody returns a valid JSON document just over utils.MaxResponseBodyBytes.
+func oversizedJSONBody(prefix, suffix string) io.Reader {
+	return io.MultiReader(strings.NewReader(prefix), bytes.NewReader(oversizedPayload()), strings.NewReader(suffix))
+}
+
+func TestAzureMonitorUnmarshalResponseRejectsOversizedBody(t *testing.T) {
+	ds := &AzureMonitorDatasource{Logger: backend.NewLoggerWith("test", t.Name())}
+	for _, status := range []int{http.StatusOK, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			_, err := ds.unmarshalResponse(&http.Response{
+				StatusCode: status,
+				Status:     http.StatusText(status),
+				Body:       io.NopCloser(oversizedJSONBody(`{"timespan":"`, `"}`)),
+			})
+			require.ErrorIs(t, err, utils.ErrResponseBodyTooLarge)
+		})
+	}
+}
+
+func TestRetrieveSubscriptionDetails_RejectsOversizedBody(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				_, _ = io.Copy(w, oversizedJSONBody(`{"displayName":"`, `"}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			// The default plugin HTTP client applies no response size limit of its own.
+			client, err := httpclient.New()
+			require.NoError(t, err)
+
+			ds := &AzureMonitorDatasource{Logger: backend.NewLoggerWith("test", t.Name())}
+			_, err = ds.retrieveSubscriptionDetails(client, context.Background(), "sub-a", srv.URL, 1, 1, nil)
+			require.ErrorIs(t, err, utils.ErrResponseBodyTooLarge)
+		})
+	}
 }
