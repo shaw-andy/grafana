@@ -72,21 +72,32 @@ func (s *store) DeleteResourcePermissions(ctx context.Context, orgID int64, cmd 
 	scope := accesscontrol.Scope(cmd.Resource, cmd.ResourceAttribute, cmd.ResourceID)
 
 	err := s.sql.WithTransactionalDbSession(ctx, func(sess *db.Session) error {
-		var permissionIDs []int64
-		err := sess.SQL(
-			"SELECT permission.id FROM permission INNER JOIN role ON permission.role_id = role.id WHERE permission.scope = ? AND role.org_id = ?",
-			scope, orgID).Find(&permissionIDs)
-		if err != nil {
-			return err
-		}
-
-		if err := deletePermissions(sess, permissionIDs); err != nil {
-			return err
-		}
-		return err
+		return DeleteScopePermissions(sess, orgID, scope)
 	})
+	accesscontrol.InvalidateOrgPermissionCache(orgID)
 
 	return err
+}
+
+// DeleteScopePermissions deletes every permission on scope held by a role of
+// the organization and invalidates the organization's permission cache, so
+// that a resource recreated with the same identifier is not authorized by the
+// deleted grants. When sess belongs to an outer transaction, the caller must
+// call accesscontrol.InvalidateOrgPermissionCache again after it commits.
+func DeleteScopePermissions(sess *db.Session, orgID int64, scope string) error {
+	var permissionIDs []int64
+	err := sess.SQL(
+		"SELECT permission.id FROM permission INNER JOIN role ON permission.role_id = role.id WHERE permission.scope = ? AND role.org_id = ?",
+		scope, orgID).Find(&permissionIDs)
+	if err != nil {
+		return err
+	}
+
+	if err := deletePermissions(sess, permissionIDs); err != nil {
+		return err
+	}
+	accesscontrol.InvalidateOrgPermissionCache(orgID)
+	return nil
 }
 
 func (s *store) GetPermissionIDByRoleName(ctx context.Context, orgID int64, roleName string) (int64, error) {

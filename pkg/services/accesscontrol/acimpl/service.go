@@ -217,7 +217,7 @@ func (s *Service) mergeZanzanaUserPermissions(ctx context.Context, user identity
 		return s.zanzanaResolver.MergeCurrentUser(ctx, user, legacy, s.log)
 	}
 
-	zPerms, err := s.getCachedPermissions(ctx, accesscontrol.GetZanzanaUserPermissionCacheKey(user),
+	zPerms, err := s.getCachedPermissions(ctx, accesscontrol.GetZanzanaUserPermissionCacheKey(user), user.GetOrgID(),
 		func(ctx context.Context) ([]accesscontrol.Permission, error) {
 			return s.zanzanaResolver.ResolveCurrentUserPermissions(ctx, user)
 		}, options)
@@ -430,7 +430,7 @@ func (s *Service) getCachedBasicRolePermissions(ctx context.Context, role string
 	getPermissionsFn := func(ctx context.Context) ([]accesscontrol.Permission, error) {
 		return s.getBasicRolePermissions(ctx, role, orgID)
 	}
-	return s.getCachedPermissions(ctx, key, getPermissionsFn, options)
+	return s.getCachedPermissions(ctx, key, orgID, getPermissionsFn, options)
 }
 
 func (s *Service) getCachedUserDirectPermissions(ctx context.Context, user identity.Requester, options accesscontrol.Options) ([]accesscontrol.Permission, error) {
@@ -441,57 +441,76 @@ func (s *Service) getCachedUserDirectPermissions(ctx context.Context, user ident
 	getUserPermissionsFn := func(ctx context.Context) ([]accesscontrol.Permission, error) {
 		return s.getUserDirectPermissions(ctx, user)
 	}
-	return s.getCachedPermissions(ctx, key, getUserPermissionsFn, options)
+	return s.getCachedPermissions(ctx, key, user.GetOrgID(), getUserPermissionsFn, options)
 }
 
 type getPermissionsFunc = func(ctx context.Context) ([]accesscontrol.Permission, error)
 
+// cachedPermissions is a permission set together with the organization's
+// permission cache generation it was loaded under.
+type cachedPermissions struct {
+	generation  uint64
+	permissions []accesscontrol.Permission
+}
+
+// getFreshCachedPermissions returns the permissions cached under key, unless
+// they were loaded before the organization's cache was last invalidated.
+func (s *Service) getFreshCachedPermissions(key string, generation uint64) ([]accesscontrol.Permission, bool) {
+	value, ok := s.cache.Get(key)
+	if !ok {
+		return nil, false
+	}
+	entry, ok := value.(cachedPermissions)
+	if !ok || entry.generation != generation {
+		return nil, false
+	}
+	return entry.permissions, true
+}
+
+func (s *Service) setCachedPermissions(key string, generation uint64, permissions []accesscontrol.Permission) {
+	s.cache.Set(key, cachedPermissions{generation: generation, permissions: permissions}, cacheTTL)
+}
+
 // Generic method for getting various permissions from cache
-func (s *Service) getCachedPermissions(ctx context.Context, key string, getPermissionsFn getPermissionsFunc, options accesscontrol.Options) ([]accesscontrol.Permission, error) {
+func (s *Service) getCachedPermissions(ctx context.Context, key string, orgID int64, getPermissionsFn getPermissionsFunc, options accesscontrol.Options) ([]accesscontrol.Permission, error) {
 	ctx, span := tracer.Start(ctx, "accesscontrol.acimpl.getCachedPermissions")
 	defer span.End()
 
 	if !options.ReloadCache {
-		permissions, ok := s.cache.Get(key)
-		if ok {
-			span.SetAttributes(attribute.Int("num_permissions_cached", len(permissions.([]accesscontrol.Permission))))
+		if permissions, ok := s.getFreshCachedPermissions(key, accesscontrol.PermissionCacheGeneration(orgID)); ok {
+			span.SetAttributes(attribute.Int("num_permissions_cached", len(permissions)))
 			metrics.MAccessPermissionsCacheUsage.WithLabelValues(accesscontrol.CacheHit).Inc()
-			return permissions.([]accesscontrol.Permission), nil
+			return permissions, nil
 		}
 	}
 
 	span.AddEvent("cache miss")
 	metrics.MAccessPermissionsCacheUsage.WithLabelValues(accesscontrol.CacheMiss).Inc()
 
-	var permissions []accesscontrol.Permission
-	getValue := func() (any, error) {
-		var err error
-		permissions, err = getPermissionsFn(ctx)
-		if err != nil {
-			return nil, err
-		}
+	unlock := s.cache.Lock(key)
+	defer unlock()
 
-		span.SetAttributes(attribute.Int("num_permissions_fetched", len(permissions)))
-		return permissions, nil
-	}
-
-	// ReloadCache forces a fresh computation, so bypass the read-coalescing
-	// re-check and always recompute under the lock.
-	if options.ReloadCache {
-		if err := s.cache.ExclusiveSet(key, getValue, cacheTTL); err != nil {
-			return nil, err
-		}
-		return permissions, nil
-	}
+	// The generation must be read before loading, so that permissions loaded
+	// while rows are being deleted are stored under the superseded generation.
+	generation := accesscontrol.PermissionCacheGeneration(orgID)
 
 	// Coalesce concurrent misses for the same key: callers that block on the lock
 	// reuse the value the winner computed instead of each re-running getPermissionsFn.
-	value, err := s.cache.GetOrExclusiveSet(key, getValue, cacheTTL)
+	// ReloadCache forces a fresh computation, so it skips this re-check.
+	if !options.ReloadCache {
+		if permissions, ok := s.getFreshCachedPermissions(key, generation); ok {
+			return permissions, nil
+		}
+	}
+
+	permissions, err := getPermissionsFn(ctx)
 	if err != nil {
 		return nil, err
 	}
+	span.SetAttributes(attribute.Int("num_permissions_fetched", len(permissions)))
 
-	return value.([]accesscontrol.Permission), nil
+	s.setCachedPermissions(key, generation, permissions)
+	return permissions, nil
 }
 
 func (s *Service) getCachedTeamsPermissions(ctx context.Context, user identity.Requester, options accesscontrol.Options) ([]accesscontrol.Permission, error) {
@@ -506,15 +525,16 @@ func (s *Service) getCachedTeamsPermissions(ctx context.Context, user identity.R
 
 	miss := make([]int64, 0)
 	permissions := make([]accesscontrol.Permission, 0)
+	generation := accesscontrol.PermissionCacheGeneration(orgID)
 
 	if !options.ReloadCache {
 		for _, teamID := range teams {
 			key := accesscontrol.GetTeamPermissionCacheKey(teamID, orgID)
-			teamPermissions, ok := s.cache.Get(key)
+			teamPermissions, ok := s.getFreshCachedPermissions(key, generation)
 			if ok {
 				metrics.MAccessPermissionsCacheUsage.WithLabelValues(accesscontrol.CacheHit).Inc()
-				span.SetAttributes(attribute.Int("num_permissions_cached", len(teamPermissions.([]accesscontrol.Permission))))
-				permissions = append(permissions, teamPermissions.([]accesscontrol.Permission)...)
+				span.SetAttributes(attribute.Int("num_permissions_cached", len(teamPermissions)))
+				permissions = append(permissions, teamPermissions...)
 			} else {
 				miss = append(miss, teamID)
 			}
@@ -535,7 +555,7 @@ func (s *Service) getCachedTeamsPermissions(ctx context.Context, user identity.R
 
 		for teamID, teamPermissions := range teamsPermissions {
 			key := accesscontrol.GetTeamPermissionCacheKey(teamID, orgID)
-			s.cache.Set(key, teamPermissions, cacheTTL)
+			s.setCachedPermissions(key, generation, teamPermissions)
 			permissions = append(permissions, teamPermissions...)
 		}
 	}
@@ -864,6 +884,8 @@ func (s *Service) searchUserPermissions(ctx context.Context, orgID int64, search
 	ctx, span := tracer.Start(ctx, "accesscontrol.acimpl.searchUserPermissions")
 	defer span.End()
 
+	generation := accesscontrol.PermissionCacheGeneration(orgID)
+
 	// Get permissions for user's basic roles from RAM
 	roleList, err := s.store.GetUsersBasicRoles(ctx, []int64{searchOptions.UserID}, orgID)
 	if err != nil {
@@ -906,7 +928,7 @@ func (s *Service) searchUserPermissions(ctx context.Context, orgID int64, search
 	if err != nil {
 		s.log.Warn("failed to create search permission cache key", "err", err)
 	} else {
-		s.cache.Set(key, permissions, cacheTTL)
+		s.setCachedPermissions(key, generation, permissions)
 	}
 
 	return permissions, nil
@@ -927,7 +949,7 @@ func (s *Service) searchUserPermissionsFromCache(ctx context.Context, orgID int6
 		s.log.Warn("failed to create search permission cache key", "err", err)
 		return nil, false
 	}
-	permissions, ok := s.cache.Get((key))
+	permissions, ok := s.getFreshCachedPermissions(key, accesscontrol.PermissionCacheGeneration(orgID))
 	if !ok {
 		metrics.MAccessSearchUserPermissionsCacheUsage.WithLabelValues(accesscontrol.CacheMiss).Inc()
 		return nil, false
@@ -936,7 +958,7 @@ func (s *Service) searchUserPermissionsFromCache(ctx context.Context, orgID int6
 	s.log.Debug("Using cached permissions", "key", key)
 	metrics.MAccessSearchUserPermissionsCacheUsage.WithLabelValues(accesscontrol.CacheHit).Inc()
 
-	return permissions.([]accesscontrol.Permission), true
+	return permissions, true
 }
 
 func PermissionMatchesSearchOptions(permission accesscontrol.Permission, searchOptions *accesscontrol.SearchOptions) bool {
