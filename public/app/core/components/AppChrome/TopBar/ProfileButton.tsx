@@ -7,6 +7,7 @@ import { t } from '@grafana/i18n';
 import { config, renderLimitedComponents } from '@grafana/runtime';
 import { Dropdown, Menu, MenuItem, ToolbarButton, useStyles2 } from '@grafana/ui';
 import { SETUPGUIDE_PLUGIN_ID } from 'app/core/constants';
+import { useGrafana } from 'app/core/context/GrafanaContext';
 import { contextSrv } from 'app/core/services/context_srv';
 import { usePluginComponents } from 'app/features/plugins/extensions/usePluginComponents';
 
@@ -23,6 +24,7 @@ export interface Props {
 
 export function ProfileButton({ profileNode, onToggleKioskMode }: Props) {
   const styles = useStyles2(getStyles);
+  const { chrome } = useGrafana();
   const node = enrichWithInteractionTracking(cloneDeep(profileNode), false);
   const [showNewsDrawer, onToggleShowNewsDrawer] = useToggle(false);
   const [showThemeDrawer, onToggleThemeDrawer] = useToggle(false);
@@ -64,6 +66,7 @@ export function ProfileButton({ profileNode, onToggleKioskMode }: Props) {
               label={t('nav.sign-out.title', 'Sign out')}
               icon="arrow-from-right"
               target={'_self'}
+              onClick={chrome.forgetReturnToPrevious}
             />
           </>
         )}

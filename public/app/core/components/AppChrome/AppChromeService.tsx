@@ -31,6 +31,52 @@ export interface AppChromeState {
 
 export const DOCKED_LOCAL_STORAGE_KEY = 'grafana.navigation.docked';
 const DOCKED_MENU_OPEN_LOCAL_STORAGE_KEY = 'grafana.navigation.open';
+export const RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY = 'returnToPrevious';
+
+type ReturnToPrevious = NonNullable<AppChromeState['returnToPrevious']>;
+
+interface StoredReturnToPrevious extends ReturnToPrevious {
+  userId: number;
+}
+
+// Session storage outlives sign-out within a browser tab, so the link is tied to the user who
+// created it and anything saved for someone else is discarded instead of restored.
+function loadStoredReturnToPrevious(): ReturnToPrevious | undefined {
+  const raw = window.sessionStorage.getItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY);
+  if (!raw) {
+    return undefined;
+  }
+
+  let stored: Partial<StoredReturnToPrevious> | null = null;
+  try {
+    stored = JSON.parse(raw);
+  } catch {
+    stored = null;
+  }
+
+  const userId = config.bootData.user?.id;
+  if (
+    typeof userId === 'number' &&
+    stored?.userId === userId &&
+    typeof stored.title === 'string' &&
+    typeof stored.href === 'string'
+  ) {
+    return { title: stored.title, href: stored.href };
+  }
+
+  window.sessionStorage.removeItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY);
+  return undefined;
+}
+
+function saveReturnToPrevious({ title, href }: ReturnToPrevious) {
+  const userId = config.bootData.user?.id;
+  if (typeof userId !== 'number') {
+    window.sessionStorage.removeItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY);
+    return;
+  }
+  const stored: StoredReturnToPrevious = { title, href, userId };
+  window.sessionStorage.setItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY, JSON.stringify(stored));
+}
 
 export class AppChromeService {
   searchBarStorageKey = 'SearchBar_Hidden';
@@ -43,9 +89,6 @@ export class AppChromeService {
   );
   private fullscreenWorkspaceUnlisten?: () => void;
 
-  private sessionStorageData = window.sessionStorage.getItem('returnToPrevious');
-  private returnToPreviousData = this.sessionStorageData ? JSON.parse(this.sessionStorageData) : undefined;
-
   readonly state = new BehaviorSubject<AppChromeState>({
     chromeless: true, // start out hidden to not flash it on pages without chrome
     sectionNav: { node: { text: t('nav.home.title', 'Home') }, main: { text: '' } },
@@ -54,7 +97,7 @@ export class AppChromeService {
     kioskMode: null,
     fullscreenWorkspace: false,
     layout: PageLayoutType.Canvas,
-    returnToPrevious: this.returnToPreviousData,
+    returnToPrevious: loadStoredReturnToPrevious(),
   });
 
   public setMatchedRoute(route: RouteDescriptor) {
@@ -98,7 +141,7 @@ export class AppChromeService {
     });
 
     this.update({ returnToPrevious });
-    window.sessionStorage.setItem('returnToPrevious', JSON.stringify(returnToPrevious));
+    saveReturnToPrevious(returnToPrevious);
   };
 
   public clearReturnToPrevious = (interactionAction: 'clicked' | 'dismissed' | 'auto_dismissed') => {
@@ -110,8 +153,13 @@ export class AppChromeService {
       });
     }
 
+    this.forgetReturnToPrevious();
+  };
+
+  /** Drops the return link without reporting a dismissal, e.g. when the user signs out. */
+  public forgetReturnToPrevious = () => {
     this.update({ returnToPrevious: undefined });
-    window.sessionStorage.removeItem('returnToPrevious');
+    window.sessionStorage.removeItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY);
   };
 
   private ignoreStateUpdate(newState: AppChromeState, current: AppChromeState) {
