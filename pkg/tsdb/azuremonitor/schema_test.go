@@ -1,15 +1,20 @@
 package azuremonitor
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
+	apidata "github.com/grafana/grafana-plugin-sdk-go/experimental/apis/datasource/v0alpha1"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/types"
+	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/utils"
 )
 
 func argTestServer(t *testing.T, responseBody string, assertKQL func(string)) *httptest.Server {
@@ -207,4 +212,99 @@ func TestListResourceNamesForNamespace(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, out)
 	})
+}
+
+var oversizedPayload = sync.OnceValue(func() []byte {
+	return bytes.Repeat([]byte("a"), utils.MaxResponseBodyBytes)
+})
+
+// oversizedJSONBody returns a valid JSON document just over utils.MaxResponseBodyBytes.
+func oversizedJSONBody(prefix, suffix string) io.Reader {
+	return io.MultiReader(strings.NewReader(prefix), bytes.NewReader(oversizedPayload()), strings.NewReader(suffix))
+}
+
+func TestSchemaLookupsRejectOversizedBodies(t *testing.T) {
+	const (
+		sub = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+		ns  = "microsoft.compute/virtualmachines"
+	)
+	cases := []struct {
+		name   string
+		prefix string
+		suffix string
+		call   func(types.DatasourceInfo) error
+	}{
+		{
+			name:   "metric namespaces",
+			prefix: `{"value":[{"properties":{"metricNamespaceName":"`,
+			suffix: `"}}]}`,
+			call: func(dsInfo types.DatasourceInfo) error {
+				_, err := fetchSubscriptionMetricNamespaces(context.Background(), dsInfo, sub)
+				return err
+			},
+		},
+		{
+			name:   "resource graph query",
+			prefix: `{"data":{"name":"`,
+			suffix: `","columns":[],"rows":[]}}`,
+			call: func(dsInfo types.DatasourceInfo) error {
+				_, err := runResourceGraphQuery(context.Background(), dsInfo, sub, "Resources | limit 1")
+				return err
+			},
+		},
+		{
+			name:   "subscription list",
+			prefix: `{"value":[{"subscriptionId":"`,
+			suffix: `"}]}`,
+			call: func(dsInfo types.DatasourceInfo) error {
+				_, err := listSubscriptionParameterValues(context.Background(), dsInfo)
+				return err
+			},
+		},
+		{
+			name:   "metric names",
+			prefix: `{"value":[{"name":{"value":"`,
+			suffix: `"}}]}`,
+			call: func(dsInfo types.DatasourceInfo) error {
+				_, err := fetchMetricNamesForResource(context.Background(), dsInfo, sub, ns, "rg", "vm", "")
+				return err
+			},
+		},
+		{
+			name:   "metric definitions",
+			prefix: `{"value":[{"name":{"value":"`,
+			suffix: `"}}]}`,
+			call: func(dsInfo types.DatasourceInfo) error {
+				_, err := fetchMetricDefinitionsForResource(context.Background(), dsInfo, sub, ns, "rg", "vm", "")
+				return err
+			},
+		},
+		{
+			name:   "dimension values",
+			prefix: `{"value":"`,
+			suffix: `"}`,
+			call: func(dsInfo types.DatasourceInfo) error {
+				_, err := fetchDimensionValuesMetadata(context.Background(), dsInfo, sub, ns, "rg", "vm", "", "Percentage CPU", "VMName", apidata.TimeRange{From: "2024-01-01T00:00:00Z", To: "2024-01-01T01:00:00Z"})
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+			t.Run(tc.name+"/"+http.StatusText(status), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(status)
+					_, _ = io.Copy(w, oversizedJSONBody(tc.prefix, tc.suffix))
+				}))
+				t.Cleanup(srv.Close)
+
+				dsInfo := argDSInfo(srv)
+				dsInfo.Routes[azureMonitor] = types.AzRoute{URL: srv.URL}
+				dsInfo.Services[azureMonitor] = types.DatasourceService{HTTPClient: srv.Client(), URL: srv.URL}
+
+				require.ErrorIs(t, tc.call(dsInfo), utils.ErrResponseBodyTooLarge)
+			})
+		}
+	}
 }

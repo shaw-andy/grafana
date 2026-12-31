@@ -25,6 +25,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/kinds/dataquery"
 	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/types"
+	"github.com/grafana/grafana/pkg/tsdb/azuremonitor/utils"
 )
 
 func TestBuildLogAnalyticsQuery(t *testing.T) {
@@ -1209,5 +1210,48 @@ func BenchmarkEncodeQuery(b *testing.B) {
 		if _, err := encodeQuery(query); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+var oversizedPayload = sync.OnceValue(func() []byte {
+	return bytes.Repeat([]byte("a"), utils.MaxResponseBodyBytes)
+})
+
+// oversizedJSONBody returns a valid JSON document just over utils.MaxResponseBodyBytes.
+func oversizedJSONBody(prefix, suffix string) io.Reader {
+	return io.MultiReader(strings.NewReader(prefix), bytes.NewReader(oversizedPayload()), strings.NewReader(suffix))
+}
+
+func TestLogAnalyticsUnmarshalResponseRejectsOversizedBody(t *testing.T) {
+	ds := &AzureLogAnalyticsDatasource{Logger: backend.NewLoggerWith("test", t.Name())}
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			_, err := ds.unmarshalResponse(&http.Response{
+				StatusCode: status,
+				Status:     http.StatusText(status),
+				Body:       io.NopCloser(oversizedJSONBody(`{"tables":[{"name":"PrimaryResult","columns":[{"name":"`, `","type":"string"}],"rows":[]}]}`)),
+			})
+			require.ErrorIs(t, err, utils.ErrResponseBodyTooLarge)
+		})
+	}
+}
+
+func TestGetCorrelationWorkspacesRejectsOversizedBody(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				_, _ = io.Copy(w, oversizedJSONBody(`{"name":"`, `","properties":{"resources":[]}}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			dsInfo := types.DatasourceInfo{
+				Services: map[string]types.DatasourceService{
+					"Azure Monitor": {URL: srv.URL, HTTPClient: srv.Client(), Logger: backend.NewLoggerWith("test", t.Name())},
+				},
+			}
+			_, err := getCorrelationWorkspaces(context.Background(), "/subscriptions/sub", map[string]bool{}, dsInfo, "op-id")
+			require.ErrorIs(t, err, utils.ErrResponseBodyTooLarge)
+		})
 	}
 }

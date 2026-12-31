@@ -466,9 +466,9 @@ func (e *AzureMonitorDatasource) fetchSubscriptionDisplayName(cli *http.Client, 
 		}
 	}()
 
-	body, err := io.ReadAll(res.Body)
+	body, err := utils.ReadResponseBody(res.Body)
 	if err != nil {
-		return "", fmt.Errorf("failed to read response body: %s", err)
+		return "", fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	if res.StatusCode/100 != 2 {
@@ -549,7 +549,7 @@ func (e *AzureMonitorDatasource) createRequest(ctx context.Context, url string) 
 
 func (e *AzureMonitorDatasource) unmarshalResponse(res *http.Response) (types.AzureMonitorResponse, error) {
 	if res.StatusCode/100 != 2 {
-		body, readErr := io.ReadAll(res.Body)
+		body, readErr := utils.ReadResponseBody(res.Body)
 		if readErr != nil {
 			return types.AzureMonitorResponse{}, fmt.Errorf("non-2xx response %s and failed to read body: %w", res.Status, readErr)
 		}
@@ -557,7 +557,7 @@ func (e *AzureMonitorDatasource) unmarshalResponse(res *http.Response) (types.Az
 	}
 
 	var data types.AzureMonitorResponse
-	if err := json.NewDecoder(res.Body).Decode(&data); err != nil {
+	if err := json.NewDecoder(utils.LimitResponseBody(res.Body)).Decode(&data); err != nil {
 		return types.AzureMonitorResponse{}, err
 	}
 
