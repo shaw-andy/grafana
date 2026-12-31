@@ -1,5 +1,5 @@
 import { OpenFeatureProvider } from '@openfeature/react-sdk';
-import { render as RTLRender } from '@testing-library/react';
+import { render as RTLRender, screen } from '@testing-library/react';
 import * as React from 'react';
 import { of } from 'rxjs';
 import { TestProvider } from 'test/helpers/TestProvider';
@@ -23,6 +23,7 @@ import { LegacyVariableQueryEditor } from 'app/features/variables/editor/LegacyV
 import { DashboardScene } from '../scene/DashboardScene';
 import { DefaultGridLayoutManager } from '../scene/layout-default/DefaultGridLayoutManager';
 import { activateFullSceneTree } from '../utils/test-utils';
+import { getVariableUsages } from '../variables/utils';
 
 import { VariablesEditView } from './VariablesEditView';
 
@@ -100,8 +101,77 @@ describe('VariablesEditView', () => {
       expect(variableView.getUrlKey()).toBe('variables');
     });
 
+    it('shows the variables page from settings when the dashboard can be edited', () => {
+      render(<variableView.Component model={variableView} />);
+
+      expect(screen.getByRole('tab', { name: 'Variables' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'customVar' })).toBeInTheDocument();
+    });
+
     it('should return the dashboard', () => {
       expect(variableView.getDashboard()).toBe(dashboard);
+    });
+
+    it('reports that the panel description references customVar', () => {
+      const usages = variableView.getUsages();
+
+      expect(getVariableUsages('customVar', usages)).toBeGreaterThan(0);
+    });
+
+    it('opens variable settings for a wide options map without blocking the page', () => {
+      const panel = dashboard.state.body.getVizPanels()[0];
+      const options: Record<string, string> = { sentinel: 'marker $customVar' };
+      for (let index = 0; index < 8000; index++) {
+        options[`field${index}`] = '$customVar';
+      }
+      panel.setState({ options });
+
+      const savedPanel = variableView.getSaveModel().panels?.[0];
+      const savedOptions: Record<string, unknown> = {
+        ...(savedPanel && 'options' in savedPanel && savedPanel.options),
+      };
+      expect(savedOptions.sentinel).toBe('marker $customVar');
+      expect(Object.keys(savedOptions)).toHaveLength(8001);
+
+      const started = performance.now();
+      render(<variableView.Component model={variableView} />);
+      const elapsed = performance.now() - started;
+
+      expect(screen.getByRole('button', { name: 'customVar' })).toBeInTheDocument();
+      expect(elapsed).toBeLessThan(3000);
+    });
+
+    it('opens variable settings for a deeply nested options object without exhausting the call stack', async () => {
+      const panel = dashboard.state.body.getVizPanels()[0];
+      let nested: unknown = '$customVar';
+      for (let index = 0; index < 10000; index++) {
+        nested = { level: nested };
+      }
+      panel.setState({ options: nested as Record<string, unknown> });
+
+      let cursor: unknown = panel.state.options;
+      let depth = 0;
+      while (cursor && typeof cursor === 'object' && 'level' in cursor) {
+        cursor = (cursor as { level?: unknown }).level;
+        depth++;
+      }
+      expect(depth).toBe(10000);
+      expect(cursor).toBe('$customVar');
+
+      const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+      let network: unknown;
+      try {
+        network = variableView.getUsagesNetwork();
+      } catch (error) {
+        network = error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      consoleError.mockRestore();
+
+      if (network instanceof Error) {
+        throw network;
+      }
+      expect(Array.isArray(network)).toBe(true);
     });
 
     it('should return the list of variables', () => {

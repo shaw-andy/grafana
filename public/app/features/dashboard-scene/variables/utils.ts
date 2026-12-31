@@ -11,7 +11,13 @@ import { type Dashboard } from '@grafana/schema';
 import { safeStringifyValue } from 'app/core/utils/explore';
 import { isRecord } from 'app/core/utils/isRecord';
 import type { GraphEdge, GraphNode } from 'app/features/variables/inspect/types';
-import { getPropsWithVariable } from 'app/features/variables/inspect/utils';
+import {
+  countLeaves,
+  createUsageWalkBudget,
+  getPropsWithVariable,
+  MAX_USAGE_TREE_NODES,
+  MAX_USAGE_WALK_DEPTH,
+} from 'app/features/variables/inspect/utils';
 
 export const variableRegex = /\$(\w+)|\[\[(\w+?)(?::(\w+))?\]\]|\${(\w+)(?:\.([^:^\}]+))?(?::([^\}]+))?}/g;
 
@@ -60,10 +66,11 @@ export function createUsagesNetwork(variables: Array<SceneVariable<SceneVariable
   }
 
   let usages: VariableUsageTree[] = [];
+  const budget = createUsageWalkBudget();
 
   for (const variable of variables) {
     const variableId = variable.state.name;
-    const props = getPropsWithVariable(variableId, { key: 'model', value: dashboard }, {});
+    const props = getPropsWithVariable(variableId, { key: 'model', value: dashboard }, {}, budget);
 
     if (Object.keys(props).length) {
       usages.push({ variable, tree: props });
@@ -97,9 +104,17 @@ export function transformUsagesToNetwork(
   return results;
 }
 
-export const traverseTree = (usage: UsagesToNetwork, parent: { id: string; value: unknown }): UsagesToNetwork => {
+export const traverseTree = (
+  usage: UsagesToNetwork,
+  parent: { id: string; value: unknown },
+  depth = 0
+): UsagesToNetwork => {
   const { id, value } = parent;
   const { nodes, edges } = usage;
+
+  if (nodes.length >= MAX_USAGE_TREE_NODES) {
+    return usage;
+  }
 
   if (value && typeof value === 'string') {
     const leafId = `${parent.id}-${value}`;
@@ -109,13 +124,16 @@ export const traverseTree = (usage: UsagesToNetwork, parent: { id: string; value
     return usage;
   }
 
-  if (isRecord(value)) {
+  if (isRecord(value) && depth < MAX_USAGE_WALK_DEPTH) {
     const keys = Object.keys(value);
     for (const key of keys) {
+      if (nodes.length >= MAX_USAGE_TREE_NODES) {
+        break;
+      }
       const leafId = `${parent.id}-${key}`;
       nodes.push({ id: leafId, label: key });
       edges.push({ from: leafId, to: id });
-      usage = traverseTree(usage, { id: leafId, value: value[key] });
+      usage = traverseTree(usage, { id: leafId, value: value[key] }, depth + 1);
     }
 
     return usage;
@@ -135,18 +153,6 @@ export const getVariableUsages = (variableId: string, usages: VariableUsageTree[
   }
 
   return 0;
-};
-
-const countLeaves = (object: object): number => {
-  const total = Object.values(object).reduce<number>((count, value) => {
-    if (typeof value === 'object') {
-      return count + countLeaves(value);
-    }
-
-    return count + 1;
-  }, 0);
-
-  return total;
 };
 
 export async function getUnknownsNetwork(
@@ -181,8 +187,9 @@ function createUnknownsNetwork(
 
   let unknown: UnknownVariableUsageTree[] = [];
   const unknownVariables = getUnknownVariableStrings(variables, dashboard);
+  const budget = createUsageWalkBudget();
   for (const unknownVariable of unknownVariables) {
-    const props = getPropsWithVariable(unknownVariable, { key: 'model', value: dashboard }, {});
+    const props = getPropsWithVariable(unknownVariable, { key: 'model', value: dashboard }, {}, budget);
     if (Object.keys(props).length) {
       unknown.push({ variable: unknownVariable, tree: props });
     }

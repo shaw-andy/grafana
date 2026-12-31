@@ -9,29 +9,51 @@
  * BOMs (U+FEFF) can cause CUE validation errors ("illegal byte order mark").
  */
 export function sortedDeepCloneWithoutNulls<T>(value: T, convertInfinity?: boolean, stripBOMs?: boolean): T {
-  if (isArray(value)) {
-    return value.map((item) => sortedDeepCloneWithoutNulls(item, convertInfinity, stripBOMs)) as unknown as T;
-  }
-  if (isPlainObject(value)) {
-    return Object.keys(value as { [key: string]: any })
-      .sort()
-      .reduce((acc: any, key) => {
-        let v = (value as any)[key];
-        // Remove null values
-        if (v != null) {
-          // Strip BOMs from strings
-          if (stripBOMs && isString(v)) {
-            v = v.replace(/\ufeff/g, '');
-          }
-          acc[key] = sortedDeepCloneWithoutNulls(v, convertInfinity, stripBOMs);
-        }
+  // Iterative so that deeply nested user-supplied models cannot exhaust the call stack.
+  const pending: Array<{ source: any; target: any }> = [];
 
-        if (convertInfinity && (v === Infinity || v === -Infinity)) {
-          acc[key] = 0;
-        }
+  const shallowClone = (source: unknown) => {
+    if (isArray(source)) {
+      const target: unknown[] = new Array(source.length);
+      pending.push({ source, target });
+      return target;
+    }
+    if (isPlainObject(source)) {
+      const target = {};
+      pending.push({ source, target });
+      return target;
+    }
+    return source;
+  };
 
-        return acc;
-      }, {});
+  const result = shallowClone(value);
+
+  while (pending.length) {
+    const { source, target } = pending.pop()!;
+
+    if (isArray(source)) {
+      source.forEach((item, index) => {
+        target[index] = shallowClone(item);
+      });
+      continue;
+    }
+
+    for (const key of Object.keys(source).sort()) {
+      let v = source[key];
+      // Remove null values
+      if (v != null) {
+        // Strip BOMs from strings
+        if (stripBOMs && isString(v)) {
+          v = v.replace(/\ufeff/g, '');
+        }
+        target[key] = shallowClone(v);
+      }
+
+      if (convertInfinity && (v === Infinity || v === -Infinity)) {
+        target[key] = 0;
+      }
+    }
   }
-  return value;
+
+  return result as T;
 }
