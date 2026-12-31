@@ -80,7 +80,7 @@ func TestService_getCachedPermissions_CoalescesConcurrentMisses(t *testing.T) {
 	for i := range numWorkers {
 		wg.Go(func() {
 			<-start
-			results[i], errs[i] = s.getCachedPermissions(context.Background(), "test-key", fn, accesscontrol.Options{})
+			results[i], errs[i] = s.getCachedPermissions(context.Background(), "test-key", 1, fn, accesscontrol.Options{})
 		})
 	}
 	close(start)
@@ -104,19 +104,66 @@ func TestService_getCachedPermissions_ReloadCacheRecomputes(t *testing.T) {
 		return []accesscontrol.Permission{{Action: "test:action"}}, nil
 	}
 
-	_, err := s.getCachedPermissions(ctx, "test-key", fn, accesscontrol.Options{})
+	_, err := s.getCachedPermissions(ctx, "test-key", 1, fn, accesscontrol.Options{})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), calls.Load())
 
 	// A subsequent read is served from cache without recomputing.
-	_, err = s.getCachedPermissions(ctx, "test-key", fn, accesscontrol.Options{})
+	_, err = s.getCachedPermissions(ctx, "test-key", 1, fn, accesscontrol.Options{})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), calls.Load())
 
 	// ReloadCache forces a fresh computation.
-	_, err = s.getCachedPermissions(ctx, "test-key", fn, accesscontrol.Options{ReloadCache: true})
+	_, err = s.getCachedPermissions(ctx, "test-key", 1, fn, accesscontrol.Options{ReloadCache: true})
 	require.NoError(t, err)
 	require.Equal(t, int64(2), calls.Load())
+}
+
+func TestService_getCachedPermissions_OrgInvalidationRecomputes(t *testing.T) {
+	s := &Service{cache: localcache.ProvideService()}
+	ctx := context.Background()
+	const orgID, otherOrgID = 4101, 4102
+
+	var calls atomic.Int64
+	fn := func(_ context.Context) ([]accesscontrol.Permission, error) {
+		calls.Add(1)
+		return []accesscontrol.Permission{{Action: "test:action"}}, nil
+	}
+
+	_, err := s.getCachedPermissions(ctx, "org-key", orgID, fn, accesscontrol.Options{})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), calls.Load())
+
+	accesscontrol.InvalidateOrgPermissionCache(otherOrgID)
+	_, err = s.getCachedPermissions(ctx, "org-key", orgID, fn, accesscontrol.Options{})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), calls.Load(), "invalidating another org must not drop this org's entries")
+
+	accesscontrol.InvalidateOrgPermissionCache(orgID)
+	_, err = s.getCachedPermissions(ctx, "org-key", orgID, fn, accesscontrol.Options{})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), calls.Load(), "entries cached before the org was invalidated must be reloaded")
+}
+
+func TestService_getCachedPermissions_InvalidationDuringLoadIsNotCached(t *testing.T) {
+	s := &Service{cache: localcache.ProvideService()}
+	ctx := context.Background()
+	const orgID = 4103
+
+	var calls atomic.Int64
+	fn := func(_ context.Context) ([]accesscontrol.Permission, error) {
+		if calls.Add(1) == 1 {
+			// Permission rows are deleted while this load is in flight.
+			accesscontrol.InvalidateOrgPermissionCache(orgID)
+		}
+		return []accesscontrol.Permission{{Action: "test:action"}}, nil
+	}
+
+	_, err := s.getCachedPermissions(ctx, "inflight-key", orgID, fn, accesscontrol.Options{})
+	require.NoError(t, err)
+	_, err = s.getCachedPermissions(ctx, "inflight-key", orgID, fn, accesscontrol.Options{})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), calls.Load(), "a load that raced an invalidation must not be served from cache")
 }
 
 func TestIntegrationUsageMetrics(t *testing.T) {

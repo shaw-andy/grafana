@@ -2099,6 +2099,36 @@ func TestCleanUpDashboard(t *testing.T) {
 		fakePublicDashboardService.AssertExpectations(t)
 	})
 
+	t.Run("Should delete dashboard permissions and invalidate the org permission cache", func(t *testing.T) {
+		sqlStore, _ := sqlstore.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
+		const orgID = int64(3201)
+		scope := dashboards.ScopeDashboardsProvider.GetResourceScopeUID("dash-uid")
+		now := time.Now()
+		require.NoError(t, sqlStore.WithDbSession(context.Background(), func(sess *sqlstore.DBSession) error {
+			role := &accesscontrol.Role{OrgID: orgID, UID: "managed-role", Name: "managed:users:1:permissions", Created: now, Updated: now}
+			if _, err := sess.Insert(role); err != nil {
+				return err
+			}
+			_, err := sess.Insert(&accesscontrol.Permission{RoleID: role.ID, Action: dashboards.ActionDashboardsWrite, Scope: scope, Created: now, Updated: now})
+			return err
+		}))
+
+		fakePublicDashboardService := publicdashboards.NewFakePublicDashboardServiceWrapper(t)
+		fakePublicDashboardService.On("DeleteByDashboardUIDs", mock.Anything, orgID, []string{"dash-uid"}).Return(nil)
+		service := &DashboardServiceImpl{cfg: setting.NewCfg(), sqlStore: sqlStore, publicDashboardService: fakePublicDashboardService}
+
+		generation := accesscontrol.PermissionCacheGeneration(orgID)
+		require.NoError(t, service.CleanUpDashboard(context.Background(), "dash-uid", int64(1), orgID))
+		require.Greater(t, accesscontrol.PermissionCacheGeneration(orgID), generation)
+
+		var remaining int64
+		require.NoError(t, sqlStore.WithDbSession(context.Background(), func(sess *sqlstore.DBSession) error {
+			_, err := sess.SQL("SELECT COUNT(*) FROM permission WHERE scope = ?", scope).Get(&remaining)
+			return err
+		}))
+		require.Zero(t, remaining)
+	})
+
 	t.Run("Should return error if DeleteByDashboardUIDs fails", func(t *testing.T) {
 		fakePublicDashboardService := publicdashboards.NewFakePublicDashboardServiceWrapper(t)
 		service := &DashboardServiceImpl{
