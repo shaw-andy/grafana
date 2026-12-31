@@ -5,6 +5,8 @@ import { render } from 'test/test-utils';
 import { config } from '@grafana/runtime';
 import { createComponentWithMeta, usePluginComponents } from 'app/features/plugins/extensions/usePluginComponents';
 
+import { RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY } from '../AppChromeService';
+
 import { ProfileButton } from './ProfileButton';
 
 jest.mock('app/features/plugins/extensions/usePluginComponents', () => ({
@@ -81,6 +83,23 @@ describe('ProfileButton', () => {
     expect(screen.queryByRole('menuitem', { name: /sign out/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('menuitem')).toHaveLength(3);
     expect(Array.from(menu.children)).toHaveLength(4);
+  });
+
+  it('should forget the return to previous link when signing out', async () => {
+    const preventNavigation = (event: MouseEvent) => event.preventDefault();
+    document.addEventListener('click', preventNavigation);
+    window.sessionStorage.setItem(
+      RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY,
+      JSON.stringify({ title: 'Trace', href: '/explore?schemaVersion=1', userId: config.bootData.user.id })
+    );
+
+    render(<ProfileButton {...defaultProps} />);
+
+    await user.click(screen.getByRole('button', { name: /profile/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /sign out/i }));
+
+    expect(window.sessionStorage.getItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY)).toBeNull();
+    document.removeEventListener('click', preventNavigation);
   });
 
   it('should return focus to the profile button when the news feed drawer is closed', async () => {

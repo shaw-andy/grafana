@@ -1,6 +1,6 @@
-import { locationService, reportInteraction } from '@grafana/runtime';
+import { config, locationService, reportInteraction } from '@grafana/runtime';
 
-import { AppChromeService } from './AppChromeService';
+import { AppChromeService, RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY } from './AppChromeService';
 
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
@@ -155,6 +155,65 @@ describe('AppChromeService', () => {
 
       chromeService.toggleFullscreenWorkspace();
       expect(chromeService.state.getValue().fullscreenWorkspace).toBe(initial);
+    });
+  });
+
+  describe('return to previous', () => {
+    const originalUser = config.bootData.user;
+    const exploreLink = { title: 'Trace', href: '/explore?schemaVersion=1&panes=%7B%7D' };
+
+    function signInAs(id: number) {
+      config.bootData.user = { ...originalUser, id };
+    }
+
+    beforeEach(() => {
+      window.sessionStorage.clear();
+      signInAs(11);
+    });
+
+    afterEach(() => {
+      window.sessionStorage.clear();
+      config.bootData.user = originalUser;
+    });
+
+    it('restores the link saved by the same user', () => {
+      new AppChromeService().setReturnToPrevious(exploreLink);
+
+      expect(new AppChromeService().state.getValue().returnToPrevious).toEqual(exploreLink);
+    });
+
+    it.each([
+      ['another signed-in user', 22],
+      ['an anonymous viewer', 0],
+    ])('does not restore a link saved by a different user for %s', (_, nextUserId) => {
+      new AppChromeService().setReturnToPrevious(exploreLink);
+
+      signInAs(nextUserId);
+
+      expect(new AppChromeService().state.getValue().returnToPrevious).toBeUndefined();
+      expect(window.sessionStorage.getItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY)).toBeNull();
+    });
+
+    it.each([
+      ['has no user', JSON.stringify(exploreLink)],
+      ['is not valid JSON', '{'],
+    ])('discards a stored link that %s', (_, stored) => {
+      window.sessionStorage.setItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY, stored);
+
+      expect(new AppChromeService().state.getValue().returnToPrevious).toBeUndefined();
+      expect(window.sessionStorage.getItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY)).toBeNull();
+    });
+
+    it('forgetReturnToPrevious clears the link without reporting a dismissal', () => {
+      const chromeService = new AppChromeService();
+      chromeService.setReturnToPrevious(exploreLink);
+      reportInteractionMock.mockClear();
+
+      chromeService.forgetReturnToPrevious();
+
+      expect(chromeService.state.getValue().returnToPrevious).toBeUndefined();
+      expect(window.sessionStorage.getItem(RETURN_TO_PREVIOUS_SESSION_STORAGE_KEY)).toBeNull();
+      expect(reportInteractionMock).not.toHaveBeenCalled();
     });
   });
 });
