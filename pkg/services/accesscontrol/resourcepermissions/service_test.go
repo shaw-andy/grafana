@@ -446,6 +446,17 @@ func TestStore_RegisterActionSet(t *testing.T) {
 			expectedErr: true,
 		},
 		{
+			desc:     "should not be able to register a core action from a plugin whose ID is a core namespace",
+			pluginID: "users",
+			pluginActions: []plugins.ActionSet{
+				{
+					Action:  "folders:view",
+					Actions: []string{"users:read"},
+				},
+			},
+			expectedErr: true,
+		},
+		{
 			desc:     "should not be able to register action set that is not in the allow list",
 			pluginID: "test-app",
 			pluginActions: []plugins.ActionSet{

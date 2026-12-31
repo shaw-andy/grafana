@@ -23,6 +23,45 @@ var (
 	}
 
 	allowedActionSets = []string{"folders:view", "folders:edit", "folders:admin"}
+
+	// coreActionNamespaces lists the leading segment of Grafana's own actions. Plugin actions are only
+	// required to start with the plugin ID, so without this a plugin whose ID is one of these namespaces
+	// (e.g. "users") could declare core actions (e.g. "users:read") and grant them to basic roles.
+	coreActionNamespaces = map[string]bool{
+		"advisor":            true,
+		"alert":              true,
+		"annotations":        true,
+		"dashboards":         true,
+		"datasources":        true,
+		"featuremgmt":        true,
+		"files":              true,
+		"folders":            true,
+		"iam":                true,
+		"ldap":               true,
+		"library":            true,
+		"licensing":          true,
+		"live":               true,
+		"migrationassistant": true,
+		"notebooks":          true,
+		"org":                true,
+		"orgs":               true,
+		"playlists":          true,
+		"plugins":            true,
+		"provisioning":       true,
+		"receivers":          true,
+		"reports":            true,
+		"roles":              true,
+		"secret":             true,
+		"server":             true,
+		"serviceaccounts":    true,
+		"settings":           true,
+		"snapshots":          true,
+		"support":            true,
+		"teams":              true,
+		"users":              true,
+		"variables":          true,
+		"zanzana":            true,
+	}
 )
 
 // ValidatePluginPermissions errors when a permission does not match expected pattern for plugins
@@ -51,6 +90,14 @@ func ValidatePluginAction(pluginID, action string) error {
 		!strings.HasPrefix(action, pluginID+".") {
 		return &ac.ErrorActionPrefixMissing{Action: action,
 			Prefixes: []string{pluginaccesscontrol.ActionAppAccess, pluginID + ":", pluginID + "."}}
+	}
+
+	namespace := action
+	if i := strings.IndexAny(action, ".:"); i >= 0 {
+		namespace = action[:i]
+	}
+	if coreActionNamespaces[namespace] {
+		return &ac.ErrorReservedActionNamespace{Action: action, Namespace: namespace}
 	}
 
 	return nil

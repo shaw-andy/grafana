@@ -645,6 +645,81 @@ func TestIntegrationService_DeclarePluginRoles_UserPermissions(t *testing.T) {
 	})
 }
 
+func TestIntegrationService_DeclarePluginRoles_CoreActions(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+
+	tests := []struct {
+		name       string
+		pluginID   string
+		permission plugins.Permission
+		denied     []accesscontrol.Evaluator
+	}{
+		{
+			name:       "plugin with ID users cannot grant user reads",
+			pluginID:   "users",
+			permission: plugins.Permission{Action: accesscontrol.ActionUsersRead, Scope: "users:id:*"},
+			denied: []accesscontrol.Evaluator{
+				accesscontrol.EvalPermission(accesscontrol.ActionUsersRead),
+				accesscontrol.EvalPermission(accesscontrol.ActionUsersRead, accesscontrol.Scope("users", "id", "42")),
+			},
+		},
+		{
+			name:       "plugin with ID alert cannot grant receiver secret reads",
+			pluginID:   "alert",
+			permission: plugins.Permission{Action: accesscontrol.ActionAlertingReceiversReadSecrets, Scope: "receivers:uid:*"},
+			denied: []accesscontrol.Evaluator{
+				accesscontrol.EvalPermission(accesscontrol.ActionAlertingReceiversReadSecrets),
+				accesscontrol.EvalPermission(accesscontrol.ActionAlertingReceiversReadSecrets, accesscontrol.Scope("receivers", "uid", "contact-1")),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			svc := setupTestEnv(t, true)
+
+			err := svc.DeclarePluginRoles(ctx, tt.pluginID, tt.pluginID, []plugins.RoleRegistration{
+				{
+					Role: plugins.Role{
+						Name:        "Access",
+						Permissions: []plugins.Permission{{Action: "plugins.app:access", Scope: "plugins:id:" + tt.pluginID}},
+					},
+					Grants: []string{string(identity.RoleViewer)},
+				},
+				{
+					Role:   plugins.Role{Name: "Reader", Permissions: []plugins.Permission{tt.permission}},
+					Grants: []string{string(identity.RoleViewer)},
+				},
+			})
+			require.ErrorIs(t, err, &accesscontrol.ErrorInvalidRole{})
+
+			registrationCnt := 0
+			svc.registrations.Range(func(accesscontrol.RoleRegistration) bool {
+				registrationCnt++
+				return true
+			})
+			assert.Zero(t, registrationCnt, "no role of a rejected plugin should be registered")
+
+			evaluator := ProvideAccessControlTest()
+			for i, role := range []identity.RoleType{identity.RoleViewer, identity.RoleEditor} {
+				requester := &user.SignedInUser{UserID: int64(i + 1), OrgID: 1, OrgRole: role}
+				permissions, err := svc.GetUserPermissions(ctx, requester, accesscontrol.Options{})
+				require.NoError(t, err)
+				requester.Permissions = map[int64]map[string][]string{
+					requester.OrgID: accesscontrol.GroupScopesByActionContext(ctx, permissions),
+				}
+
+				for _, eval := range tt.denied {
+					allowed, err := evaluator.Evaluate(ctx, requester, eval)
+					require.NoError(t, err)
+					assert.False(t, allowed, "%s must not be granted %s", role, eval.String())
+				}
+			}
+		})
+	}
+}
+
 func TestIntegrationService_SearchUsersPermissions(t *testing.T) {
 	testutil.SkipIntegrationTestInShortMode(t)
 
