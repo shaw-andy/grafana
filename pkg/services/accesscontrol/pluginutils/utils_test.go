@@ -84,6 +84,8 @@ func TestValidatePluginRole(t *testing.T) {
 		pluginID string
 		role     ac.RoleDTO
 		wantErr  error
+
+		wantReservedNamespace string
 	}{
 		{
 			name:     "empty display name",
@@ -195,12 +197,70 @@ func TestValidatePluginRole(t *testing.T) {
 			},
 			wantErr: &ac.ErrorInvalidRole{},
 		},
+		{
+			name:     "plugin ID matching a core namespace cannot declare core actions",
+			pluginID: "users",
+			role: ac.RoleDTO{
+				Name:        "plugins:users:reader",
+				DisplayName: "Reader",
+				Permissions: []ac.Permission{{Action: "users:read", Scope: "users:id:*"}},
+			},
+			wantErr:               &ac.ErrorInvalidRole{},
+			wantReservedNamespace: "users",
+		},
+		{
+			name:     "plugin ID matching a core namespace cannot declare unscoped core actions",
+			pluginID: "users",
+			role: ac.RoleDTO{
+				Name:        "plugins:users:reader",
+				DisplayName: "Reader",
+				Permissions: []ac.Permission{{Action: "users:read"}},
+			},
+			wantErr:               &ac.ErrorInvalidRole{},
+			wantReservedNamespace: "users",
+		},
+		{
+			name:     "plugin ID matching a core namespace cannot declare nested core actions",
+			pluginID: "alert",
+			role: ac.RoleDTO{
+				Name:        "plugins:alert:reader",
+				DisplayName: "Reader",
+				Permissions: []ac.Permission{{Action: "alert.notifications.receivers.secrets:read", Scope: "receivers:uid:*"}},
+			},
+			wantErr:               &ac.ErrorInvalidRole{},
+			wantReservedNamespace: "alert",
+		},
+		{
+			name:     "dotted plugin ID inside a core namespace cannot declare core actions",
+			pluginID: "alert.notifications",
+			role: ac.RoleDTO{
+				Name:        "plugins:alert.notifications:reader",
+				DisplayName: "Reader",
+				Permissions: []ac.Permission{{Action: "alert.notifications.receivers:read", Scope: "receivers:uid:*"}},
+			},
+			wantErr:               &ac.ErrorInvalidRole{},
+			wantReservedNamespace: "alert",
+		},
+		{
+			name:     "plugin ID that only starts with a core namespace keeps its own actions",
+			pluginID: "users-app",
+			role: ac.RoleDTO{
+				Name:        "plugins:users-app:reader",
+				DisplayName: "Reader",
+				Permissions: []ac.Permission{{Action: "users-app:read"}, {Action: "users-app.profiles:read"}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := ValidatePluginRole(tt.pluginID, tt.role)
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
+				if tt.wantReservedNamespace != "" {
+					var reservedErr *ac.ErrorReservedActionNamespace
+					require.ErrorAs(t, err, &reservedErr)
+					require.Equal(t, tt.wantReservedNamespace, reservedErr.Namespace)
+				}
 				return
 			}
 			require.NoError(t, err)

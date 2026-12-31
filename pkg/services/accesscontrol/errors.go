@@ -90,6 +90,19 @@ func (e *ErrorActionPrefixMissing) Unwrap() error {
 	return &ErrorInvalidRole{}
 }
 
+type ErrorReservedActionNamespace struct {
+	Action    string
+	Namespace string
+}
+
+func (e *ErrorReservedActionNamespace) Error() string {
+	return fmt.Sprintf("action '%s' belongs to the reserved Grafana namespace '%s'", e.Action, e.Namespace)
+}
+
+func (e *ErrorReservedActionNamespace) Unwrap() error {
+	return &ErrorInvalidRole{}
+}
+
 type ErrorScopeTarget struct {
 	Action        string
 	Scope         string

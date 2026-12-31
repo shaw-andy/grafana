@@ -674,7 +674,7 @@ func (s *Service) DeclarePluginRoles(ctx context.Context, ID, name string, regs 
 	defer span.End()
 
 	acRegs := pluginutils.ToRegistrations(ID, name, regs)
-	updatedBasicRoles := false
+	// Validate every role up front so a rejected permission leaves none of the plugin's roles registered.
 	for _, r := range acRegs {
 		if err := pluginutils.ValidatePluginRole(ID, r.Role); err != nil {
 			return err
@@ -683,7 +683,10 @@ func (s *Service) DeclarePluginRoles(ctx context.Context, ID, name string, regs 
 		if err := accesscontrol.ValidateBuiltInRoles(r.Grants); err != nil {
 			return err
 		}
+	}
 
+	updatedBasicRoles := false
+	for _, r := range acRegs {
 		for i := range r.Role.Permissions {
 			// Register plugin actions and their possible scopes for permission validation
 			s.permRegistry.RegisterPluginScope(r.Role.Permissions[i].Scope)
