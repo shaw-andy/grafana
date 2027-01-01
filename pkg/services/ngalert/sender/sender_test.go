@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/grafana/pkg/infra/log"
+	apimodels "github.com/grafana/grafana/pkg/services/ngalert/api/tooling/definitions"
+	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 )
 
 func TestSanitizeLabelName(t *testing.T) {
@@ -89,9 +91,48 @@ func TestSanitizeLabelSet(t *testing.T) {
 				"test+alert": "44",
 			},
 			expectedResult: labels.New([]labels.Label{
-				{Name: "test_alert", Value: "44"},
+				{Name: "test_alert", Value: "43"},
+				{Name: "test_alert_9da70d", Value: "44"},
 				{Name: "test_alert_ed6237", Value: "42"},
-				{Name: "test_alert_a67b5e", Value: "43"},
+			}...),
+		},
+		{
+			desc: "Sanitized names never replace alertname or grafana_folder",
+			labelset: models.LabelSet{
+				model.AlertNameLabel:      "cpu-high",
+				"alert name":              "disk-full",
+				ngmodels.FolderTitleLabel: "team-a",
+				"grafana-folder":          "team-b",
+			},
+			expectedResult: labels.New([]labels.Label{
+				{Name: model.AlertNameLabel, Value: "cpu-high"},
+				{Name: "alertname_abd50b", Value: "disk-full"},
+				{Name: ngmodels.FolderTitleLabel, Value: "team-a"},
+				{Name: "grafana_folder_305a64", Value: "team-b"},
+			}...),
+		},
+		{
+			desc: "Sanitized names never take a reserved name that is absent",
+			labelset: models.LabelSet{
+				"alert name":     "disk-full",
+				"grafana-folder": "team-b",
+			},
+			expectedResult: labels.New([]labels.Label{
+				{Name: "alertname_abd50b", Value: "disk-full"},
+				{Name: "grafana_folder_305a64", Value: "team-b"},
+			}...),
+		},
+		{
+			desc: "Use the full hash when the short suffix is already taken",
+			labelset: models.LabelSet{
+				model.AlertNameLabel: "cpu-high",
+				"alertname_abd50b":   "existing",
+				"alert name":         "disk-full",
+			},
+			expectedResult: labels.New([]labels.Label{
+				{Name: model.AlertNameLabel, Value: "cpu-high"},
+				{Name: "alertname_abd50b", Value: "existing"},
+				{Name: "alertname_abd50bd5edc06730eaaffdfb77ba69e4", Value: "disk-full"},
 			}...),
 		},
 		{
@@ -116,6 +157,27 @@ func TestSanitizeLabelSet(t *testing.T) {
 			require.Equal(t, tc.expectedResult, am.sanitizeLabelSet(tc.labelset))
 		})
 	}
+}
+
+func TestSendAlertsKeepsRuleIdentityLabels(t *testing.T) {
+	am, err := NewExternalAlertmanagerSender(log.NewNopLogger(), prometheus.NewRegistry())
+	require.NoError(t, err)
+
+	am.SendAlerts(apimodels.PostableAlerts{
+		PostableAlerts: []models.PostableAlert{{
+			Alert: models.Alert{Labels: models.LabelSet{
+				model.AlertNameLabel:      "cpu-high",
+				"alert name":              "disk-full",
+				ngmodels.FolderTitleLabel: "team-a",
+				"grafana_ folder":         "team-b",
+			}},
+		}},
+	})
+
+	require.Len(t, am.manager.queue, 1)
+	got := am.manager.queue[0].Labels
+	require.Equal(t, "cpu-high", got.Get(model.AlertNameLabel))
+	require.Equal(t, "team-a", got.Get(ngmodels.FolderTitleLabel))
 }
 
 func TestWithMaxQueueCapacity(t *testing.T) {

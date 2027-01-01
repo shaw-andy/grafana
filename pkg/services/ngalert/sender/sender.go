@@ -24,6 +24,7 @@ import (
 
 	"github.com/grafana/grafana/pkg/infra/log"
 	apimodels "github.com/grafana/grafana/pkg/services/ngalert/api/tooling/definitions"
+	ngmodels "github.com/grafana/grafana/pkg/services/ngalert/models"
 	"github.com/grafana/grafana/pkg/util"
 )
 
@@ -428,24 +429,55 @@ func (s *ExternalAlertmanager) clampLabelSet(lbls models.LabelSet, kind, alertNa
 	return clamped
 }
 
+// reservedLabelNames identify the alert rule to the external Alertmanager. A name that had to be rewritten during
+// sanitization must never be delivered under one of these, even when the alert itself does not carry it.
+var reservedLabelNames = map[string]struct{}{
+	model.AlertNameLabel:             {},
+	ngmodels.FolderTitleLabel:        {},
+	alertingModels.RuleUIDLabel:      {},
+	alertingModels.NamespaceUIDLabel: {},
+}
+
 // sanitizeLabelSet sanitizes all given LabelSet keys according to sanitizeLabelName.
-// If there is a collision as a result of sanitization, a short (6 char) md5 hash of the original key will be added as a suffix.
+// Keys that are already valid label names are always kept unchanged. If a rewritten key collides with an existing
+// name or a reserved name, a short (6 char) md5 hash of the original key will be added as a suffix.
 func (s *ExternalAlertmanager) sanitizeLabelSet(lbls models.LabelSet) labels.Labels {
 	ls := make([]labels.Label, 0, len(lbls))
-	set := make(map[string]struct{})
+	set := make(map[string]struct{}, len(lbls))
+
+	// Valid names must be claimed before any rewritten name, otherwise a key such as "alert name" could sort
+	// first and take over "alertname".
+	invalid := make([]string, 0)
+	for _, k := range sortedKeys(lbls) {
+		if !isValidLabelName(k) {
+			invalid = append(invalid, k)
+			continue
+		}
+		set[k] = struct{}{}
+		ls = append(ls, labels.Label{Name: k, Value: lbls[k]})
+	}
 
 	// Must sanitize labels in order otherwise resulting label set can be inconsistent when there are collisions.
-	for _, k := range sortedKeys(lbls) {
+	for _, k := range invalid {
 		sanitizedLabelName, err := s.sanitizeLabelName(k)
 		if err != nil {
 			s.logger.Error("Alert sending to external Alertmanager(s) contains an invalid label/annotation name that failed to sanitize, skipping", "name", k, "error", err)
 			continue
 		}
 
-		// There can be label name collisions after we sanitize. We check for this and attempt to make the name unique again using a short hash of the original name.
-		if _, ok := set[sanitizedLabelName]; ok {
-			sanitizedLabelName = sanitizedLabelName + fmt.Sprintf("_%.3x", md5.Sum([]byte(k)))
-			s.logger.Warn("Alert contains duplicate label/annotation name after sanitization, appending unique suffix", "name", k, "newName", sanitizedLabelName, "error", err)
+		// There can be label name collisions after we sanitize. We check for this and attempt to make the name unique again using a hash of the original name.
+		if isTakenLabelName(set, sanitizedLabelName) {
+			hash := md5.Sum([]byte(k))
+			uniqueName := fmt.Sprintf("%s_%.3x", sanitizedLabelName, hash)
+			if isTakenLabelName(set, uniqueName) {
+				uniqueName = fmt.Sprintf("%s_%x", sanitizedLabelName, hash)
+			}
+			if isTakenLabelName(set, uniqueName) {
+				s.logger.Error("Alert contains a label/annotation name that collides with another name after sanitization, skipping", "name", k, "newName", uniqueName)
+				continue
+			}
+			s.logger.Warn("Alert contains duplicate label/annotation name after sanitization, appending unique suffix", "name", k, "newName", uniqueName)
+			sanitizedLabelName = uniqueName
 		}
 
 		set[sanitizedLabelName] = struct{}{}
@@ -453,6 +485,14 @@ func (s *ExternalAlertmanager) sanitizeLabelSet(lbls models.LabelSet) labels.Lab
 	}
 
 	return labels.New(ls...)
+}
+
+func isTakenLabelName(set map[string]struct{}, name string) bool {
+	if _, ok := set[name]; ok {
+		return true
+	}
+	_, ok := reservedLabelNames[name]
+	return ok
 }
 
 // sanitizeLabelName will fix a given label name so that it is compatible with prometheus alertmanager character restrictions.
