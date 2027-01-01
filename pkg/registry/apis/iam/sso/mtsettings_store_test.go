@@ -257,6 +257,24 @@ func TestMTSettingsStore(t *testing.T) {
 			},
 		},
 		{
+			name: "Update accepts a new token URL together with a new secret",
+			rows: []*settingsvc.Setting{
+				usRow("auth.generic_oauth", "client_secret", "storedsecret"),
+				usRow("auth.generic_oauth", "token_url", "https://idp.example.com/token"),
+			},
+			op: func(s *MTSettingsStore) (runtime.Object, bool, error) {
+				return s.Update(nsCtx(), "generic_oauth",
+					rest.DefaultUpdatedObjectInfo(ssoObj("generic_oauth", map[string]any{"client_secret": "newsecret", "token_url": "https://other.example.com/token"})),
+					nil, nil, false, &metav1.UpdateOptions{})
+			},
+			assert: func(t *testing.T, sso *iamv0.SSOSetting, _ bool, err error, f *fakeSettings) {
+				require.NoError(t, err)
+				require.NotNil(t, sso)
+				assert.Equal(t, "newsecret", f.upserts["auth.generic_oauth|client_secret"])
+				assert.Equal(t, "https://other.example.com/token", f.upserts["auth.generic_oauth|token_url"])
+			},
+		},
+		{
 			name: "Create drops a secret sent as the redacted placeholder",
 			rows: nil,
 			op: func(s *MTSettingsStore) (runtime.Object, bool, error) {
@@ -281,6 +299,74 @@ func TestMTSettingsStore(t *testing.T) {
 			obj, ok, err := tc.op(NewMTSettingsStore(f, f, nil))
 			sso, _ := obj.(*iamv0.SSOSetting) // may be nil; each assert decides what "valid" means
 			tc.assert(t, sso, ok, err, f)
+		})
+	}
+}
+
+// TestMTSettingsStore_CredentialURLChangeRequiresNewSecret covers writes that
+// point a provider's credential endpoints elsewhere without resubmitting the
+// stored secret: they are rejected and nothing is written.
+func TestMTSettingsStore_CredentialURLChangeRequiresNewSecret(t *testing.T) {
+	stored := map[string]string{
+		"client_id":     "abc",
+		"client_secret": "storedsecret",
+		"auth_url":      "https://idp.example.com/auth",
+		"token_url":     "https://idp.example.com/token",
+		"api_url":       "https://idp.example.com/userinfo",
+	}
+	withChange := func(key, value string) map[string]any {
+		settings := map[string]any{}
+		for k, v := range stored {
+			settings[k] = v
+		}
+		settings["client_secret"] = setting.RedactedPassword
+		settings[key] = value
+		return settings
+	}
+	update := func(settings map[string]any) func(s *MTSettingsStore) error {
+		return func(s *MTSettingsStore) error {
+			_, _, err := s.Update(nsCtx(), "generic_oauth", rest.DefaultUpdatedObjectInfo(ssoObj("generic_oauth", settings)), nil, nil, false, &metav1.UpdateOptions{})
+			return err
+		}
+	}
+
+	tests := []struct {
+		name string
+		op   func(s *MTSettingsStore) error
+	}{
+		{name: "Update with the placeholder and a new token URL", op: update(withChange("token_url", "https://other.example.com/token"))},
+		{name: "Update with the placeholder and a new auth URL", op: update(withChange("auth_url", "https://other.example.com/auth"))},
+		{name: "Update with the placeholder and a new API URL", op: update(withChange("api_url", "https://other.example.com/userinfo"))},
+		{name: "Update with the placeholder and a differently cased token URL key", op: update(withChange("TOKEN_URL", "https://other.example.com/token"))},
+		{
+			name: "Update without the secret and a new token URL",
+			op: func() func(s *MTSettingsStore) error {
+				settings := withChange("token_url", "https://other.example.com/token")
+				delete(settings, "client_secret")
+				return update(settings)
+			}(),
+		},
+		{
+			name: "Create over the existing provider with a new token URL",
+			op: func(s *MTSettingsStore) error {
+				_, err := s.Create(nsCtx(), ssoObj("generic_oauth", map[string]any{"token_url": "https://other.example.com/token"}), nil, &metav1.CreateOptions{})
+				return err
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := make([]*settingsvc.Setting, 0, len(stored))
+			for k, v := range stored {
+				rows = append(rows, usRow("auth.generic_oauth", k, v))
+			}
+			f := newFakeSettings(rows...)
+			err := tc.op(NewMTSettingsStore(f, f, nil))
+			require.Error(t, err)
+			assert.True(t, apierrors.IsBadRequest(err), "expected a bad request, got %v", err)
+			assert.Empty(t, f.upserts)
+			assert.Empty(t, f.deleted)
 		})
 	}
 }

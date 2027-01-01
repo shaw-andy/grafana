@@ -131,6 +131,15 @@ func (s *LegacyStore) Create(ctx context.Context, obj runtime.Object, createVali
 			return nil, err
 		}
 	}
+	current, err := s.service.GetForProviderWithRedactedSecrets(ctx, setting.Name)
+	switch {
+	case err == nil:
+		if err := requireNewSecretsOnURLChange(setting.Spec.Settings.Object, current.Settings, false); err != nil {
+			return nil, err
+		}
+	case !errors.Is(err, ssosettings.ErrNotFound):
+		return nil, err
+	}
 	if err := s.service.Upsert(ctx, mapToModel(setting), ident); err != nil {
 		return nil, err
 	}
@@ -173,6 +182,12 @@ func (s *LegacyStore) Update(
 	setting, ok := obj.(*iamv0.SSOSetting)
 	if !ok {
 		return old, created, errors.New("expected ssosetting after update")
+	}
+
+	if oldSetting, ok := old.(*iamv0.SSOSetting); ok {
+		if err := requireNewSecretsOnURLChange(setting.Spec.Settings.Object, oldSetting.Spec.Settings.Object, false); err != nil {
+			return old, created, err
+		}
 	}
 
 	if err := s.service.Upsert(ctx, mapToModel(setting), ident); err != nil {

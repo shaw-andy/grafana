@@ -8,13 +8,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/registry/rest"
 
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 	iamv0 "github.com/grafana/grafana/pkg/apis/iam/v0alpha1"
 	"github.com/grafana/grafana/pkg/services/ssosettings"
 	ssomodels "github.com/grafana/grafana/pkg/services/ssosettings/models"
+	"github.com/grafana/grafana/pkg/setting"
 )
 
 // fakeSSOService embeds Service so only the methods Create exercises need bodies.
@@ -120,6 +123,25 @@ func TestLegacyStore_Create(t *testing.T) {
 			},
 		},
 		{
+			name: "rejects a new token URL that keeps the stored secret",
+			svc: &fakeSSOService{upserted: &ssomodels.SSOSettings{
+				Provider: "generic_oauth",
+				Settings: map[string]any{"client_secret": setting.RedactedPassword, "token_url": "https://idp.example.com/token"},
+			}},
+			op: func(s *LegacyStore) (runtime.Object, error) {
+				return s.Create(reqCtx(), ssoObj("generic_oauth", map[string]any{
+					"client_secret": setting.RedactedPassword,
+					"token_url":     "https://other.example.com/token",
+				}), nil, &metav1.CreateOptions{})
+			},
+			assert: func(t *testing.T, sso *iamv0.SSOSetting, err error, svc *fakeSSOService) {
+				require.Error(t, err)
+				assert.True(t, apierrors.IsBadRequest(err), "expected a bad request, got %v", err)
+				assert.Nil(t, sso)
+				assert.Equal(t, "https://idp.example.com/token", svc.upserted.Settings["token_url"])
+			},
+		},
+		{
 			name: "propagates an upsert error",
 			svc:  &fakeSSOService{upsertErr: errors.New("boom")},
 			op: func(s *LegacyStore) (runtime.Object, error) {
@@ -139,4 +161,21 @@ func TestLegacyStore_Create(t *testing.T) {
 			tc.assert(t, sso, err, tc.svc)
 		})
 	}
+}
+
+func TestLegacyStore_UpdateRejectsNewTokenURLWithStoredSecret(t *testing.T) {
+	stored := &ssomodels.SSOSettings{
+		Provider: "generic_oauth",
+		Settings: map[string]any{"client_secret": setting.RedactedPassword, "token_url": "https://idp.example.com/token"},
+	}
+	svc := &fakeSSOService{upserted: stored}
+	s := NewLegacyStore(svc, noop.NewTracerProvider().Tracer("test"))
+
+	_, _, err := s.Update(reqCtx(), "generic_oauth", rest.DefaultUpdatedObjectInfo(ssoObj("generic_oauth", map[string]any{
+		"client_secret": setting.RedactedPassword,
+		"token_url":     "https://other.example.com/token",
+	})), nil, nil, false, &metav1.UpdateOptions{})
+	require.Error(t, err)
+	assert.True(t, apierrors.IsBadRequest(err), "expected a bad request, got %v", err)
+	assert.Same(t, stored, svc.upserted)
 }
