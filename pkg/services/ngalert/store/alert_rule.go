@@ -835,7 +835,26 @@ func (st DBstore) CountInFolders(ctx context.Context, orgID int64, folderUIDs []
 	return count, err
 }
 
+// negativeListLimitPageSize is the page size used when a list query has a negative limit.
+// Only a zero limit means unlimited, so a negative value from a caller cannot disable paging.
+const negativeListLimitPageSize int64 = 50
+
+func boundNegativeListLimits(query *ngmodels.ListAlertRulesExtendedQuery) *ngmodels.ListAlertRulesExtendedQuery {
+	if query.Limit >= 0 && query.RuleLimit >= 0 {
+		return query
+	}
+	bounded := *query
+	if bounded.Limit < 0 {
+		bounded.Limit = negativeListLimitPageSize
+	}
+	if bounded.RuleLimit < 0 {
+		bounded.RuleLimit = negativeListLimitPageSize
+	}
+	return &bounded
+}
+
 func (st DBstore) ListAlertRulesByGroup(ctx context.Context, query *ngmodels.ListAlertRulesExtendedQuery) (result ngmodels.RulesGroup, nextToken string, err error) {
+	query = boundNegativeListLimits(query)
 	err = st.SQLStore.WithDbSession(ctx, func(sess *db.Session) error {
 		q, groupsSet, err := st.buildListAlertRulesQuery(sess, query)
 		if err != nil {
@@ -1098,6 +1117,7 @@ func (st DBstore) ListAlertRules(ctx context.Context, query *ngmodels.ListAlertR
 
 // ListAlertRulesPaginated is a handler for retrieving alert rules of specific organization paginated.
 func (st DBstore) ListAlertRulesPaginated(ctx context.Context, query *ngmodels.ListAlertRulesExtendedQuery) (result ngmodels.RulesGroup, nextToken string, err error) {
+	query = boundNegativeListLimits(query)
 	err = st.SQLStore.WithDbSession(ctx, func(sess *db.Session) error {
 		q, groupsSet, err := st.buildListAlertRulesQuery(sess, query)
 		if err != nil {

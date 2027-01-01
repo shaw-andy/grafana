@@ -4255,3 +4255,62 @@ func TestIntegrationGetAllFoldersWithRules(t *testing.T) {
 		require.Empty(t, got)
 	})
 }
+
+func TestIntegrationListAlertRules_NegativeLimit(t *testing.T) {
+	tutil.SkipIntegrationTestInShortMode(t)
+
+	sqlStore := db.InitTestDB(t) //nolint:staticcheck // legacy shared-DB test setup; migrate to NewTestStore
+	cfg := setting.NewCfg()
+	cfg.UnifiedAlerting = setting.UnifiedAlertingSettings{BaseInterval: time.Second}
+	folderService := setupFolderService(t, sqlStore, cfg, featuremgmt.WithFeatures())
+	store := createTestStore(sqlStore, folderService, &logtest.Fake{}, cfg.UnifiedAlerting, &fakeBus{})
+
+	const (
+		orgID     = int64(1)
+		namespace = "negative-limit-ns"
+	)
+	ruleCount := int(negativeListLimitPageSize) + 10
+	gen := models.RuleGen.With(
+		models.RuleGen.WithOrgID(orgID),
+		models.RuleGen.WithIntervalMatching(cfg.UnifiedAlerting.BaseInterval),
+		models.RuleGen.WithNamespaceUID(namespace),
+	)
+	for i := range ruleCount {
+		createRule(t, store, gen.With(
+			gen.WithUID(fmt.Sprintf("rule-%d", i)),
+			gen.WithGroupKey(models.AlertRuleGroupKey{OrgID: orgID, NamespaceUID: namespace, RuleGroup: fmt.Sprintf("group-%d", i)}),
+		))
+	}
+
+	newQuery := func(limit int64) *models.ListAlertRulesExtendedQuery {
+		return &models.ListAlertRulesExtendedQuery{
+			ListAlertRulesQuery: models.ListAlertRulesQuery{OrgID: orgID, NamespaceUIDs: []string{namespace}},
+			Limit:               limit,
+			RuleLimit:           limit,
+		}
+	}
+
+	for _, limit := range []int64{-1, -100} {
+		t.Run(fmt.Sprintf("limit %d returns one page", limit), func(t *testing.T) {
+			paginated, token, err := store.ListAlertRulesPaginated(context.Background(), newQuery(limit))
+			require.NoError(t, err)
+			require.Len(t, paginated, int(negativeListLimitPageSize))
+			require.NotEmpty(t, token)
+
+			byGroup, token, err := store.ListAlertRulesByGroup(context.Background(), newQuery(limit))
+			require.NoError(t, err)
+			require.Len(t, byGroup, int(negativeListLimitPageSize))
+			require.NotEmpty(t, token)
+		})
+	}
+
+	t.Run("limit 0 returns every rule", func(t *testing.T) {
+		paginated, _, err := store.ListAlertRulesPaginated(context.Background(), newQuery(0))
+		require.NoError(t, err)
+		require.Len(t, paginated, ruleCount)
+
+		byGroup, _, err := store.ListAlertRulesByGroup(context.Background(), newQuery(0))
+		require.NoError(t, err)
+		require.Len(t, byGroup, ruleCount)
+	})
+}

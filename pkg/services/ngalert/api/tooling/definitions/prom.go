@@ -430,28 +430,26 @@ type GetGrafanaRuleStatusesParams struct {
 	// required: false
 	Health []string `json:"health"`
 
-	// Limit the number of alert instances per rule.
+	// Limit the number of alert instances per rule. Must be between 0 and 1000; 0 omits alert instances.
 	// in: query
 	// required: false
-	// default: -1
+	// default: 1000
 	LimitAlerts int64 `json:"limit_alerts"`
 
-	// Limit the number of rules per group.
+	// Limit the number of rules per group. Must not be negative. No limit is applied when omitted.
 	// in: query
 	// required: false
-	// default: -1
 	LimitRules int64 `json:"limit_rules"`
 
-	// Limit the number of rule groups returned.
+	// Limit the number of rule groups returned. Must be between 0 and 5000. When neither group_limit nor rule_limit is set, at most 100 groups are returned and "groupNextToken" is set if more remain.
 	// in: query
 	// required: false
-	// default: -1
+	// default: 100
 	GroupLimit int64 `json:"group_limit"`
 
-	// Limit the total number of rules returned across all groups. Returns complete groups until the limit is met or exceeded.
+	// Limit the total number of rules returned across all groups. Returns complete groups until the limit is met or exceeded. Must be between 0 and 5000.
 	// in: query
 	// required: false
-	// default: -1
 	RuleLimit int64 `json:"rule_limit"`
 
 	// Continuation token for pagination. Use the value returned in the previous response's "groupNextToken" field.

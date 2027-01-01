@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
 	"slices"
 	"sort"
@@ -40,6 +41,40 @@ const (
 	queryRuleMatcher           = "rule_matcher"
 	queryInstanceMatcher       = "matcher"
 )
+
+// Bounds for the rule status response. Every alert instance and rule group in the
+// response is copied into memory, so requests without limits are capped rather than
+// treated as unlimited.
+const (
+	// MaxAlertsPerRule is both the default and the maximum for limit_alerts.
+	MaxAlertsPerRule int64 = 1000
+	// DefaultRuleGroupLimit applies when neither group_limit nor rule_limit is set.
+	DefaultRuleGroupLimit int64 = 100
+	MaxRuleGroupLimit     int64 = 5000
+	MaxRuleLimit          int64 = 5000
+)
+
+// parseLimit returns d when field is absent, and an error when it is not an
+// integer in [0, maxValue].
+func parseLimit(vals url.Values, field string, d, maxValue int64) (int64, error) {
+	f := vals.Get(field)
+	if f == "" {
+		return d, nil
+	}
+	v, err := strconv.ParseInt(f, 10, 64)
+	if err != nil || v < 0 || v > maxValue {
+		return 0, fmt.Errorf("%s must be an integer between 0 and %d", field, maxValue)
+	}
+	return v, nil
+}
+
+// effectiveAlertsLimit caps limitAlerts to MaxAlertsPerRule, treating negative values as unset.
+func effectiveAlertsLimit(limitAlerts int64) int64 {
+	if limitAlerts < 0 || limitAlerts > MaxAlertsPerRule {
+		return MaxAlertsPerRule
+	}
+	return limitAlerts
+}
 
 type RuleStoreReader interface {
 	GetUserVisibleNamespaces(context.Context, int64, identity.Requester) (map[string]*folder.Folder, error)
@@ -103,19 +138,6 @@ func getBoolWithDefault(vals url.Values, field string, d bool) bool {
 	}
 
 	v, _ := strconv.ParseBool(f)
-	return v
-}
-
-func getInt64WithDefault(vals url.Values, field string, d int64) int64 {
-	f := vals.Get(field)
-	if f == "" {
-		return d
-	}
-
-	v, err := strconv.ParseInt(f, 10, 64)
-	if err != nil {
-		return d
-	}
 	return v
 }
 
@@ -473,6 +495,10 @@ func computeAlertStates(states []*state.State, source *ngmodels.AlertRule, toMut
 		}
 
 		if limitAlerts != 0 {
+			// Trim as we go so the copy never grows far beyond the requested limit.
+			if limitAlerts > 0 && int64(len(toMutate.Alerts)) >= 2*limitAlerts {
+				toMutate.Alerts = apimodels.AlertsBy(apimodels.AlertsByImportance).TopK(toMutate.Alerts, int(limitAlerts))
+			}
 			valString := ""
 			if alertState.State == eval.Alerting || alertState.State == eval.Pending || alertState.State == eval.Recovering {
 				valString = FormatValues(alertState)
@@ -522,6 +548,7 @@ type paginationContext struct {
 	labelOptions       []ngmodels.LabelOption
 	limitAlertsPerRule int64
 	limitRulesPerGroup int64
+	explicitPagination bool
 	compact            bool
 }
 
@@ -580,10 +607,7 @@ func (ctx *paginationContext) fetchAndFilterPage(log log.Logger, store ListAlert
 
 	// Load provenance for this page's rules
 	if ctx.provenanceStore != nil {
-		maxGroups := getInt64WithDefault(ctx.opts.Query, "group_limit", -1)
-		maxRules := getInt64WithDefault(ctx.opts.Query, "rule_limit", -1)
-
-		if maxGroups > 0 || maxRules > 0 {
+		if ctx.explicitPagination {
 			// Paginated, fetch and merge provenances for this page
 			uids := make([]string, 0, len(ruleList))
 			for _, rule := range ruleList {
@@ -680,14 +704,14 @@ func paginateRuleGroups(log log.Logger, store ListAlertRulesStoreV2, ctx *pagina
 	rulesReturned := int64(0)
 
 	for {
-		remainingGroups := maxGroups
+		// Zero means the store applies no limit for that dimension.
+		var remainingGroups, remainingRules int64
 		if maxGroups > 0 {
 			remainingGroups = maxGroups - groupsReturned
 			if remainingGroups <= 0 {
 				break
 			}
 		}
-		remainingRules := maxRules
 		if maxRules > 0 {
 			remainingRules = maxRules - rulesReturned
 			if remainingRules <= 0 {
@@ -763,8 +787,14 @@ func PrepareRuleGroupStatusesV2(log log.Logger, store ListAlertRulesStoreV2, opt
 		attribute.Int64("panel_id", panelID),
 	)
 
-	limitRulesPerGroup := getInt64WithDefault(opts.Query, "limit_rules", -1)
-	limitAlertsPerRule := getInt64WithDefault(opts.Query, "limit_alerts", -1)
+	limitRulesPerGroup, err := parseLimit(opts.Query, "limit_rules", -1, math.MaxInt64)
+	if err != nil {
+		return badRequestError(err)
+	}
+	limitAlertsPerRule, err := parseLimit(opts.Query, "limit_alerts", MaxAlertsPerRule, MaxAlertsPerRule)
+	if err != nil {
+		return badRequestError(err)
+	}
 	span.SetAttributes(
 		attribute.Int64("limit_rules", limitRulesPerGroup),
 		attribute.Int64("limit_alerts", limitAlertsPerRule),
@@ -907,8 +937,19 @@ func PrepareRuleGroupStatusesV2(log log.Logger, store ListAlertRulesStoreV2, opt
 	//   - Example: rule_limit=15 with groups of [10, 10, 10] rules returns first 2 groups, 20 rules total
 	//
 	// When both limits are specified, whichever limit is reached first takes precedence.
-	maxGroups := getInt64WithDefault(opts.Query, "group_limit", -1)
-	maxRules := getInt64WithDefault(opts.Query, "rule_limit", -1)
+	// When neither is specified, group_limit defaults to DefaultRuleGroupLimit.
+	maxGroups, err := parseLimit(opts.Query, "group_limit", -1, MaxRuleGroupLimit)
+	if err != nil {
+		return badRequestError(err)
+	}
+	maxRules, err := parseLimit(opts.Query, "rule_limit", -1, MaxRuleLimit)
+	if err != nil {
+		return badRequestError(err)
+	}
+	explicitPagination := maxGroups != -1 || maxRules != -1
+	if !explicitPagination {
+		maxGroups = DefaultRuleGroupLimit
+	}
 	nextToken := opts.Query.Get("group_next_token")
 	span.SetAttributes(
 		attribute.Int64("group_limit", maxGroups),
@@ -956,6 +997,7 @@ func PrepareRuleGroupStatusesV2(log log.Logger, store ListAlertRulesStoreV2, opt
 		labelOptions:       labelOptions,
 		limitAlertsPerRule: limitAlertsPerRule,
 		limitRulesPerGroup: limitRulesPerGroup,
+		explicitPagination: explicitPagination,
 		compact:            compact,
 	}
 
@@ -970,8 +1012,8 @@ func PrepareRuleGroupStatusesV2(log log.Logger, store ListAlertRulesStoreV2, opt
 	ruleResponse.Data.RuleGroups = groups
 	ruleResponse.Data.NextToken = continueToken
 
-	// Only return Totals if there is no pagination
-	if maxGroups == -1 && maxRules == -1 {
+	// Only return Totals if the caller did not paginate and the response is complete
+	if !explicitPagination && continueToken == "" {
 		ruleResponse.Data.Totals = rulesTotals
 	}
 
@@ -998,8 +1040,18 @@ func PrepareRuleGroupStatuses(log log.Logger, store ListAlertRulesStore, opts Ru
 		return badRequestError(errors.New("panel_id must be set with dashboard_uid"))
 	}
 
-	limitRulesPerGroup := getInt64WithDefault(opts.Query, "limit_rules", -1)
-	limitAlertsPerRule := getInt64WithDefault(opts.Query, "limit_alerts", -1)
+	limitRulesPerGroup, err := parseLimit(opts.Query, "limit_rules", -1, math.MaxInt64)
+	if err != nil {
+		return badRequestError(err)
+	}
+	limitAlertsPerRule, err := parseLimit(opts.Query, "limit_alerts", MaxAlertsPerRule, MaxAlertsPerRule)
+	if err != nil {
+		return badRequestError(err)
+	}
+	maxGroups, err := parseLimit(opts.Query, "group_limit", -1, MaxRuleGroupLimit)
+	if err != nil {
+		return badRequestError(err)
+	}
 	matchers, err := getMatchersFromQuery(opts.Query, queryInstanceMatcher)
 	if err != nil {
 		return badRequestError(err)
@@ -1078,7 +1130,6 @@ func PrepareRuleGroupStatuses(log log.Logger, store ListAlertRulesStore, opts Ru
 		ruleNamesSet[rn] = struct{}{}
 	}
 
-	maxGroups := getInt64WithDefault(opts.Query, "group_limit", -1)
 	nextToken := opts.Query.Get("group_next_token")
 	if nextToken != "" {
 		if _, err := base64.URLEncoding.DecodeString(nextToken); err != nil {
@@ -1291,6 +1342,7 @@ func toRuleGroup(ctx context.Context, log log.Logger, groupKey ngmodels.AlertRul
 	}
 
 	rulesTotals := make(map[string]int64, len(rules))
+	limitAlerts = effectiveAlertsLimit(limitAlerts)
 
 	ngmodels.RulesGroup(rules).SortByGroupIndex()
 	for _, rule := range rules {
@@ -1338,11 +1390,9 @@ func toRuleGroup(ctx context.Context, log log.Logger, groupKey ngmodels.AlertRul
 
 		alertsBy := apimodels.AlertsBy(apimodels.AlertsByImportance)
 
-		if limitAlerts > -1 && int64(len(alertingRule.Alerts)) > limitAlerts {
+		if int64(len(alertingRule.Alerts)) > limitAlerts {
 			alertingRule.Alerts = alertsBy.TopK(alertingRule.Alerts, int(limitAlerts))
 		} else {
-			// If there is no effective limit, then just sort the alerts.
-			// For large numbers of alerts, this can be faster.
 			alertsBy.Sort(alertingRule.Alerts)
 		}
 
