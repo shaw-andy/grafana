@@ -2,6 +2,7 @@ package expr
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"time"
 
@@ -367,6 +368,94 @@ func convertTimeSeriesWideToFullLong(frames data.Frames) (data.Frames, error) {
 	out := data.NewFrame("", fields...)
 	out.Meta = &data.FrameMeta{Type: timeseriesFullLongType}
 	return data.Frames{out}, nil
+}
+
+// fullLongCellCount returns the number of cells (rows × columns) in the table that
+// ConvertToFullLong would build for frames, without building it. Every distinct label
+// name becomes a column with a cell for every row, so this must be checked against the
+// SQL input cell limit before converting.
+//
+// When maxCells > 0, counting stops as soon as the table is known to exceed maxCells and
+// a value above maxCells is returned, so inputs with very many label names are rejected
+// without collecting all of them.
+func fullLongCellCount(frames data.Frames, maxCells int64) int64 {
+	if len(frames) == 0 || frames[0].Meta == nil {
+		return 0
+	}
+
+	var fixedCols int64
+	timeSeries := false
+	switch frames[0].Meta.Type {
+	case data.FrameTypeNumericMulti, data.FrameTypeNumericWide:
+		fixedCols = 2 // metric, value
+	case data.FrameTypeTimeSeriesMulti, data.FrameTypeTimeSeriesWide:
+		fixedCols = 3 // time, value, metric
+		timeSeries = true
+	default:
+		return 0
+	}
+
+	var rows int64
+	maxLabelsPerField := 0
+	hasDisplayCol := false
+	eachNumericField := func(fn func(f *data.Field) bool) {
+		for _, frame := range frames {
+			if frame == nil {
+				continue
+			}
+			for _, f := range frame.Fields {
+				if f.Type().Numeric() && !fn(f) {
+					return
+				}
+			}
+		}
+	}
+
+	eachNumericField(func(f *data.Field) bool {
+		if timeSeries {
+			rows += int64(f.Len())
+		} else if f.Len() > 0 {
+			rows++
+		}
+		if f.Config != nil && f.Config.DisplayNameFromDS != "" {
+			hasDisplayCol = true
+		}
+		maxLabelsPerField = max(maxLabelsPerField, len(f.Labels))
+		return true
+	})
+	if rows == 0 {
+		return 0
+	}
+
+	cells := func(cols int64) int64 {
+		if cols > math.MaxInt64/rows {
+			return math.MaxInt64
+		}
+		return rows * cols
+	}
+
+	cols := fixedCols
+	if hasDisplayCol {
+		cols++
+	}
+	if maxCells > 0 && cells(cols+int64(maxLabelsPerField)) > maxCells {
+		return cells(cols + int64(maxLabelsPerField))
+	}
+
+	labelKeys := map[string]struct{}{}
+	eachNumericField(func(f *data.Field) bool {
+		for k := range f.Labels {
+			if _, ok := labelKeys[k]; ok {
+				continue
+			}
+			labelKeys[k] = struct{}{}
+			if maxCells > 0 && cells(cols+int64(len(labelKeys))) > maxCells {
+				return false
+			}
+		}
+		return true
+	})
+	return cells(cols + int64(len(labelKeys)))
 }
 
 func supportedToLongConversion(inputType data.FrameType) bool {

@@ -177,6 +177,7 @@ func TestHandleSqlInput(t *testing.T) {
 	tests := []struct {
 		name        string
 		frames      data.Frames
+		cellLimit   int64
 		expectErr   string
 		expectFrame bool
 		converted   bool
@@ -247,11 +248,44 @@ func TestHandleSqlInput(t *testing.T) {
 			expectErr: "missing time field",
 			converted: true,
 		},
+		{
+			name: "timeseries-wide within the cell limit is converted",
+			frames: data.Frames{
+				wideSeries(10, 2), // 10 rows × (time, value, metric + 2 labels)
+			},
+			cellLimit:   50,
+			expectFrame: true,
+			converted:   true,
+		},
+		{
+			name: "timeseries-wide whose label columns exceed the cell limit is refused",
+			frames: data.Frames{
+				wideSeries(2000, 200),
+			},
+			cellLimit: 100000,
+			expectErr: "exceeded the configured limit of 100000",
+			converted: true,
+		},
+		{
+			name: "numeric-multi whose label columns exceed the cell limit is refused",
+			frames: func() data.Frames {
+				frames := make(data.Frames, 0, 50)
+				for i := range 50 {
+					frames = append(frames, data.NewFrame("",
+						data.NewField("value", data.Labels{fmt.Sprintf("k%d", i): "v"}, []float64{1}),
+					).SetMeta(&data.FrameMeta{Type: data.FrameTypeNumericMulti}))
+				}
+				return frames // 50 rows × (metric, value + 50 labels)
+			}(),
+			cellLimit: 2000,
+			expectErr: "exceeded the configured limit of 2000",
+			converted: true,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			res, c := handleSqlInput(t.Context(), &testTracer{}, "a", map[string]struct{}{"b": {}}, "fakeDS", tc.frames)
+			res, c := handleSqlInput(t.Context(), &testTracer{}, "a", map[string]struct{}{"b": {}}, "fakeDS", tc.frames, tc.cellLimit)
 			require.Equal(t, tc.converted, c, "conversion bool mismatch")
 			if tc.expectErr != "" {
 				require.Error(t, res.Error)

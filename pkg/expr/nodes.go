@@ -457,7 +457,7 @@ func (dn *DSNode) Execute(ctx context.Context, now time.Time, _ mathexp.Vars, s 
 		var converted bool
 		dataType := categorizeFrameInputType(dataFrames)
 
-		result, converted = handleSqlInput(ctx, s.tracer, dn.RefID(), dn.IsInputTo(), dn.datasource.Type, dataFrames)
+		result, converted = handleSqlInput(ctx, s.tracer, dn.RefID(), dn.IsInputTo(), dn.datasource.Type, dataFrames, s.cfg.SQLExpressionCellLimit)
 		status := "ok"
 		if result.Error != nil {
 			status = "error"
