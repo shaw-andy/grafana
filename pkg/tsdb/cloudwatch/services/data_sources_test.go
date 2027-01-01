@@ -8,7 +8,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	cloudwatchlogstypes "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
 	"github.com/grafana/grafana-aws-sdk/pkg/awsds"
-	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -110,7 +110,7 @@ func TestGetDataSourcesPageLimit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			if tt.configLimit != "" {
-				ctx = backend.WithGrafanaConfig(ctx, backend.NewGrafanaCfg(map[string]string{
+				ctx = config.WithGrafanaConfig(ctx, config.NewGrafanaCfg(map[string]string{
 					awsds.ListMetricsPageLimitKeyName: tt.configLimit,
 				}))
 			}
