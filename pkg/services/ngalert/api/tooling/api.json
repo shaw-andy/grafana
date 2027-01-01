@@ -42,6 +42,9 @@
       "$ref": "#/definitions/Alert"
      },
      "type": "array"
+    },
+    "nextToken": {
+     "type": "string"
     }
    },
    "required": [

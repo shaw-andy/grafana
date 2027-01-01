@@ -275,6 +275,74 @@ func TestRouteGetAlertStatuses(t *testing.T) {
 	}
 }`, string(r.Body()))
 	})
+
+	getAlertStatuses := func(t *testing.T, api PrometheusSrv, query string) (int, apimodels.AlertResponse) {
+		t.Helper()
+		req, err := http.NewRequest("GET", "/api/v1/alerts"+query, nil)
+		require.NoError(t, err)
+		c := &contextmodel.ReqContext{Context: &web.Context{Req: req}, SignedInUser: &user.SignedInUser{OrgID: orgID}}
+		r := api.RouteGetAlertStatuses(c)
+		var res apimodels.AlertResponse
+		require.NoError(t, json.Unmarshal(r.Body(), &res))
+		return r.Status(), res
+	}
+
+	t.Run("returns the default page size and pages through every instance once", func(t *testing.T) {
+		_, fakeAIM, api := setupAPI(t)
+		const total = 2*DefaultAlertStatusesLimit + 7
+		fakeAIM.GenerateAlertInstances(orgID, util.GenerateShortUID(), total, withFingerprintCacheID())
+
+		seen := map[string]struct{}{}
+		query := ""
+		for page := 0; ; page++ {
+			require.Less(t, page, 10)
+			status, res := getAlertStatuses(t, api, query)
+			require.Equal(t, http.StatusOK, status)
+			require.LessOrEqual(t, len(res.Data.Alerts), DefaultAlertStatusesLimit)
+			for _, a := range res.Data.Alerts {
+				name := a.Labels.Get("alertname")
+				require.NotContains(t, seen, name)
+				seen[name] = struct{}{}
+			}
+			if res.Data.NextToken == "" {
+				break
+			}
+			require.Len(t, res.Data.Alerts, DefaultAlertStatusesLimit)
+			query = "?next_token=" + url.QueryEscape(res.Data.NextToken)
+		}
+		require.Len(t, seen, total)
+	})
+
+	t.Run("caps the limit at the maximum page size", func(t *testing.T) {
+		_, fakeAIM, api := setupAPI(t)
+		fakeAIM.GenerateAlertInstances(orgID, util.GenerateShortUID(), MaxAlertStatusesLimit+1, withFingerprintCacheID())
+
+		status, res := getAlertStatuses(t, api, fmt.Sprintf("?limit=%d", 100*MaxAlertStatusesLimit))
+		require.Equal(t, http.StatusOK, status)
+		require.Len(t, res.Data.Alerts, MaxAlertStatusesLimit)
+		require.NotEmpty(t, res.Data.NextToken)
+
+		status, res = getAlertStatuses(t, api, "?limit=5")
+		require.Equal(t, http.StatusOK, status)
+		require.Len(t, res.Data.Alerts, 5)
+	})
+
+	t.Run("rejects an invalid next_token", func(t *testing.T) {
+		_, fakeAIM, api := setupAPI(t)
+		fakeAIM.GenerateAlertInstances(orgID, util.GenerateShortUID(), 2, withFingerprintCacheID())
+
+		status, res := getAlertStatuses(t, api, "?next_token=not-a-token")
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Equal(t, "error", res.Status)
+		require.Empty(t, res.Data.Alerts)
+	})
+}
+
+func withFingerprintCacheID() forEachState {
+	return func(s *state.State) *state.State {
+		s.CacheID = s.Labels.Fingerprint()
+		return s
+	}
 }
 
 func withAlertingState() forEachState {

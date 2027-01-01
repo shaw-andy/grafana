@@ -80,7 +80,8 @@ type RuleDiscovery struct {
 // swagger:model
 type AlertDiscovery struct {
 	// required: true
-	Alerts []*Alert `json:"alerts"`
+	Alerts    []*Alert `json:"alerts"`
+	NextToken string   `json:"nextToken,omitempty"`
 }
 
 // swagger:model
@@ -365,6 +366,17 @@ type GetGrafanaAlertStatusesParams struct {
 	// required: false
 	// default: false
 	IncludeInternalLabels bool `json:"includeInternalLabels"`
+
+	// Maximum number of alert instances to return. Values above 1000 are capped at 1000.
+	// in: query
+	// required: false
+	// default: 100
+	Limit int64 `json:"limit"`
+
+	// Continuation token for pagination. Use the value returned in the previous response's "nextToken" field.
+	// in: query
+	// required: false
+	NextToken string `json:"next_token"`
 }
 
 // swagger:parameters RouteGetGrafanaRuleStatuses
