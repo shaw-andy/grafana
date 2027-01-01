@@ -3,6 +3,7 @@ package userimpl
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/open-feature/go-sdk/openfeature"
 	"go.opentelemetry.io/otel/attribute"
@@ -19,6 +20,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/quota"
+	"github.com/grafana/grafana/pkg/services/serviceaccounts"
 	"github.com/grafana/grafana/pkg/services/supportbundles"
 	"github.com/grafana/grafana/pkg/services/team"
 	"github.com/grafana/grafana/pkg/services/user"
@@ -63,6 +65,14 @@ func ProvideService(sql legacysql.LegacyDatabaseProvider,
 }
 
 func (s *Service) Create(ctx context.Context, cmd *user.CreateUserCommand) (*user.User, error) {
+	login := cmd.Login
+	if len(login) == 0 {
+		login = cmd.Email
+	}
+	if !cmd.IsServiceAccount && serviceaccounts.IsGeneratedLogin(login) {
+		return nil, user.ErrReservedLogin.Errorf("login %q is reserved for service accounts", login)
+	}
+
 	if s.isKubernetesUserServiceEnabled(ctx) && !s.shouldFallbackToLegacy(ctx) {
 		return s.k8sService.Create(s.k8sCtxWithIdentity(ctx), cmd)
 	}
@@ -138,11 +148,30 @@ func (s *Service) GetByEmail(ctx context.Context, cmd *user.GetUserByEmailQuery)
 }
 
 func (s *Service) Update(ctx context.Context, cmd *user.UpdateUserCommand) error {
+	if serviceaccounts.IsGeneratedLogin(cmd.Login) {
+		if err := s.checkReservedLoginUpdate(ctx, cmd); err != nil {
+			return err
+		}
+	}
+
 	if s.isKubernetesUserServiceEnabled(ctx) && !s.shouldFallbackToLegacy(ctx) {
 		return s.k8sService.Update(s.k8sCtxWithIdentity(ctx), cmd)
 	}
 
 	return s.legacyService.Update(ctx, cmd)
+}
+
+// checkReservedLoginUpdate rejects moving a regular user onto a service account login.
+// Users that already hold such a login keep it, so their other profile fields can still be saved.
+func (s *Service) checkReservedLoginUpdate(ctx context.Context, cmd *user.UpdateUserCommand) error {
+	usr, err := s.GetByID(ctx, &user.GetUserByIDQuery{ID: cmd.UserID})
+	if err != nil {
+		return err
+	}
+	if usr.IsServiceAccount || strings.EqualFold(usr.Login, strings.TrimSpace(cmd.Login)) {
+		return nil
+	}
+	return user.ErrReservedLogin.Errorf("login %q is reserved for service accounts", cmd.Login)
 }
 
 func (s *Service) UpdateLastSeenAt(ctx context.Context, cmd *user.UpdateUserLastSeenAtCommand) error {

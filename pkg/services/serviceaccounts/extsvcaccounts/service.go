@@ -165,6 +165,11 @@ func (esa *ExtSvcAccountsService) SaveExternalService(ctx context.Context, cmd *
 		OrgID:       esa.defaultOrgID,
 		Permissions: cmd.Self.Permissions,
 	})
+	if errors.Is(err, sa.ErrServiceAccountLoginTaken) {
+		// A user holding the service account login must not keep the plugin from loading.
+		ctxLogger.Error("Skipping service account creation, its login is already used by a user", "service", slug, "error", err.Error())
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

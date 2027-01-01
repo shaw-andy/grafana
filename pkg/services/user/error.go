@@ -24,4 +24,5 @@ var (
 	)
 	ErrPasswordMissmatch    = errutil.BadRequest("user.password-missmatch", errutil.WithPublicMessage("Invalid old password"))
 	ErrNewPasswordSameAsOld = errutil.BadRequest("user.password-same-as-old", errutil.WithPublicMessage("New password can't be the same as the old one."))
+	ErrReservedLogin        = errutil.BadRequest("user.reserved-login", errutil.WithPublicMessage("This username is reserved for service accounts"))
 )

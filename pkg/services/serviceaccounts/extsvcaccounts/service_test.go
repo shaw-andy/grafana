@@ -332,6 +332,47 @@ func TestExtSvcAccountsService_SaveExternalService(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "should skip service account when its login is used by a user",
+			init: func(env *TestEnv) {
+				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, autoAssignOrgID, sa.ExtSvcPrefix+extSvcSlug).
+					Return(int64(0), sa.ErrServiceAccountNotFound.Errorf("mock"))
+				env.SaSvc.On("CreateServiceAccount", mock.Anything, autoAssignOrgID, mock.Anything).
+					Return((*sa.ServiceAccountDTO)(nil), sa.ErrServiceAccountLoginTaken.Errorf("mock"))
+			},
+			cmd: extsvcauth.ExternalServiceRegistration{
+				Name: extSvcSlug,
+				Self: extsvcauth.SelfCfg{
+					Enabled:     true,
+					Permissions: extSvcPerms,
+				},
+			},
+			checks: func(t *testing.T, env *TestEnv) {
+				env.SaSvc.AssertNotCalled(t, "EnableServiceAccount", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+				env.AcStore.AssertNotCalled(t, "SaveExternalServiceRole", mock.Anything, mock.Anything)
+				_, ok, _ := env.SkvStore.Get(context.Background(), autoAssignOrgID, extSvcSlug, kvStoreType)
+				require.False(t, ok, "no secret should have been stored")
+			},
+			want:    nil,
+			wantErr: false,
+		},
+		{
+			name: "should fail when the service account login already exists",
+			init: func(env *TestEnv) {
+				env.SaSvc.On("RetrieveServiceAccountIdByName", mock.Anything, autoAssignOrgID, sa.ExtSvcPrefix+extSvcSlug).
+					Return(int64(0), sa.ErrServiceAccountNotFound.Errorf("mock"))
+				env.SaSvc.On("CreateServiceAccount", mock.Anything, autoAssignOrgID, mock.Anything).
+					Return((*sa.ServiceAccountDTO)(nil), sa.ErrServiceAccountAlreadyExists.Errorf("mock"))
+			},
+			cmd: extsvcauth.ExternalServiceRegistration{
+				Name: extSvcSlug,
+				Self: extsvcauth.SelfCfg{
+					Enabled:     true,
+					Permissions: extSvcPerms,
+				},
+			},
+			wantErr: true,
+		},
+		{
 			name: "should update service account",
 			init: func(env *TestEnv) {
 				// A previous service account was attached to this slug
