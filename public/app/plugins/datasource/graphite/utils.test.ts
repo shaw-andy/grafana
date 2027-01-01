@@ -1,4 +1,4 @@
-import { reduceError } from './utils';
+import { reduceError, splitTagValuesParams } from './utils';
 
 const SAMPLE_500_PAGE = `<body style="background-color: #666666; color: black;">
 <center>
@@ -85,6 +85,31 @@ describe('Graphite utils', () => {
 
     expect(reduceError(error)).toMatchObject({
       message: 'ERROR MESSAGE',
+    });
+  });
+
+  describe('splitTagValuesParams', () => {
+    it.each([
+      ['server', ['server']],
+      ['server,server=~backend*', ['server', 'server=~backend*']],
+      ['server,server=~{a,b}*,env=prod', ['server', 'server=~{a,b}*', 'env=prod']],
+      ['server,a=~{x,y},b=~{z,w}', ['server', 'a=~{x,y}', 'b=~{z,w}']],
+      [',,', ['', '', '']],
+      ['', ['']],
+      ['a,b}', ['a,b}']],
+      ['a{,b', ['a{', 'b']],
+    ])('splits %p on commas outside braces', (params: string, expected: string[]) => {
+      expect(splitTagValuesParams(params)).toEqual(expected);
+      expect(splitTagValuesParams(params)).toEqual(params.split(/,(?![^{]*\})/));
+    });
+
+    it('splits long comma runs in linear time', () => {
+      const params = `{${',{'.repeat(200_000)}${','.repeat(200_000)}}`;
+
+      const started = performance.now();
+      splitTagValuesParams(params);
+
+      expect(performance.now() - started).toBeLessThan(500);
     });
   });
 });
