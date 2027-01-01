@@ -1505,6 +1505,24 @@ describe('graphiteDatasource', () => {
       expect(results).not.toBe(null);
     });
 
+    it('should keep commas inside braces as part of a tag values expression', () => {
+      ctx.ds.metricFindQuery('tag_values(server,server=~{backend,frontend}*,env=prod)');
+
+      expect(requestOptions.params?.tag).toBe('server');
+      expect(requestOptions.params?.expr).toEqual(['server=~{backend,frontend}*', 'env=prod']);
+    });
+
+    it('should parse tag values queries with a long run of commas without blocking', async () => {
+      const query = `tag_values(${','.repeat(80_000)})`;
+
+      const started = performance.now();
+      const pending = ctx.ds.metricFindQuery(query, { requestId: 'tag-values-commas' });
+      const blockedForMs = performance.now() - started;
+
+      expect(blockedForMs).toBeLessThan(500);
+      await pending.catch(() => undefined);
+    });
+
     it('/metrics/find should be POST', () => {
       const originalReplace = ctx.templateSrv.replace;
       ctx.templateSrv.replace = jest

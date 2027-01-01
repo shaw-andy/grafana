@@ -26,6 +26,30 @@ export function isGraphiteParserError(e: unknown): e is GraphiteParserError {
   return typeof e === 'object' && e !== null && 'message' in e && 'pos' in e;
 }
 
+/**
+ * Splits a tag_values() argument list on commas, keeping commas inside `{...}` alternations
+ * such as `server=~{a,b}` as part of the expression. A comma is kept when the nearest brace
+ * after it is a closing one, scanning right to left so the work stays linear in the input size.
+ */
+export function splitTagValuesParams(params: string): string[] {
+  const parts: string[] = [];
+  let insideBraces = false;
+  let end = params.length;
+  for (let i = params.length - 1; i >= 0; i--) {
+    const char = params[i];
+    if (char === '}') {
+      insideBraces = true;
+    } else if (char === '{') {
+      insideBraces = false;
+    } else if (char === ',' && !insideBraces) {
+      parts.push(params.slice(i + 1, end));
+      end = i;
+    }
+  }
+  parts.push(params.slice(0, end));
+  return parts.reverse();
+}
+
 export const arrayMove = <T>(array: T[], fromIndex: number, toIndex: number): T[] => {
   array.splice(toIndex, 0, array.splice(fromIndex, 1)[0]);
   return array;

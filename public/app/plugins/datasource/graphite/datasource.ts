@@ -53,7 +53,7 @@ import {
   type MetricTankRequestMeta,
   type MetricTankSeriesMeta,
 } from './types';
-import { reduceError } from './utils';
+import { reduceError, splitTagValuesParams } from './utils';
 import { DEFAULT_GRAPHITE_VERSION } from './versions';
 
 const GRAPHITE_TAG_COMPARATORS = {
@@ -704,7 +704,7 @@ export class GraphiteDatasource
 
     // special handling for tag_values(<tag>[,<expression>]*), this is used for template variables
     let allParams = interpolatedQuery.match(/^tag_values\((.*)\)$/);
-    let expressions = allParams ? allParams[1].split(/,(?![^{]*\})/).filter((p) => !!p) : undefined;
+    let expressions = allParams ? splitTagValuesParams(allParams[1]).filter((p) => !!p) : undefined;
     if (expressions) {
       options.limit = 10000;
       return this.getTagValuesAutoComplete(expressions.slice(1), expressions[0], undefined, options);
