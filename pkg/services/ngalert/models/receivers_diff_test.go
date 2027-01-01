@@ -230,6 +230,20 @@ func TestHasDifferentProtectedFields(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:     "any setting of a legacy version is protected",
+			existing: IntegrationGen(m.WithUID("1"), m.WithValidConfigVersion("email", schema.V0mimir1))(),
+			incoming: IntegrationGen(
+				m.WithValidConfigVersion("email", schema.V0mimir1),
+				m.AddSetting("smarthost", "smtp.example.org:25"),
+				m.WithUID("1"),
+			)(),
+			expected: map[string][]string{
+				"1": {
+					"smarthost",
+				},
+			},
+		},
 	}
 
 	for _, tc := range testCase {

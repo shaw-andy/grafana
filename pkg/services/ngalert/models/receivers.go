@@ -418,6 +418,38 @@ func (integration *Integration) Validate(decryptFn DecryptFn) error {
 	}, alertingNotify.NoopDecrypt)
 }
 
+// IsLegacyVersion reports whether the integration uses a schema version that is neither the current version of its type
+// nor creatable. Such versions are kept only so existing integrations keep working, and they can accept settings that
+// creatable versions do not expose, such as a custom SMTP host for email.
+func (integration *Integration) IsLegacyVersion() bool {
+	return !integration.Config.CanCreate && integration.Config.Version != integration.Config.GetTypeSchema().CurrentVersion
+}
+
+// ValidateIntegrationVersion returns an error if the integration uses a legacy schema version, unless it is an integration
+// of the existing receiver that already uses that version. The existing receiver is nil when the integration is new.
+func ValidateIntegrationVersion(existing *Receiver, integration *Integration) error {
+	if !integration.IsLegacyVersion() {
+		return nil
+	}
+	if existing != nil && integration.UID != "" {
+		current := existing.GetIntegrationByUID(integration.UID)
+		if current != nil && current.Config.Type() == integration.Config.Type() && current.Config.Version == integration.Config.Version {
+			return nil
+		}
+	}
+	return fmt.Errorf("version %s of integration type %s cannot be used for new integrations", integration.Config.Version, integration.Config.Type())
+}
+
+// ValidateIntegrationVersions runs ValidateIntegrationVersion for every integration of the incoming receiver.
+func ValidateIntegrationVersions(existing, incoming *Receiver) error {
+	for _, integration := range incoming.Integrations {
+		if err := ValidateIntegrationVersion(existing, integration); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ValidateIntegration(ctx context.Context, integration models.IntegrationConfig, decryptFunc alertingNotify.GetDecryptedValueFn) error {
 	if integration.Type == "" {
 		return fmt.Errorf("type should not be an empty string")

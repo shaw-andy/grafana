@@ -395,6 +395,9 @@ func (rs *ReceiverService) CreateReceiver(ctx context.Context, r *models.Receive
 	if err := rs.checkAllowedIntegrations(r); err != nil {
 		return nil, models.ErrReceiverInvalid(err)
 	}
+	if err := models.ValidateIntegrationVersions(nil, r); err != nil {
+		return nil, models.ErrReceiverInvalid(err)
+	}
 
 	logger := rs.log.FromContext(ctx).New("receiver", r.Name, "integrations", r.GetIntegrationTypes())
 
@@ -517,6 +520,10 @@ func (rs *ReceiverService) UpdateReceiver(ctx context.Context, r *models.Receive
 
 	if err := rs.provenanceValidator(ctx, existing.Provenance, r.Provenance); err != nil {
 		return nil, err
+	}
+
+	if err := models.ValidateIntegrationVersions(existing, r); err != nil {
+		return nil, models.ErrReceiverInvalid(err)
 	}
 
 	// if user does not have permissions to update protected, check the diff and return error if there is a change in protected fields

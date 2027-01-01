@@ -580,6 +580,15 @@ func TestReceiverService_Create(t *testing.T) {
 			expectedErr: models.ErrReceiverInvalidBase,
 		},
 		{
+			name: "create with legacy integration version fails",
+			user: writer,
+			receiver: models.CopyReceiverWith(baseReceiver, models.ReceiverMuts.WithIntegrations(
+				models.CopyIntegrationWith(emailIntegration, models.IntegrationMuts.WithValidConfigVersion(schema.EmailType, schema.V0mimir1)),
+			)),
+			expectedErr: models.ErrReceiverInvalidBase,
+			opts:        []createReceiverServiceSutOpt{withAllowedIntegrations(schema.EmailType)},
+		},
+		{
 			name: "create with case-only duplicate of secret field fails",
 			user: writer,
 			receiver: models.CopyReceiverWith(baseReceiver, models.ReceiverMuts.WithIntegrations(
@@ -762,10 +771,18 @@ func TestReceiverService_Update(t *testing.T) {
 	generated := func(n int) string { return fmt.Sprintf("[GENERATED]%d", n) }
 	isGenerated := func(s string) bool { return strings.HasPrefix(s, "[GENERATED]") }
 
+	writerWithoutProtected := &user.SignedInUser{OrgID: 1, Permissions: map[int64]map[string][]string{
+		1: {
+			accesscontrol.ActionAlertingReceiversUpdate: {models.ScopeReceiversAll},
+			accesscontrol.ActionAlertingReceiversRead:   {models.ScopeReceiversAll},
+		},
+	}}
+
 	rm := models.ReceiverMuts
 	im := models.IntegrationMuts
 	slackIntegration := models.IntegrationGen(models.IntegrationMuts.WithName("test receiver"), models.IntegrationMuts.WithValidConfig("slack"))()
 	emailIntegration := models.IntegrationGen(models.IntegrationMuts.WithName("test receiver"), models.IntegrationMuts.WithValidConfig("email"))()
+	legacyEmailIntegration := models.CopyIntegrationWith(emailIntegration, im.WithValidConfigVersion(schema.EmailType, schema.V0mimir1))
 	baseReceiver := models.ReceiverGen(models.ReceiverMuts.WithName("test receiver"), models.ReceiverMuts.WithIntegrations(slackIntegration))()
 
 	for _, tc := range []struct {
@@ -933,6 +950,37 @@ func TestReceiverService_Update(t *testing.T) {
 			receiver:    models.CopyReceiverWith(baseReceiver, models.ReceiverMuts.WithInvalidIntegration("slack")),
 			existing:    new(baseReceiver.Clone()),
 			expectedErr: models.ErrReceiverInvalidBase,
+		},
+		{
+			name:        "update that adds integration with legacy version fails",
+			user:        writer,
+			receiver:    models.CopyReceiverWith(baseReceiver, rm.WithIntegrations(slackIntegration, models.CopyIntegrationWith(legacyEmailIntegration, im.WithUID("")))),
+			existing:    new(baseReceiver.Clone()),
+			expectedErr: models.ErrReceiverInvalidBase,
+		},
+		{
+			name:        "update that switches integration to legacy version fails",
+			user:        writer,
+			receiver:    models.CopyReceiverWith(baseReceiver, rm.WithIntegrations(legacyEmailIntegration)),
+			existing:    new(models.CopyReceiverWith(baseReceiver, rm.WithIntegrations(emailIntegration))),
+			expectedErr: models.ErrReceiverInvalidBase,
+		},
+		{
+			name:                "update keeps existing integration with legacy version",
+			user:                writer,
+			receiver:            models.CopyReceiverWith(baseReceiver, rm.WithIntegrations(slackIntegration, legacyEmailIntegration)),
+			existing:            new(models.CopyReceiverWith(baseReceiver, rm.WithIntegrations(slackIntegration, legacyEmailIntegration))),
+			expectedUpdate:      models.CopyReceiverWith(baseReceiver, rm.WithIntegrations(slackIntegration, legacyEmailIntegration), rm.Encrypted(models.Base64Enrypt)),
+			expectedProvenances: map[string]models.Provenance{slackIntegration.UID: models.ProvenanceNone, legacyEmailIntegration.UID: models.ProvenanceNone},
+		},
+		{
+			name: "update that changes settings of legacy integration without protected permission fails",
+			user: writerWithoutProtected,
+			receiver: models.CopyReceiverWith(baseReceiver, rm.WithIntegrations(
+				models.CopyIntegrationWith(legacyEmailIntegration, im.AddSetting("smarthost", "smtp.example.org:25")),
+			)),
+			existing:    new(models.CopyReceiverWith(baseReceiver, rm.WithIntegrations(legacyEmailIntegration))),
+			expectedErr: ac.ErrAuthorizationBase,
 		},
 		{
 			name: "update with case-only duplicate of secret field fails",
