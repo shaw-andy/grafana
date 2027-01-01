@@ -397,6 +397,10 @@ func (v *AdmissionValidator) Validate(ctx context.Context, a admission.Attribute
 		return err
 	}
 
+	if err := validateClaimLabels(ctx, a, job); err != nil {
+		return err
+	}
+
 	if job.Spec.Action == provisioning.JobActionTest && (v.perfTestingEnabled == nil || !v.perfTestingEnabled(ctx)) {
 		return apierrors.NewInvalid(
 			provisioning.JobResourceInfo.GroupVersionKind().GroupKind(),
@@ -406,6 +410,32 @@ func (v *AdmissionValidator) Validate(ctx context.Context, a admission.Attribute
 	}
 
 	return ValidateJob(job, v.supportedResources)
+}
+
+// validateClaimLabels rejects claim label changes from anyone but the
+// provisioning service.
+func validateClaimLabels(ctx context.Context, a admission.Attributes, job *provisioning.Job) error {
+	if requester, err := identity.GetRequester(ctx); err != nil || !requester.IsIdentityType(types.TypeUser) {
+		if info, ok := types.AuthInfoFrom(ctx); ok && identity.IsProvisioningServiceIdentity(info) {
+			return nil
+		}
+	}
+
+	var previous map[string]string
+	if a.GetOperation() == admission.Update {
+		if old, ok := a.GetOldObject().(*provisioning.Job); ok {
+			previous = old.Labels
+		}
+	}
+	for _, key := range claimLabels {
+		value, set := job.Labels[key]
+		prevValue, prevSet := previous[key]
+		if set != prevSet || value != prevValue {
+			return apierrors.NewForbidden(provisioning.JobResourceInfo.GroupResource(), job.Name,
+				fmt.Errorf("label %s may only be set by the provisioning service", key))
+		}
+	}
+	return nil
 }
 
 func validateAuthor(ctx context.Context, a admission.Attributes, job *provisioning.Job) error {
