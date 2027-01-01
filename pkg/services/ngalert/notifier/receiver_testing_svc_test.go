@@ -141,6 +141,13 @@ func TestReceiverTestingService_TestNewReceiverIntegration(t *testing.T) {
 			expectedErr:         models.ErrReceiverTestingInvalidIntegrationBase,
 		},
 		{
+			name:                "legacy integration version is rejected",
+			integration:         new(models.CopyIntegrationWith(validEmailIntegration, models.IntegrationMuts.WithValidConfigVersion(schema.EmailType, schema.V0mimir1))),
+			user:                userAuthorizedToCreate,
+			allowedIntegrations: map[schema.IntegrationType]struct{}{schema.EmailType: {}},
+			expectedErr:         models.ErrReceiverTestingInvalidIntegrationBase,
+		},
+		{
 			name:        "email validation passes",
 			integration: &validEmailIntegration,
 			user:        userAuthorizedToCreate,
@@ -283,6 +290,32 @@ func TestReceiverTestingService_PatchIntegrationAndTest(t *testing.T) {
 				models.IntegrationMuts.AddSetting("url", "http://different-url.com"),
 			)()),
 			expectedErr: ac.ErrAuthorizationBase,
+		},
+		{
+			name:        "error if new integration uses legacy version",
+			receiverUID: receiverUID,
+			integration: new(models.IntegrationGen(
+				models.IntegrationMuts.WithUID(""),
+				models.IntegrationMuts.WithValidConfigVersion(schema.EmailType, schema.V0mimir1),
+			)()),
+			expectedErr: models.ErrReceiverTestingInvalidIntegrationBase,
+		},
+		{
+			name:        "error if existing integration is switched to legacy version",
+			receiverUID: receiverUID,
+			user: &user.SignedInUser{OrgID: orgID, OrgRole: org.RoleNone, Permissions: map[int64]map[string][]string{
+				orgID: {
+					accesscontrol.ActionAlertingReceiversTestCreate:      []string{models.ScopeReceiversAll},
+					accesscontrol.ActionAlertingReceiversRead:            []string{models.ScopeReceiversAll},
+					accesscontrol.ActionAlertingReceiversUpdate:          []string{models.ScopeReceiversAll},
+					accesscontrol.ActionAlertingReceiversUpdateProtected: []string{models.ScopeReceiversAll},
+				},
+			}},
+			integration: new(models.IntegrationGen(
+				models.IntegrationMuts.WithUID(integrationUID),
+				models.IntegrationMuts.WithValidConfigVersion(schema.WebhookType, schema.V0mimir1),
+			)()),
+			expectedErr: models.ErrReceiverTestingInvalidIntegrationBase,
 		},
 	}
 	for _, tc := range testCases {

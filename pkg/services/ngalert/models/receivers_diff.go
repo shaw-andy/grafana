@@ -169,7 +169,8 @@ func HasIntegrationsDifferentProtectedFields(existing, incoming *Integration) []
 	var result []schema.IntegrationFieldPath
 	settingsDiff := diff.GetSettingsPaths()
 	for _, path := range settingsDiff {
-		if incoming.Config.IsProtectedField(path) {
+		// Legacy versions accept settings that current versions do not expose, such as the SMTP host, so any change to them is protected.
+		if incoming.IsLegacyVersion() || incoming.Config.IsProtectedField(path) {
 			result = append(result, path)
 		}
 	}

@@ -117,6 +117,40 @@ func TestIntegration_Validate(t *testing.T) {
 	}
 }
 
+func TestValidateIntegrationVersion(t *testing.T) {
+	legacyEmail := IntegrationGen(IntegrationMuts.WithUID("email-uid"), IntegrationMuts.WithValidConfigVersion(schema.EmailType, schema.V0mimir1))()
+	currentEmail := IntegrationGen(IntegrationMuts.WithUID("email-uid"), IntegrationMuts.WithValidConfig(schema.EmailType))()
+	existingLegacy := &Receiver{Integrations: []*Integration{new(legacyEmail.Clone())}}
+	existingCurrent := &Receiver{Integrations: []*Integration{new(currentEmail.Clone())}}
+
+	t.Run("allows the current version of a type", func(t *testing.T) {
+		require.NoError(t, ValidateIntegrationVersion(nil, &currentEmail))
+	})
+
+	t.Run("allows the current version even if it cannot be created", func(t *testing.T) {
+		line := IntegrationGen(IntegrationMuts.WithValidConfig(schema.LineType))()
+		require.False(t, line.Config.CanCreate)
+		require.NoError(t, ValidateIntegrationVersion(nil, &line))
+	})
+
+	t.Run("rejects a legacy version for a new receiver", func(t *testing.T) {
+		require.Error(t, ValidateIntegrationVersion(nil, &legacyEmail))
+	})
+
+	t.Run("rejects a legacy version for a new integration", func(t *testing.T) {
+		newLegacy := CopyIntegrationWith(legacyEmail, IntegrationMuts.WithUID(""))
+		require.Error(t, ValidateIntegrationVersion(existingLegacy, &newLegacy))
+	})
+
+	t.Run("rejects switching an existing integration to a legacy version", func(t *testing.T) {
+		require.Error(t, ValidateIntegrationVersion(existingCurrent, &legacyEmail))
+	})
+
+	t.Run("allows an existing integration to keep its legacy version", func(t *testing.T) {
+		require.NoError(t, ValidateIntegrationVersion(existingLegacy, &legacyEmail))
+	})
+}
+
 func TestIntegration_WithExistingSecureFields(t *testing.T) {
 	testutil.SkipIntegrationTestInShortMode(t)
 

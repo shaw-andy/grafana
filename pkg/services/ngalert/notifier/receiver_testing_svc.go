@@ -145,6 +145,9 @@ func (t *ReceiverTestingService) testIntegration(ctx context.Context, user ident
 			)
 		}
 	}
+	if err := models.ValidateIntegrationVersion(receiver, &integration); err != nil {
+		return IntegrationTestResult{}, models.ErrReceiverTestingInvalidIntegration(err.Error())
+	}
 	alertParam, err := convertToAlertParam(alert)
 	if err != nil {
 		return IntegrationTestResult{}, models.ErrReceiverTestingInvalidIntegration(err.Error())
