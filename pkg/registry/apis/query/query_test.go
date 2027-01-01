@@ -24,8 +24,10 @@ import (
 	"github.com/grafana/grafana/pkg/expr"
 	"github.com/grafana/grafana/pkg/infra/log"
 	"github.com/grafana/grafana/pkg/infra/tracing"
+	"github.com/grafana/grafana/pkg/plugins"
 	"github.com/grafana/grafana/pkg/registry/apis/query/clientapi"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
+	"github.com/grafana/grafana/pkg/services/ngalert/models"
 )
 
 func loadTestdataFrames(t *testing.T, filename string) *backend.QueryDataResponse {
@@ -245,22 +247,108 @@ func TestQueryAPI(t *testing.T) {
 	}
 }
 
+func TestQueryAPIReturnsPublicErrorMessages(t *testing.T) {
+	const internalDetail = "dial tcp 10.0.0.1:50051: connect: connection refused"
+	pluginErr := plugins.ErrPluginRequestFailureErrorBase.Errorf("client: failed to query data: %s", internalDetail)
+	publicMessage := pluginErr.Public().Message
+	require.NotContains(t, publicMessage, internalDetail)
+
+	promQuery := `{
+		"refId": "A",
+		"datasource": {"type": "prometheus", "uid": "demo-prom"},
+		"expr": "up"
+	}`
+	mathExpr := `{
+		"refId": "B",
+		"datasource": {"type": "__expr__", "uid": "__expr__"},
+		"type": "math",
+		"expression": "$A * 2"
+	}`
+	request := func(queries ...string) string {
+		return `{"from": "now-1h", "to": "now", "queries": [` + strings.Join(queries, ",") + `]}`
+	}
+
+	testCases := []struct {
+		name    string
+		handler func(b *QueryAPIBuilder) http.HandlerFunc
+		body    string
+		headers map[string]string
+	}{
+		{
+			name:    "query with server side expression",
+			handler: func(b *QueryAPIBuilder) http.HandlerFunc { return b.QueryDatasources },
+			body:    request(promQuery, mathExpr),
+		},
+		{
+			name:    "query from alerting",
+			handler: func(b *QueryAPIBuilder) http.HandlerFunc { return b.QueryDatasources },
+			body:    request(promQuery),
+			headers: map[string]string{models.FromAlertHeaderName: "true"},
+		},
+		{
+			name:    "single datasource query",
+			handler: func(b *QueryAPIBuilder) http.HandlerFunc { return b.QueryDatasources },
+			body:    request(promQuery),
+		},
+		{
+			name:    "sql schemas",
+			handler: func(b *QueryAPIBuilder) http.HandlerFunc { return b.GetSQLSchemas },
+			body:    request(promQuery),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			builder := &QueryAPIBuilder{
+				converter: &expr.ResultConverter{
+					Features: featuremgmt.WithFeatures(),
+					Tracer:   tracing.InitializeTracerForTest(),
+				},
+				instanceProvider:       mockInstanceProvider{queryErr: pluginErr},
+				tracer:                 tracing.InitializeTracerForTest(),
+				log:                    log.New("test"),
+				legacyDatasourceLookup: &mockLegacyDataSourceLookup{},
+				reportStatus:           func(context.Context, int) {},
+			}
+
+			reqCtx := claims.WithAuthInfo(identity.WithRequester(context.Background(), mockUser{}), &mockAuthInfo{})
+			req := httptest.NewRequestWithContext(reqCtx, http.MethodPost, "/some-path", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			for key, value := range tc.headers {
+				req.Header.Set(key, value)
+			}
+
+			rr := httptest.NewRecorder()
+			tc.handler(builder)(rr, req)
+
+			body := rr.Body.String()
+			require.Contains(t, body, publicMessage)
+			require.NotContains(t, body, internalDetail)
+			require.NotContains(t, body, "client: failed to query data")
+		})
+	}
+}
+
 type mockInstanceProvider struct {
 	stubbedFrame *data.Frame
+	queryErr     error
 }
 
 type mockInstance struct {
 	stubbedFrame *data.Frame
+	queryErr     error
 	logger       log.Logger
 }
 
 type mockClient struct {
 	stubbedFrame *data.Frame
+	queryErr     error
 }
 
 func (m mockInstanceProvider) GetInstance(ctx context.Context, logger log.Logger, headers map[string]string) (clientapi.Instance, error) {
 	instance := mockInstance{
 		stubbedFrame: m.stubbedFrame,
+		queryErr:     m.queryErr,
 		logger:       logger,
 	}
 	return instance, nil
@@ -280,11 +368,15 @@ func (m mockInstance) GetLogger() log.Logger {
 func (m mockInstance) GetDataSourceClient(ctx context.Context, ref dataapi.DataSourceRef) (clientapi.QueryDataClient, error) {
 	mclient := mockClient{
 		stubbedFrame: m.stubbedFrame,
+		queryErr:     m.queryErr,
 	}
 	return mclient, nil
 }
 
 func (m mockClient) QueryData(ctx context.Context, req dataapi.QueryDataRequest) (*backend.QueryDataResponse, error) {
+	if m.queryErr != nil {
+		return nil, m.queryErr
+	}
 	responses := make(backend.Responses)
 	for i := range req.Queries {
 		refID := req.Queries[i].RefID

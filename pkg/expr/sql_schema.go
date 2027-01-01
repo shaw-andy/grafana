@@ -2,8 +2,10 @@ package expr
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 	queryV0 "github.com/grafana/grafana/pkg/apis/datasource/v0alpha1"
 	"github.com/grafana/grafana/pkg/expr/mathexp"
 	"github.com/grafana/grafana/pkg/expr/sql"
@@ -39,12 +41,12 @@ func (s *Service) GetSQLSchemas(ctx context.Context, req Request) (queryV0.SQLSc
 		// TODO: check where time is coming from, don't recall
 		res, err := dsNode.Execute(ctx, time.Now(), mathexp.Vars{}, s)
 		if err != nil {
-			schemas[dsNode.RefID()] = queryV0.SchemaInfo{Error: err.Error()}
+			schemas[dsNode.RefID()] = queryV0.SchemaInfo{Error: publicErrorMessage(err)}
 			continue
 			// we want to continue and get the schemas we can
 		}
 		if res.Error != nil {
-			schemas[dsNode.RefID()] = queryV0.SchemaInfo{Error: res.Error.Error()}
+			schemas[dsNode.RefID()] = queryV0.SchemaInfo{Error: publicErrorMessage(res.Error)}
 			continue
 			// we want to continue and get the schemas we can
 		}
@@ -82,4 +84,13 @@ func (s *Service) GetSQLSchemas(ctx context.Context, req Request) (queryV0.SQLSc
 	}
 
 	return schemas, nil
+}
+
+// publicErrorMessage returns the public form of a Grafana error. The log message
+// can carry wrapped plugin or transport details and must not reach the caller.
+func publicErrorMessage(err error) string {
+	if utilErr, ok := errors.AsType[errutil.Error](err); ok {
+		return utilErr.Public().Error()
+	}
+	return err.Error()
 }
