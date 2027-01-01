@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -358,8 +360,10 @@ func extractNumberSetFromSQLForAlerting(frame *data.Frame) ([]mathexp.Number, er
 //  2. If the input is a single frame (no labels, no declared type), it passes through as-is.
 //  3. If the input has multiple frames or label metadata but lacks a supported type, it returns an error.
 //
+// Conversion is refused, without building the table, when the converted table would exceed cellLimit cells.
+//
 // The returned bool indicates if the input was (attempted to be) converted or passed through as-is.
-func handleSqlInput(ctx context.Context, tracer trace.Tracer, refID string, forRefIDs map[string]struct{}, dsType string, dataFrames data.Frames) (mathexp.Results, bool) {
+func handleSqlInput(ctx context.Context, tracer trace.Tracer, refID string, forRefIDs map[string]struct{}, dsType string, dataFrames data.Frames, cellLimit int64) (mathexp.Results, bool) {
 	_, span := tracer.Start(ctx, "SSE.HandleConvertSQLInput")
 	start := time.Now()
 	var result mathexp.Results
@@ -419,6 +423,12 @@ func handleSqlInput(ctx context.Context, tracer trace.Tracer, refID string, forR
 	}
 
 	if supportedToLongConversion(metaType) {
+		// limit of 0 or less means no limit (following convention)
+		if cellLimit > 0 && fullLongCellCount(dataFrames, cellLimit) > cellLimit {
+			result.Error = sql.MakeInputLimitExceededError(sqlRefIDs(refID, forRefIDs), cellLimit)
+			return result, true
+		}
+
 		convertedFrames, err := ConvertToFullLong(dataFrames)
 		if err != nil {
 			result.Error = sql.MakeInputConvertError(err, refID, forRefIDs, dsType)
@@ -464,6 +474,20 @@ func handleSqlInput(ctx context.Context, tracer trace.Tracer, refID string, forR
 		mathexp.TableData{Frame: first},
 	}
 	return result, false
+}
+
+// sqlRefIDs names the SQL expressions that read from the query refID, falling back to
+// refID itself when the input is not tied to a specific expression.
+func sqlRefIDs(refID string, forRefIDs map[string]struct{}) string {
+	if len(forRefIDs) == 0 {
+		return refID
+	}
+	ids := make([]string, 0, len(forRefIDs))
+	for id := range forRefIDs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return strings.Join(ids, ", ")
 }
 
 func categorizeFrameInputType(dataFrames data.Frames) string {

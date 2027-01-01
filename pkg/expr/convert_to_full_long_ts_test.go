@@ -371,3 +371,54 @@ func TestConvertTimeSeriesMultiToFullLongWithDisplayName(t *testing.T) {
 		}
 	})
 }
+
+func TestFullLongCellCountMatchesConversion(t *testing.T) {
+	times := []time.Time{time.Unix(0, 0), time.Unix(10, 0), time.Unix(20, 0)}
+	withDisplay := data.NewField("mem", data.Labels{"host": "b", "dc": "x"}, []float64{4, 5, 6})
+	withDisplay.Config = &data.FieldConfig{DisplayNameFromDS: "Memory"}
+
+	tests := map[string]data.Frames{
+		"timeseries-multi": {
+			data.NewFrame("",
+				data.NewField("time", nil, times),
+				data.NewField("cpu", data.Labels{"host": "a"}, []float64{1, 2, 3}),
+			).SetMeta(&data.FrameMeta{Type: data.FrameTypeTimeSeriesMulti}),
+			data.NewFrame("",
+				data.NewField("time", nil, times),
+				withDisplay,
+			).SetMeta(&data.FrameMeta{Type: data.FrameTypeTimeSeriesMulti}),
+		},
+		"timeseries-wide": {
+			data.NewFrame("",
+				data.NewField("time", nil, times),
+				data.NewField("cpu", data.Labels{"host": "a"}, []float64{1, 2, 3}),
+				data.NewField("cpu", data.Labels{"host": "b", "dc": "x"}, []float64{4, 5, 6}),
+			).SetMeta(&data.FrameMeta{Type: data.FrameTypeTimeSeriesWide}),
+		},
+		"numeric-multi": {
+			data.NewFrame("",
+				data.NewField("cpu", data.Labels{"host": "a"}, []float64{1}),
+			).SetMeta(&data.FrameMeta{Type: data.FrameTypeNumericMulti}),
+			data.NewFrame("",
+				data.NewField("cpu", data.Labels{"host": "b", "dc": "x"}, []float64{2}),
+			).SetMeta(&data.FrameMeta{Type: data.FrameTypeNumericMulti}),
+		},
+		"numeric-wide": {
+			data.NewFrame("",
+				data.NewField("cpu", data.Labels{"host": "a"}, []float64{1}),
+				data.NewField("cpu", data.Labels{"host": "b", "dc": "x"}, []float64{2}),
+			).SetMeta(&data.FrameMeta{Type: data.FrameTypeNumericWide}),
+		},
+	}
+
+	for name, input := range tests {
+		t.Run(name, func(t *testing.T) {
+			output, err := ConvertToFullLong(input)
+			require.NoError(t, err)
+			cells := totalCells(output)
+			require.Equal(t, cells, fullLongCellCount(input, 0))
+			require.Equal(t, cells, fullLongCellCount(input, cells))
+			require.Greater(t, fullLongCellCount(input, cells-1), cells-1)
+		})
+	}
+}

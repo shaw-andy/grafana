@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -13,6 +16,8 @@ import (
 	"github.com/grafana/grafana/pkg/expr/sql"
 	"github.com/grafana/grafana/pkg/services/datasources"
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
+	"github.com/grafana/grafana/pkg/setting"
+	testdatasource "github.com/grafana/grafana/pkg/tsdb/grafana-testdata-datasource"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
@@ -244,4 +249,122 @@ func TestSQLServiceErrors(t *testing.T) {
 
 		require.Equal(t, 1.0, counterVal(t, s.metrics.SqlCommandCount, "error", sql.ErrCategoryQueryTooLong))
 	})
+}
+
+func TestSQLInputCellLimitIsCheckedBeforeConversion(t *testing.T) {
+	const (
+		points = 2000
+		labels = 200
+		limit  = setting.DefaultSQLExpressionCellLimit
+	)
+	require.Greater(t, int64(points*(3+labels)), int64(limit), "full-long table must exceed the cell limit")
+	// Size of a single pointer column per label; conversion must fail before allocating these.
+	labelColumnsBytes := uint64(points*labels) * uint64(unsafe.Sizeof((*string)(nil)))
+
+	from := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	newService := func(dsQueryModel string, to time.Time, dataService backend.QueryDataHandler) (*Service, *Request) {
+		s, req := newMockQueryService(nil, []Query{
+			{
+				RefID:      "A",
+				DataSource: &datasources.DataSource{OrgID: 1, UID: "test", Type: "test"},
+				JSON:       json.RawMessage(dsQueryModel),
+				TimeRange:  AbsoluteTimeRange{From: from, To: to},
+			},
+			{
+				RefID:      "B",
+				DataSource: dataSourceModel(),
+				JSON:       json.RawMessage(`{ "datasource": { "uid": "__expr__", "type": "__expr__"}, "type": "sql", "expression": "SELECT * FROM A" }`),
+				TimeRange:  AbsoluteTimeRange{From: from, To: to},
+			},
+		})
+		s.dataService = dataService
+		s.cfg.SQLExpressionCellLimit = limit
+		s.cfg.SQLExpressionOutputCellLimit = setting.DefaultSQLExpressionOutputCellLimit
+		s.cfg.SQLExpressionTimeout = setting.DefaultSQLExpressionTimeout
+		s.features = featuremgmt.WithFeatures(featuremgmt.FlagSqlExpressions)
+		return s, req
+	}
+
+	execute := func(t *testing.T, s *Service, req *Request) (*backend.QueryDataResponse, uint64) {
+		t.Helper()
+		pl, err := s.BuildPipeline(t.Context(), req)
+		require.NoError(t, err)
+
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		rsp, err := s.ExecutePipeline(context.Background(), time.Now(), pl)
+		runtime.ReadMemStats(&after)
+		require.NoError(t, err)
+		return rsp, after.TotalAlloc - before.TotalAlloc
+	}
+
+	requireRefusedBeforeConversion := func(t *testing.T, rsp *backend.QueryDataResponse, allocated uint64) {
+		t.Helper()
+		require.Lessf(t, allocated, labelColumnsBytes, "allocated %d bytes, label columns were built", allocated)
+
+		var sqlErr *sql.ErrorWithCategory
+		require.ErrorAs(t, rsp.Responses["A"].Error, &sqlErr)
+		require.Equal(t, sql.ErrCategoryInputLimitExceeded, sqlErr.Category())
+		require.ErrorContains(t, rsp.Responses["A"].Error, fmt.Sprintf("exceeded the configured limit of %d", limit))
+
+		require.ErrorAs(t, rsp.Responses["B"].Error, &sqlErr)
+		require.Equal(t, sql.ErrCategoryDependency, sqlErr.Category())
+		require.Empty(t, rsp.Responses["B"].Frames)
+	}
+
+	t.Run("testdata random walk with many labels is refused", func(t *testing.T) {
+		model := fmt.Sprintf(`{"scenarioId":"random_walk","seriesCount":1,"labels":%q,"intervalMs":1}`, labelList(labels))
+		s, req := newService(model, from.Add(points*time.Millisecond), testdatasource.ProvideService())
+
+		rsp, allocated := execute(t, s, req)
+		requireRefusedBeforeConversion(t, rsp, allocated)
+		require.Equal(t, 1.0, counterVal(t, s.metrics.SqlCommandCount, "error", sql.ErrCategoryInputLimitExceeded))
+	})
+
+	t.Run("timeseries-wide with many labels is refused", func(t *testing.T) {
+		s, req := newService(`{"intervalMs":1}`, from.Add(time.Second), &mockEndpoint{
+			Responses: map[string]backend.DataResponse{"A": {Frames: data.Frames{wideSeries(points, labels)}}},
+		})
+
+		rsp, allocated := execute(t, s, req)
+		requireRefusedBeforeConversion(t, rsp, allocated)
+	})
+
+	t.Run("series within the cell limit still runs", func(t *testing.T) {
+		model := fmt.Sprintf(`{"scenarioId":"random_walk","seriesCount":1,"labels":%q,"intervalMs":1}`, labelList(1))
+		s, req := newService(model, from.Add(10*time.Millisecond), testdatasource.ProvideService())
+
+		rsp, _ := execute(t, s, req)
+		require.NoError(t, rsp.Responses["A"].Error)
+		require.NoError(t, rsp.Responses["B"].Error)
+		require.Len(t, rsp.Responses["B"].Frames, 1)
+		require.Equal(t, 10, rsp.Responses["B"].Frames[0].Rows())
+	})
+}
+
+func wideSeries(points, labelCount int) *data.Frame {
+	times := make([]time.Time, points)
+	values := make([]float64, points)
+	start := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	for i := range points {
+		times[i] = start.Add(time.Duration(i) * time.Millisecond)
+		values[i] = float64(i)
+	}
+	labels := make(data.Labels, labelCount)
+	for i := range labelCount {
+		labels[fmt.Sprintf("k%d", i)] = "v"
+	}
+	return data.NewFrame("",
+		data.NewField("time", nil, times),
+		data.NewField("value", labels, values),
+	).SetMeta(&data.FrameMeta{Type: data.FrameTypeTimeSeriesWide})
+}
+
+func labelList(n int) string {
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = fmt.Sprintf("k%d=v", i)
+	}
+	return strings.Join(parts, ",")
 }
