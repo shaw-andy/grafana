@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -134,8 +136,22 @@ func (s *MTSettingsStore) Create(ctx context.Context, obj runtime.Object, create
 		}
 	}
 
+	// Create upserts without pruning, so keys the request omits keep their
+	// stored values.
+	var stored map[string]any
+	current, err := s.get(ctx, ssoSetting.Name)
+	switch {
+	case err == nil:
+		stored = current.Spec.Settings.Object
+	case !apierrors.IsNotFound(err):
+		return nil, err
+	}
+
 	section := sectionFor(ssoSetting.Name)
 	desired := ssoSetting.Spec.Settings.UnstructuredContent()
+	if err := requireNewSecretsOnURLChange(desired, stored, true); err != nil {
+		return nil, err
+	}
 	resolveSecrets(desired, nil)
 	desired = s.withProviderDefaults(ssoSetting.Name, desired)
 	for key, val := range desired {
@@ -254,6 +270,9 @@ func (s *MTSettingsStore) Update(ctx context.Context, name string, objInfo rest.
 	var stored map[string]any
 	if !created {
 		stored = current.Spec.Settings.Object
+	}
+	if err := requireNewSecretsOnURLChange(desired, stored, false); err != nil {
+		return nil, false, err
 	}
 	resolveSecrets(desired, stored)
 	desired = s.withProviderDefaults(name, desired)
@@ -412,6 +431,54 @@ func isSecretField(key string) bool {
 		}
 	}
 	return false
+}
+
+// credentialURLKeys are the provider endpoints that receive the client
+// credentials, or the codes and tokens obtained with them.
+var credentialURLKeys = []string{"auth_url", "token_url", "api_url"}
+
+// credentialURLs returns the credential endpoint entries of a settings map. Keys
+// are matched case-insensitively because the OAuth connectors decode settings
+// with a case-insensitive fallback.
+func credentialURLs(settings map[string]any) map[string]string {
+	urls := map[string]string{}
+	for k, v := range settings {
+		if slices.Contains(credentialURLKeys, strings.ToLower(k)) {
+			urls[k] = valueToString(v)
+		}
+	}
+	return urls
+}
+
+// requireNewSecretsOnURLChange rejects a write that changes a credential
+// endpoint but keeps a stored secret, whether by sending back the redacted
+// placeholder or by omitting the key. Otherwise a caller who never saw the
+// secret could have Grafana send it to an endpoint of their choosing. stored may
+// hold raw or redacted values; any non-empty stored secret must be resubmitted.
+// keepsUnsubmitted is set when the write leaves keys absent from submitted in
+// place instead of removing them.
+func requireNewSecretsOnURLChange(submitted, stored map[string]any, keepsUnsubmitted bool) error {
+	if len(stored) == 0 {
+		return nil
+	}
+	next := submitted
+	if keepsUnsubmitted {
+		next = maps.Clone(stored)
+		maps.Copy(next, submitted)
+	}
+	if maps.Equal(credentialURLs(next), credentialURLs(stored)) {
+		return nil
+	}
+	for key, val := range stored {
+		if prev, ok := val.(string); !ok || prev == "" || !isSecretField(key) {
+			continue
+		}
+		if str, ok := submitted[key].(string); ok && str != "" && str != setting.RedactedPassword {
+			continue
+		}
+		return apierrors.NewBadRequest(fmt.Sprintf("%s must be submitted again when %s changes", key, strings.Join(credentialURLKeys, ", ")))
+	}
+	return nil
 }
 
 // resolveSecrets restores a placeholder secret from its stored value, or drops the key
