@@ -3815,3 +3815,150 @@ func TestPrepareRuleGroupStatusesV2_StatusPreparer(t *testing.T) {
 		})
 	})
 }
+
+func TestRouteGetRuleStatuses_Limits(t *testing.T) {
+	const orgID int64 = 1
+	gen := ngmodels.RuleGen.With(ngmodels.RuleGen.WithOrgID(orgID), ngmodels.RuleGen.WithNoNotificationSettings())
+	queryPermissions := map[int64]map[string][]string{orgID: {datasources.ActionQuery: {datasources.ScopeAll}}}
+
+	putRule := func(store *fakes.RuleStore, aim *fakeAlertInstanceManager, group string, instances int) {
+		rule := gen.With(gen.WithGroupKey(ngmodels.AlertRuleGroupKey{OrgID: orgID, NamespaceUID: "folder-uid", RuleGroup: group})).GenerateRef()
+		store.PutRule(context.Background(), rule)
+		aim.GenerateAlertInstances(orgID, rule.UID, instances)
+	}
+
+	getRuleStatuses := func(t *testing.T, api PrometheusSrv, query string) (int, apimodels.RuleResponse) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, "/api/v1/rules"+query, nil)
+		require.NoError(t, err)
+		c := &contextmodel.ReqContext{Context: &web.Context{Req: req}, SignedInUser: &user.SignedInUser{OrgID: orgID, Permissions: queryPermissions}}
+		resp := api.RouteGetRuleStatuses(c)
+		var res apimodels.RuleResponse
+		require.NoError(t, json.Unmarshal(resp.Body(), &res))
+		return resp.Status(), res
+	}
+
+	countAlerts := func(res apimodels.RuleResponse) int {
+		count := 0
+		for _, group := range res.Data.RuleGroups {
+			for _, rule := range group.Rules {
+				count += len(rule.Alerts)
+			}
+		}
+		return count
+	}
+
+	t.Run("rejects limits outside the allowed range", func(t *testing.T) {
+		store, aim, api := setupAPI(t)
+		putRule(store, aim, "group", 1)
+
+		for _, query := range []string{
+			"?limit_alerts=-1",
+			"?limit_alerts=invalid",
+			fmt.Sprintf("?limit_alerts=%d", MaxAlertsPerRule+1),
+			"?limit_rules=-1",
+			"?group_limit=-1",
+			"?group_limit=invalid",
+			fmt.Sprintf("?group_limit=%d", MaxRuleGroupLimit+1),
+			"?rule_limit=-1",
+			fmt.Sprintf("?rule_limit=%d", MaxRuleLimit+1),
+		} {
+			status, res := getRuleStatuses(t, api, query)
+			require.Equal(t, http.StatusBadRequest, status, query)
+			require.Equal(t, "error", res.Status, query)
+		}
+	})
+
+	t.Run("caps alert instances per rule when limit_alerts is omitted", func(t *testing.T) {
+		store, aim, api := setupAPI(t)
+		putRule(store, aim, "group", int(MaxAlertsPerRule)+10)
+
+		status, res := getRuleStatuses(t, api, "")
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, int(MaxAlertsPerRule), countAlerts(res))
+		require.Equal(t, MaxAlertsPerRule+10, res.Data.RuleGroups[0].Rules[0].Totals["normal"])
+	})
+
+	t.Run("returns limit_alerts instances when a rule has many more", func(t *testing.T) {
+		store, aim, api := setupAPI(t)
+		putRule(store, aim, "group", 50)
+
+		status, res := getRuleStatuses(t, api, "?limit_alerts=3")
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, 3, countAlerts(res))
+	})
+
+	t.Run("limit_alerts=0 omits alert instances", func(t *testing.T) {
+		store, aim, api := setupAPI(t)
+		putRule(store, aim, "group", 5)
+
+		status, res := getRuleStatuses(t, api, "?limit_alerts=0")
+		require.Equal(t, http.StatusOK, status)
+		require.Len(t, res.Data.RuleGroups, 1)
+		require.Zero(t, countAlerts(res))
+	})
+
+	t.Run("returns a default page of groups when no group or rule limit is set", func(t *testing.T) {
+		store, aim, api := setupAPI(t)
+		for i := range int(DefaultRuleGroupLimit) + 5 {
+			putRule(store, aim, fmt.Sprintf("group-%03d", i), 1)
+		}
+
+		status, res := getRuleStatuses(t, api, "")
+		require.Equal(t, http.StatusOK, status)
+		require.Len(t, res.Data.RuleGroups, int(DefaultRuleGroupLimit))
+		require.NotEmpty(t, res.Data.NextToken)
+		require.Nil(t, res.Data.Totals)
+
+		status, res = getRuleStatuses(t, api, "?group_next_token="+res.Data.NextToken)
+		require.Equal(t, http.StatusOK, status)
+		require.Len(t, res.Data.RuleGroups, 5)
+		require.Empty(t, res.Data.NextToken)
+	})
+
+	t.Run("returns totals when every group fits in the default page", func(t *testing.T) {
+		store, aim, api := setupAPI(t)
+		putRule(store, aim, "group", 1)
+
+		status, res := getRuleStatuses(t, api, "")
+		require.Equal(t, http.StatusOK, status)
+		require.Empty(t, res.Data.NextToken)
+		require.NotNil(t, res.Data.Totals)
+	})
+}
+
+func TestPrepareRuleGroupStatuses_Limits(t *testing.T) {
+	const orgID int64 = 1
+	store, aim, _ := setupAPI(t)
+	gen := ngmodels.RuleGen.With(ngmodels.RuleGen.WithOrgID(orgID), ngmodels.RuleGen.WithNoNotificationSettings(), ngmodels.RuleGen.WithNamespaceUID("folder-uid"))
+	rule := gen.GenerateRef()
+	store.PutRule(context.Background(), rule)
+	aim.GenerateAlertInstances(orgID, rule.UID, int(MaxAlertsPerRule)+10)
+	mutator := NewInMemoryRuleMutator(newFakeSchedulerReader(t).setupStates(aim), aim)
+
+	prepare := func(query url.Values) apimodels.RuleResponse {
+		return PrepareRuleGroupStatuses(log.NewNopLogger(), store, RuleGroupStatusesOptions{
+			Ctx:               context.Background(),
+			OrgID:             orgID,
+			Query:             query,
+			AllowedNamespaces: map[string]string{"folder-uid": "Folder"},
+		}, mutator, nil)
+	}
+
+	t.Run("caps alert instances per rule when limit_alerts is omitted", func(t *testing.T) {
+		res := prepare(url.Values{})
+		require.Equal(t, "success", res.Status)
+		require.Len(t, res.Data.RuleGroups, 1)
+		require.Len(t, res.Data.RuleGroups[0].Rules[0].Alerts, int(MaxAlertsPerRule))
+	})
+
+	t.Run("rejects limits outside the allowed range", func(t *testing.T) {
+		for _, field := range []string{"limit_alerts", "limit_rules", "group_limit"} {
+			for _, value := range []string{"-1", "invalid"} {
+				res := prepare(url.Values{field: []string{value}})
+				require.Equal(t, "error", res.Status, field+"="+value)
+				require.Equal(t, http.StatusBadRequest, res.HTTPStatusCode(), field+"="+value)
+			}
+		}
+	})
+}

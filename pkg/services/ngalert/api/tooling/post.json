@@ -7592,32 +7592,30 @@
       "type": "array"
      },
      {
-      "default": -1,
-      "description": "Limit the number of alert instances per rule.",
+      "default": 1000,
+      "description": "Limit the number of alert instances per rule. Must be between 0 and 1000; 0 omits alert instances.",
       "format": "int64",
       "in": "query",
       "name": "limit_alerts",
       "type": "integer"
      },
      {
-      "default": -1,
-      "description": "Limit the number of rules per group.",
+      "description": "Limit the number of rules per group. Must not be negative. No limit is applied when omitted.",
       "format": "int64",
       "in": "query",
       "name": "limit_rules",
       "type": "integer"
      },
      {
-      "default": -1,
-      "description": "Limit the number of rule groups returned.",
+      "default": 100,
+      "description": "Limit the number of rule groups returned. Must be between 0 and 5000. When neither group_limit nor rule_limit is set, at most 100 groups are returned and \"groupNextToken\" is set if more remain.",
       "format": "int64",
       "in": "query",
       "name": "group_limit",
       "type": "integer"
      },
      {
-      "default": -1,
-      "description": "Limit the total number of rules returned across all groups. Returns complete groups until the limit is met or exceeded.",
+      "description": "Limit the total number of rules returned across all groups. Returns complete groups until the limit is met or exceeded. Must be between 0 and 5000.",
       "format": "int64",
       "in": "query",
       "name": "rule_limit",
