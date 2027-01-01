@@ -1782,6 +1782,20 @@
             "description": "Include Grafana specific labels as part of the response.",
             "name": "includeInternalLabels",
             "in": "query"
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "default": 100,
+            "description": "Maximum number of alert instances to return. Values above 1000 are capped at 1000.",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "Continuation token for pagination. Use the value returned in the previous response's \"nextToken\" field.",
+            "name": "next_token",
+            "in": "query"
           }
         ],
         "responses": {
@@ -4689,6 +4703,9 @@
           "items": {
             "$ref": "#/definitions/Alert"
           }
+        },
+        "nextToken": {
+          "type": "string"
         }
       }
     },

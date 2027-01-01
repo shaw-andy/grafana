@@ -42,6 +42,9 @@
       "$ref": "#/definitions/Alert"
      },
      "type": "array"
+    },
+    "nextToken": {
+     "type": "string"
     }
    },
    "required": [
@@ -7485,6 +7488,20 @@
       "in": "query",
       "name": "includeInternalLabels",
       "type": "boolean"
+     },
+     {
+      "default": 100,
+      "description": "Maximum number of alert instances to return. Values above 1000 are capped at 1000.",
+      "format": "int64",
+      "in": "query",
+      "name": "limit",
+      "type": "integer"
+     },
+     {
+      "description": "Continuation token for pagination. Use the value returned in the previous response's \"nextToken\" field.",
+      "in": "query",
+      "name": "next_token",
+      "type": "string"
      }
     ],
     "responses": {

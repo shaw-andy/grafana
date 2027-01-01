@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -16,6 +17,8 @@ import (
 	"github.com/open-feature/go-sdk/openfeature"
 	"github.com/prometheus/alertmanager/pkg/labels"
 	apiv1 "github.com/prometheus/client_golang/api/prometheus/v1"
+
+	"github.com/grafana/grafana-plugin-sdk-go/data"
 
 	"github.com/grafana/grafana/pkg/api/response"
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
@@ -136,6 +139,51 @@ type AlertStatusesOptions struct {
 	Query url.Values
 }
 
+const (
+	DefaultAlertStatusesLimit = 100
+	MaxAlertStatusesLimit     = 1000
+)
+
+type alertStatusKey struct {
+	ruleUID string
+	cacheID data.Fingerprint
+}
+
+func (k alertStatusKey) compare(o alertStatusKey) int {
+	if c := strings.Compare(k.ruleUID, o.ruleUID); c != 0 {
+		return c
+	}
+	return cmp.Compare(k.cacheID, o.cacheID)
+}
+
+func alertStatusKeyOf(s *state.State) alertStatusKey {
+	return alertStatusKey{ruleUID: s.AlertRuleUID, cacheID: s.CacheID}
+}
+
+func encodeAlertStatusesToken(k alertStatusKey) string {
+	return base64.URLEncoding.EncodeToString([]byte(k.ruleUID + "/" + strconv.FormatUint(uint64(k.cacheID), 16)))
+}
+
+func decodeAlertStatusesToken(token string) (alertStatusKey, error) {
+	raw, err := base64.URLEncoding.DecodeString(token)
+	if err != nil {
+		return alertStatusKey{}, errors.New("invalid next_token")
+	}
+	s := string(raw)
+	i := strings.LastIndex(s, "/")
+	if i < 0 {
+		return alertStatusKey{}, errors.New("invalid next_token")
+	}
+	fp, err := strconv.ParseUint(s[i+1:], 16, 64)
+	if err != nil {
+		return alertStatusKey{}, errors.New("invalid next_token")
+	}
+	return alertStatusKey{ruleUID: s[:i], cacheID: data.Fingerprint(fp)}, nil
+}
+
+// PrepareAlertStatuses returns at most "limit" alert instances (capped at MaxAlertStatusesLimit),
+// ordered by rule UID and instance fingerprint. When more instances remain, the response carries
+// a nextToken that the caller passes back as "next_token" to fetch the following page.
 func PrepareAlertStatuses(ctx context.Context, manager state.AlertInstanceManager, opts AlertStatusesOptions) apimodels.AlertResponse {
 	alertResponse := apimodels.AlertResponse{
 		DiscoveryBase: apimodels.DiscoveryBase{
@@ -146,12 +194,45 @@ func PrepareAlertStatuses(ctx context.Context, manager state.AlertInstanceManage
 		},
 	}
 
+	limit := getInt64WithDefault(opts.Query, "limit", DefaultAlertStatusesLimit)
+	if limit <= 0 {
+		limit = DefaultAlertStatusesLimit
+	}
+	limit = min(limit, MaxAlertStatusesLimit)
+
+	var after *alertStatusKey
+	if token := opts.Query.Get("next_token"); token != "" {
+		k, err := decodeAlertStatusesToken(token)
+		if err != nil {
+			alertResponse.Status = "error"
+			alertResponse.ErrorType = apiv1.ErrBadData
+			alertResponse.Error = err.Error()
+			return alertResponse
+		}
+		after = &k
+	}
+
 	var labelOptions []ngmodels.LabelOption
 	if !getBoolWithDefault(opts.Query, queryIncludeInternalLabels, false) {
 		labelOptions = append(labelOptions, ngmodels.WithoutInternalLabels())
 	}
 
-	for _, alertState := range manager.GetAll(ctx, opts.OrgID) {
+	all := manager.GetAll(ctx, opts.OrgID)
+	candidates := make([]*state.State, 0, len(all))
+	for _, s := range all {
+		if after == nil || alertStatusKeyOf(s).compare(*after) > 0 {
+			candidates = append(candidates, s)
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b *state.State) int {
+		return alertStatusKeyOf(a).compare(alertStatusKeyOf(b))
+	})
+	if int64(len(candidates)) > limit {
+		candidates = candidates[:limit]
+		alertResponse.Data.NextToken = encodeAlertStatusesToken(alertStatusKeyOf(candidates[len(candidates)-1]))
+	}
+
+	for _, alertState := range candidates {
 		startsAt := alertState.StartsAt
 		valString := ""
 

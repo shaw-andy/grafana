@@ -2426,6 +2426,9 @@
               "$ref": "#/components/schemas/Alert"
             },
             "type": "array"
+          },
+          "nextToken": {
+            "type": "string"
           }
         },
         "required": ["alerts"],
