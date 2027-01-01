@@ -31,6 +31,7 @@ func TestRuntime_Create(t *testing.T) {
 				input: exampleObj,
 				setupLegacyFn: func(s *fakeStorage, input runtime.Object) {
 					s.onCreate(exampleObj, nil)
+					s.onGet(exampleObj, nil)
 				},
 				setupStorageFn: func(s *fakeStorage, _ runtime.Object) {
 					s.onCreate(exampleObj, nil)
@@ -255,6 +256,7 @@ func TestRuntime_CreateWhileMigrating(t *testing.T) {
 				input: exampleObj,
 				setupLegacyFn: func(s *fakeStorage, input runtime.Object) {
 					s.onCreate(exampleObj, nil)
+					s.onGet(exampleObj, nil)
 				},
 				setupStorageFn: func(s *fakeStorage, _ runtime.Object) {
 					s.onCreate(exampleObj, nil)
@@ -272,6 +274,7 @@ func TestRuntime_CreateWhileMigrating(t *testing.T) {
 				input: exampleObj,
 				setupLegacyFn: func(s *fakeStorage, input runtime.Object) {
 					s.onCreate(exampleObj, nil)
+					s.onGet(exampleObj, nil)
 				},
 				setupStorageFn: func(s *fakeStorage, _ runtime.Object) {
 					s.onCreate(exampleObj, nil)

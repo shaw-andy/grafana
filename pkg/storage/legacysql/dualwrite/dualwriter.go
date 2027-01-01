@@ -47,6 +47,35 @@ type dualWriter struct {
 	getMode func(ctx context.Context) (readUnified bool, errorIsOK bool)
 	gr      schema.GroupResource
 	metrics *dualWriterMetrics
+	queue   unifiedWriteQueue
+}
+
+// inBackground runs fn once the writes reserved before it have finished. The
+// timeout starts only after that, so waiting on earlier writes cannot use up
+// the time this write needs.
+func (d *dualWriter) inBackground(ctx context.Context, wait, done func(), fn func(ctx context.Context)) {
+	go func() {
+		defer done()
+		wait()
+		ctxBg, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundReqTimeout)
+		defer cancel()
+		fn(ctxBg)
+	}()
+}
+
+// removeIfDeletedInLegacy deletes the unified copy of name when legacy storage,
+// which stays authoritative in dual-write mode, no longer has the object. This
+// catches a delete whose unified part ran before this copy landed, such as one
+// handled by another Grafana instance.
+func (d *dualWriter) removeIfDeletedInLegacy(ctx context.Context, name string) error {
+	_, err := d.legacy.Get(ctx, name, &metav1.GetOptions{})
+	if err == nil || !apierrors.IsNotFound(err) {
+		return err
+	}
+	if _, _, err := d.unified.Delete(ctx, name, nil, &metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func (d *dualWriter) Get(ctx context.Context, name string, options *metav1.GetOptions) (runtime.Object, error) {
@@ -222,6 +251,11 @@ func (d *dualWriter) Create(ctx context.Context, in runtime.Object, createValida
 
 	// In unified mode, legacy may be unavailable post-migration — skip it entirely.
 	if readUnified {
+		if acc, err := utils.MetaAccessor(in); err == nil && acc.GetName() != "" {
+			wait, done := d.queue.reserveObject(unifiedWriteKey(ctx, acc.GetName()))
+			defer done()
+			wait()
+		}
 		return d.unified.Create(ctx, in, createValidation, options)
 	}
 
@@ -266,16 +300,23 @@ func (d *dualWriter) Create(ctx context.Context, in runtime.Object, createValida
 		}
 	}
 
+	wait, done := d.queue.reserveObject(unifiedWriteKey(ctx, accCreated.GetName()))
 	if errorIsOK {
 		// If we don't use unified as the primary store and errors are okay, let's create it in the background.
-		go func(ctxBg context.Context, cancel context.CancelFunc) {
-			defer cancel()
+		d.inBackground(ctx, wait, done, func(ctxBg context.Context) {
 			if _, err := d.unified.Create(ctxBg, createdCopy, createValidation, options); err != nil {
 				log.With("objectInfo", objectInfo(createdCopy)).Error("failed to CREATE object in unified storage", "err", err)
 				d.metrics.backgroundErrors.WithLabelValues(d.gr.String(), "CREATE").Inc()
+				return
 			}
-		}(context.WithTimeout(context.WithoutCancel(ctx), backgroundReqTimeout))
+			if err := d.removeIfDeletedInLegacy(ctxBg, accCreated.GetName()); err != nil {
+				log.With("objectInfo", objectInfo(createdCopy)).Error("failed to reconcile CREATE in unified storage with legacy storage", "err", err)
+				d.metrics.backgroundErrors.WithLabelValues(d.gr.String(), "CREATE").Inc()
+			}
+		})
 	} else {
+		defer done()
+		wait()
 		// Otherwise let's create it in the foreground and return any error.
 		if _, err := d.unified.Create(ctx, createdCopy, createValidation, options); err != nil {
 			log.With("objectInfo", objectInfo(createdCopy)).Error("failed to CREATE object in unified storage", "err", err)
@@ -290,6 +331,9 @@ func (d *dualWriter) Create(ctx context.Context, in runtime.Object, createValida
 				}
 			}(context.WithTimeout(context.WithoutCancel(ctx), backgroundReqTimeout))
 			return nil, err
+		}
+		if err := d.removeIfDeletedInLegacy(ctx, accCreated.GetName()); err != nil {
+			log.With("objectInfo", objectInfo(createdCopy)).Error("failed to reconcile CREATE in unified storage with legacy storage", "err", err)
 		}
 	}
 	return createdFromLegacy, nil
@@ -321,6 +365,9 @@ func (d *dualWriter) Delete(ctx context.Context, name string, deleteValidation r
 
 	// In unified mode, legacy may be unavailable post-migration — skip it entirely.
 	if readUnified {
+		wait, done := d.queue.reserveObject(unifiedWriteKey(ctx, name))
+		defer done()
+		wait()
 		return d.unified.Delete(ctx, name, deleteValidation, options)
 	}
 
@@ -332,17 +379,21 @@ func (d *dualWriter) Delete(ctx context.Context, name string, deleteValidation r
 		return nil, false, err
 	}
 
+	wait, done := d.queue.reserveObject(unifiedWriteKey(ctx, name))
 	if errorIsOK {
 		// If errors are okay and unified is not primary, we can just run it as background operation.
-		go func(ctxBg context.Context, cancel context.CancelFunc) {
-			defer cancel()
+		// The queue makes this run after any unified write of the same object that is still in flight,
+		// so not found here means the object is really gone from unified storage.
+		d.inBackground(ctx, wait, done, func(ctxBg context.Context) {
 			if _, _, err := d.unified.Delete(ctxBg, name, deleteValidation, options); err != nil && !apierrors.IsNotFound(err) {
 				log.Error("failed background DELETE in unified storage", "err", err)
 				d.metrics.backgroundErrors.WithLabelValues(d.gr.String(), "DELETE").Inc()
 			}
-		}(context.WithTimeout(context.WithoutCancel(ctx), backgroundReqTimeout))
+		})
 		return objFromLegacy, asyncLegacy, nil
 	}
+	defer done()
+	wait()
 	// Otherwise we just run it in the foreground and return an error if any might happen.
 	_, _, err = d.unified.Delete(ctx, name, deleteValidation, options)
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -372,6 +423,9 @@ func (d *dualWriter) Update(ctx context.Context, name string, objInfo rest.Updat
 
 	// In unified mode, legacy may be unavailable post-migration — skip it entirely.
 	if readUnified {
+		wait, done := d.queue.reserveObject(unifiedWriteKey(ctx, name))
+		defer done()
+		wait()
 		return d.unified.Update(ctx, name, objInfo, createValidation, updateValidation, forceAllowCreate, options)
 	}
 
@@ -412,19 +466,30 @@ func (d *dualWriter) Update(ctx context.Context, name string, objInfo rest.Updat
 		unifiedInfo.updatedSecureValues = secure
 	}
 
+	wait, done := d.queue.reserveObject(unifiedWriteKey(ctx, name))
 	if errorIsOK {
 		// If unified is not primary, but errors are okay, we can just run in the background.
-		go func(ctxBg context.Context, cancel context.CancelFunc) {
-			defer cancel()
-			if _, _, err := d.unified.Update(ctxBg, name, unifiedInfo, createValidation, updateValidation, unifiedForceCreate, options); err != nil {
+		d.inBackground(ctx, wait, done, func(ctxBg context.Context) {
+			_, createdUnified, err := d.unified.Update(ctxBg, name, unifiedInfo, createValidation, updateValidation, unifiedForceCreate, options)
+			if err != nil {
 				log.With("objectInfo", objectInfo(objFromLegacy)).Error("failed background UPDATE to unified storage", "err", err)
 				d.metrics.backgroundErrors.WithLabelValues(d.gr.String(), "UPDATE").Inc()
+				return
 			}
-		}(context.WithTimeout(context.WithoutCancel(ctx), backgroundReqTimeout))
+			if !createdUnified {
+				return
+			}
+			if err := d.removeIfDeletedInLegacy(ctxBg, name); err != nil {
+				log.With("objectInfo", objectInfo(objFromLegacy)).Error("failed to reconcile UPDATE in unified storage with legacy storage", "err", err)
+				d.metrics.backgroundErrors.WithLabelValues(d.gr.String(), "UPDATE").Inc()
+			}
+		})
 		return objFromLegacy, createdLegacy, nil
 	}
+	defer done()
+	wait()
 	// If we want to check unified errors just run it in foreground.
-	if _, _, err := d.unified.Update(ctx, name, unifiedInfo, createValidation, updateValidation, unifiedForceCreate, options); err != nil {
+	if _, createdUnified, err := d.unified.Update(ctx, name, unifiedInfo, createValidation, updateValidation, unifiedForceCreate, options); err != nil {
 		log.With("objectInfo", objectInfo(objFromLegacy)).Error("failed to UPDATE in unified storage", "err", err)
 		// cleanup the legacy object if we created it there
 		if createdLegacy {
@@ -436,6 +501,10 @@ func (d *dualWriter) Update(ctx context.Context, name string, objInfo rest.Updat
 			}(context.WithTimeout(context.WithoutCancel(ctx), backgroundReqTimeout))
 		}
 		return nil, false, err
+	} else if createdUnified {
+		if err := d.removeIfDeletedInLegacy(ctx, name); err != nil {
+			log.With("objectInfo", objectInfo(objFromLegacy)).Error("failed to reconcile UPDATE in unified storage with legacy storage", "err", err)
+		}
 	}
 	return objFromLegacy, createdLegacy, nil
 }
@@ -466,6 +535,9 @@ func (d *dualWriter) DeleteCollection(ctx context.Context, deleteValidation rest
 
 	// In unified mode, legacy may be unavailable post-migration — skip it entirely.
 	if readUnified {
+		wait, done := d.queue.reserveCollection()
+		defer done()
+		wait()
 		return unified.DeleteCollection(ctx, deleteValidation, options, listOptions)
 	}
 
@@ -483,17 +555,19 @@ func (d *dualWriter) DeleteCollection(ctx context.Context, deleteValidation rest
 		return nil, err
 	}
 
+	wait, done := d.queue.reserveCollection()
 	if errorIsOK {
 		// If unified storage is not the primary store and errors are okay, we can just run it in the background.
-		go func(ctxBg context.Context, cancel context.CancelFunc) {
-			defer cancel()
+		d.inBackground(ctx, wait, done, func(ctxBg context.Context) {
 			if _, err := unified.DeleteCollection(ctxBg, deleteValidation, options, listOptions); err != nil {
 				log.With("objectInfo", objectInfo(deletedLegacy)).Error("failed background DELETE collection to unified storage", "err", err)
 				d.metrics.backgroundErrors.WithLabelValues(d.gr.String(), "DELETE_COLLECTION").Inc()
 			}
-		}(context.WithTimeout(context.WithoutCancel(ctx), backgroundReqTimeout))
+		})
 		return deletedLegacy, nil
 	}
+	defer done()
+	wait()
 	// Otherwise we have to check the error and run it in the foreground.
 	if _, err := unified.DeleteCollection(ctx, deleteValidation, options, listOptions); err != nil {
 		log.With("objectInfo", objectInfo(deletedLegacy)).Error("failed to DELETE collection successfully from Storage", "err", err)
