@@ -28,6 +28,10 @@ import {
   SceneDataTransformer,
   type SceneObject,
 } from '@grafana/scenes';
+import {
+  getOwningPanelId,
+  isDashboardDatasourceCycle,
+} from 'app/features/dashboard-scene/utils/dashboardDatasourceCycles';
 import { findVizPanelByKey } from 'app/features/dashboard-scene/utils/findVizPanel';
 import { activateSceneObjectAndParentTree } from 'app/features/dashboard-scene/utils/utils';
 import { getVizPanelKeyForPanelId } from 'app/features/dashboard-scene/utils/utils-panels';
@@ -74,6 +78,10 @@ export class DashboardDatasource extends DataSourceApi<DashboardQuery> {
 
     if (!panelId) {
       return of({ data: [] });
+    }
+
+    if (isDashboardDatasourceCycle(scene, getOwningPanelId(scene), panelId)) {
+      return of({ data: [], error: { message: 'Circular panel reference' } });
     }
 
     let sourcePanel = findVizPanelByKey(scene, getVizPanelKeyForPanelId(panelId));

@@ -1,4 +1,4 @@
-import { of } from 'rxjs';
+import { firstValueFrom, of } from 'rxjs';
 
 import { type DataSourceApi, DataTopic, LoadingState, type PanelData } from '@grafana/data';
 import { getDashboardSrv, setDashboardSrv } from 'app/features/dashboard/services/DashboardSrv';
@@ -94,6 +94,63 @@ describe('SharedQueryRunner', () => {
       } catch (err) {
         done(err);
       }
+    });
+  });
+
+  describe('circular panel references', () => {
+    const run = jest.fn();
+
+    function setDashboardPanels(panels: Array<{ id: number; sourcePanelId: number }>) {
+      setDashboardSrv({
+        getCurrent: () => ({
+          getPanelById: (id: number) => {
+            const panel = panels.find((p) => p.id === id);
+            return (
+              panel && {
+                id: panel.id,
+                datasource: { uid: '-- Dashboard --' },
+                targets: [{ refId: 'A', panelId: panel.sourcePanelId }],
+                getQueryRunner: () => ({ getData: () => of(panelData), run }),
+              }
+            );
+          },
+        }),
+      } as any);
+    }
+
+    function firstResult(panelId: number, sourcePanelId: number): Promise<PanelData> {
+      return firstValueFrom(
+        runSharedRequest({ panelId, queries: [{ panelId: sourcePanelId }] } as any, { refId: 'Q' })
+      );
+    }
+
+    beforeEach(() => {
+      run.mockClear();
+      panelData = { state: LoadingState.Done, series: [], timeRange: panelData.timeRange };
+    });
+
+    it('returns an error when a panel sources itself', async () => {
+      setDashboardPanels([{ id: 1, sourcePanelId: 1 }]);
+      const result = await firstResult(1, 1);
+      expect(result.error?.message).toBe('Circular panel reference');
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    it('returns an error when panels source each other', async () => {
+      setDashboardPanels([
+        { id: 1, sourcePanelId: 2 },
+        { id: 2, sourcePanelId: 3 },
+        { id: 3, sourcePanelId: 1 },
+      ]);
+      const result = await firstResult(1, 2);
+      expect(result.error?.message).toBe('Circular panel reference');
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    it('forwards source data when the chain does not loop', async () => {
+      setDashboardPanels([{ id: 2, sourcePanelId: 3 }]);
+      const result = await firstResult(1, 2);
+      expect(result).toBe(panelData);
     });
   });
 });

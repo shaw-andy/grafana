@@ -1,21 +1,32 @@
-import { map, of } from 'rxjs';
+import { EMPTY, map, of } from 'rxjs';
 
 import {
   type DataQuery,
   type DataQueryRequest,
   type DataSourceApi,
+  type DataSourceInstanceSettings,
   type DataSourceJsonData,
   type DataSourceRef,
   getDefaultTimeRange,
   LoadingState,
   type PanelData,
+  type PanelPluginMeta,
 } from '@grafana/data';
 import { getPanelPlugin } from '@grafana/data/test';
-import { setPluginImportUtils } from '@grafana/runtime';
+import { setEchoSrv, setPluginImportUtils } from '@grafana/runtime';
+import { setGetObservablePluginLinks } from '@grafana/runtime/internal';
 import { SceneDataTransformer, SceneFlexLayout, SceneQueryRunner, VizPanel } from '@grafana/scenes';
+import { defaultDataQueryKind, defaultPanelSpec, type PanelKind } from '@grafana/schema/apis/dashboard.grafana.app/v2';
+import { Echo } from 'app/core/services/echo/Echo';
+import { PanelModel } from 'app/features/dashboard/state/PanelModel';
+import { runRequest } from 'app/features/query/state/runRequest';
 import { SHARED_DASHBOARD_QUERY, DASHBOARD_DATASOURCE_PLUGIN_ID } from 'app/plugins/datasource/dashboard/constants';
+import { DashboardDatasource } from 'app/plugins/datasource/dashboard/datasource';
 import { MIXED_DATASOURCE_NAME } from 'app/plugins/datasource/mixed/MixedDataSource';
 
+import { buildVizPanel } from '../serialization/layoutSerializers/utils';
+import { createPanelDataProvider } from '../utils/createPanelDataProvider';
+import { getQueryRunnerFor } from '../utils/getQueryRunnerFor';
 import { activateFullSceneTree } from '../utils/test-utils';
 
 import { DashboardDatasourceBehaviour } from './DashboardDatasourceBehaviour';
@@ -65,7 +76,7 @@ setPluginImportUtils({
   getPanelPluginFromCache: (id: string) => undefined,
 });
 
-const runRequestMock = jest.fn().mockImplementation((ds: DataSourceApi, request: DataQueryRequest) => {
+function defaultRunRequestImpl(ds: DataSourceApi, request: DataQueryRequest) {
   const result: PanelData = {
     state: LoadingState.Loading,
     series: [],
@@ -81,7 +92,9 @@ const runRequestMock = jest.fn().mockImplementation((ds: DataSourceApi, request:
       return result;
     })
   );
-});
+}
+
+const runRequestMock = jest.fn().mockImplementation(defaultRunRequestImpl);
 
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
@@ -1718,6 +1731,209 @@ describe('DashboardDatasourceBehaviour', () => {
       await new Promise((r) => setTimeout(r, 150));
       expect(spy).not.toHaveBeenCalled();
     });
+  });
+});
+
+const dashboardDatasource = new DashboardDatasource({
+  uid: SHARED_DASHBOARD_QUERY,
+  type: DASHBOARD_DATASOURCE_PLUGIN_ID,
+  name: SHARED_DASHBOARD_QUERY,
+  meta: { id: DASHBOARD_DATASOURCE_PLUGIN_ID, name: SHARED_DASHBOARD_QUERY },
+  jsonData: {},
+} as DataSourceInstanceSettings);
+
+// A cycle keeps allocating request ids. Stop counting past this so the test can finish
+// and assert that query issuance stayed bounded.
+const QUERY_LOOP_CAP = 8;
+
+function panelPluginMetas(): Record<string, PanelPluginMeta> {
+  return { table: { skipDataQuery: false, id: 'table' } as PanelPluginMeta };
+}
+
+function sceneWithPanels(panels: VizPanel[]) {
+  return new DashboardScene({
+    title: 'cycle',
+    uid: 'dash-cycle',
+    meta: { canEdit: false, canSave: false },
+    body: DefaultGridLayoutManager.fromVizPanels(panels),
+  });
+}
+
+function vizPanelFromSavedModel(
+  id: number,
+  sourcePanelId: number,
+  { mixed = false, withTransforms = false }: { mixed?: boolean; withTransforms?: boolean } = {}
+) {
+  const dashboardDsRef = { type: DASHBOARD_DATASOURCE_PLUGIN_ID, uid: SHARED_DASHBOARD_QUERY };
+  const model = new PanelModel({
+    id,
+    type: 'table',
+    datasource: mixed ? { type: 'mixed', uid: MIXED_DATASOURCE_NAME } : dashboardDsRef,
+    targets: [{ refId: 'A', panelId: sourcePanelId, withTransforms, datasource: dashboardDsRef }],
+  });
+  const data = createPanelDataProvider(model, panelPluginMetas());
+  if (!data) {
+    throw new Error(`panel ${id} did not get a query runner`);
+  }
+  return new VizPanel({
+    title: `Panel ${id}`,
+    pluginId: 'table',
+    key: `panel-${id}`,
+    $data: data,
+  });
+}
+
+function vizPanelFromSchema(id: number, sourcePanelId: number) {
+  const base = defaultPanelSpec();
+  const panel: PanelKind = {
+    kind: 'Panel',
+    spec: {
+      ...base,
+      id,
+      title: `Panel ${id}`,
+      vizConfig: { ...base.vizConfig, group: 'table' },
+      data: {
+        kind: 'QueryGroup',
+        spec: {
+          ...base.data.spec,
+          queries: [
+            {
+              kind: 'PanelQuery',
+              spec: {
+                refId: 'A',
+                hidden: false,
+                query: {
+                  kind: 'DataQuery',
+                  version: defaultDataQueryKind().version,
+                  group: DASHBOARD_DATASOURCE_PLUGIN_ID,
+                  datasource: { name: SHARED_DASHBOARD_QUERY },
+                  spec: { panelId: sourcePanelId },
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  return buildVizPanel(panel);
+}
+
+/**
+ * Activates the scene in view mode and returns how many queries were started.
+ */
+async function countQueryStarts(scene: DashboardScene): Promise<number> {
+  const started: string[] = [];
+  runRequestMock.mockImplementation((ds: DataSourceApi, request: DataQueryRequest) => {
+    started.push(request.requestId);
+    if (started.length > QUERY_LOOP_CAP) {
+      return EMPTY;
+    }
+    if (ds.uid === SHARED_DASHBOARD_QUERY) {
+      return runRequest(dashboardDatasource, request);
+    }
+    return defaultRunRequestImpl(ds, request);
+  });
+
+  jest.useFakeTimers();
+  const deactivate = activateFullSceneTree(scene);
+  try {
+    for (let i = 0; i < 12; i++) {
+      await jest.advanceTimersByTimeAsync(250);
+    }
+  } finally {
+    deactivate();
+    jest.useRealTimers();
+    runRequestMock.mockImplementation(defaultRunRequestImpl);
+  }
+  return started.length;
+}
+
+describe('Dashboard panel query cycles', () => {
+  beforeEach(() => {
+    setEchoSrv(new Echo());
+    setGetObservablePluginLinks(() => of([]));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('runs a dashboard panel that sources another panel and then stops', async () => {
+    const source = new VizPanel({
+      title: 'Source',
+      pluginId: 'table',
+      key: 'panel-1',
+      $data: new SceneDataTransformer({
+        transformations: [],
+        $data: new SceneQueryRunner({
+          datasource: { uid: 'grafana' },
+          queries: [{ refId: 'A' }],
+        }),
+      }),
+    });
+    const scene = sceneWithPanels([source, vizPanelFromSavedModel(2, 1)]);
+    const started = await countQueryStarts(scene);
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
+  it('does not keep starting queries when a saved panel sources itself', async () => {
+    const scene = sceneWithPanels([vizPanelFromSavedModel(1, 1)]);
+    const started = await countQueryStarts(scene);
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
+  it('does not keep starting queries when two saved panels source each other', async () => {
+    const scene = sceneWithPanels([vizPanelFromSavedModel(1, 2), vizPanelFromSavedModel(2, 1)]);
+    const started = await countQueryStarts(scene);
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
+  it('reports a circular reference when a panel sources itself', async () => {
+    const panel = vizPanelFromSavedModel(1, 1);
+    await countQueryStarts(sceneWithPanels([panel]));
+    expect(getQueryRunnerFor(panel)?.state.data?.error?.message).toBe('Circular panel reference');
+  });
+
+  it('does not keep starting queries when three saved panels form a loop', async () => {
+    const scene = sceneWithPanels([
+      vizPanelFromSavedModel(1, 2),
+      vizPanelFromSavedModel(2, 3),
+      vizPanelFromSavedModel(3, 1),
+    ]);
+    const started = await countQueryStarts(scene);
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
+  it('does not keep starting queries when a panel sources a downstream loop', async () => {
+    const scene = sceneWithPanels([
+      vizPanelFromSavedModel(1, 2),
+      vizPanelFromSavedModel(2, 1),
+      vizPanelFromSavedModel(3, 1),
+    ]);
+    const started = await countQueryStarts(scene);
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
+  it('does not keep starting queries when a mixed panel sources itself', async () => {
+    const scene = sceneWithPanels([vizPanelFromSavedModel(1, 1, { mixed: true })]);
+    const started = await countQueryStarts(scene);
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
+  it('does not keep starting queries when a panel sources its own transformed data', async () => {
+    const scene = sceneWithPanels([vizPanelFromSavedModel(1, 1, { withTransforms: true })]);
+    const started = await countQueryStarts(scene);
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
+  it('does not keep starting queries when a v2 panel schema sources its own panel', async () => {
+    const scene = sceneWithPanels([vizPanelFromSchema(4, 4)]);
+    const started = await countQueryStarts(scene);
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
+  it('does not keep starting queries when two v2 panels source each other', async () => {
+    const scene = sceneWithPanels([vizPanelFromSchema(4, 5), vizPanelFromSchema(5, 4)]);
+    const started = await countQueryStarts(scene);
+    expect(started).toBeLessThanOrEqual(4);
   });
 });
 
