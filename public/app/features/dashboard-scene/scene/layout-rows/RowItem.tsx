@@ -143,6 +143,8 @@ export class RowItem
   public getUrl(): string {
     const urlWithRowParam = locationUtil.getUrlForPartial(locationService.getLocation(), {
       drow: getRowSlugPath(this),
+      // The URL login token signs in as the current user, so it must never end up in a link meant to be shared
+      auth_token: undefined,
     });
 
     return new URL(urlWithRowParam, window.location.origin).toString();

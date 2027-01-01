@@ -2,6 +2,7 @@ import { screen, waitFor } from '@testing-library/react';
 import { render, userEvent } from 'test/test-utils';
 
 import { selectors } from '@grafana/e2e-selectors';
+import { locationService } from '@grafana/runtime';
 import { SceneTimeRange } from '@grafana/scenes';
 
 import { DashboardScene } from '../DashboardScene';
@@ -16,7 +17,14 @@ function renderRow({
   title = 'My row',
   isEditing = false,
   planning,
-}: { collapse?: boolean; title?: string; isEditing?: boolean; planning?: DashboardPlanningState } = {}) {
+  initialUrl,
+}: {
+  collapse?: boolean;
+  title?: string;
+  isEditing?: boolean;
+  planning?: DashboardPlanningState;
+  initialUrl?: string;
+} = {}) {
   const row = new RowItem({
     key: 'row-1',
     title,
@@ -29,7 +37,7 @@ function renderRow({
     isEditing,
     planning,
   });
-  render(<scene.Component model={scene} />);
+  render(<scene.Component model={scene} />, initialUrl ? { historyOptions: { initialEntries: [initialUrl] } } : {});
   return { row };
 }
 
@@ -86,6 +94,28 @@ describe('RowItemRenderer', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Copy link to row' }));
 
     expect(await navigator.clipboard.readText()).toContain('drow=My-row');
+  });
+
+  it.each([
+    ['plain', 'auth_token=placeholder-token'],
+    ['percent-encoded', 'auth%5Ftoken=placeholder-token'],
+    ['repeated', 'auth_token=placeholder-token&auth_token=placeholder-token'],
+  ])('leaves a %s URL login token out of the copied row link', async (_, tokenParam) => {
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+
+    renderRow({ title: 'My row', initialUrl: `/d/abc/my-dashboard?orgId=1&kiosk=tv&${tokenParam}` });
+    expect(locationService.getSearch().get('auth_token')).toBe('placeholder-token');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Copy link to row' }));
+
+    const copied = await navigator.clipboard.readText();
+    const copiedUrl = new URL(copied);
+    expect(copiedUrl.pathname).toBe('/d/abc/my-dashboard');
+    expect(copiedUrl.searchParams.get('drow')).toBe('My-row');
+    expect(copiedUrl.searchParams.get('orgId')).toBe('1');
+    expect(copiedUrl.searchParams.get('kiosk')).toBe('tv');
+    expect(copiedUrl.searchParams.has('auth_token')).toBe(false);
+    expect(copied).not.toContain('placeholder-token');
   });
 
   it('hides the copy link button while editing', async () => {
