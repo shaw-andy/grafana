@@ -178,7 +178,7 @@ func (b *QueryAPIBuilder) QueryDatasources(w http.ResponseWriter, httpreq *http.
 				"ctx_err", ctx.Err(),
 				"cause", context.Cause(ctx),
 			)
-			errorDataResponse = backend.ErrDataResponseWithSource(408, backend.ErrorSourceDownstream, err.Error())
+			errorDataResponse = backend.ErrDataResponseWithSource(408, backend.ErrorSourceDownstream, publicErrorMessage(err))
 		case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
 			connectLogger.Warn(
 				"query-service request cancelled",
@@ -188,12 +188,12 @@ func (b *QueryAPIBuilder) QueryDatasources(w http.ResponseWriter, httpreq *http.
 			// Client-initiated cancellation — never the apiserver's fault.
 			// Tag downstream + status 499 so the response body stays a QueryDataResponse and
 			// errhttp.Write doesn't fall back to errutil.Internal (500).
-			errorDataResponse = backend.ErrDataResponseWithSource(499, backend.ErrorSourceDownstream, err.Error())
+			errorDataResponse = backend.ErrDataResponseWithSource(499, backend.ErrorSourceDownstream, publicErrorMessage(err))
 		case isTypedBadRequestError:
-			errorDataResponse = backend.ErrDataResponseWithSource(backend.StatusBadRequest, backend.ErrorSourceDownstream, err.Error())
+			errorDataResponse = backend.ErrDataResponseWithSource(backend.StatusBadRequest, backend.ErrorSourceDownstream, publicErrorMessage(err))
 		case strings.Contains(err.Error(), "expression request error"):
 			connectLogger.Error("Error calling TransformData in an expression", "err", err)
-			errorDataResponse = backend.ErrDataResponseWithSource(backend.StatusBadRequest, backend.ErrorSourceDownstream, err.Error())
+			errorDataResponse = backend.ErrDataResponseWithSource(backend.StatusBadRequest, backend.ErrorSourceDownstream, publicErrorMessage(err))
 		default:
 			connectLogger.Error("unknown error, treated as a 500", "err", err)
 			responder.Error(err)
@@ -357,6 +357,10 @@ func newRawResponderWrapper(ctx context.Context, w http.ResponseWriter, onObject
 func (r rawResponderWrapper) Object(statusCode int, obj runtime.Object) {
 	if r.onObjectFn != nil {
 		r.onObjectFn(&statusCode, obj)
+	}
+
+	if qdr, ok := obj.(*query.QueryDataResponse); ok {
+		withPublicErrors(qdr.Responses)
 	}
 
 	// a marker so we can see in the browser that this mode was chosen

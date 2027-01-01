@@ -3,6 +3,7 @@ package query
 import (
 	"errors"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana/pkg/apimachinery/errutil"
 )
 
@@ -40,6 +41,24 @@ func MakePublicQueryError(refID, err string) error {
 		},
 	}
 	return QueryError.Build(data)
+}
+
+// publicErrorMessage returns the public form of a Grafana error. The log message
+// can carry wrapped plugin or transport details and must not reach the caller.
+func publicErrorMessage(err error) string {
+	if utilErr, ok := errors.AsType[errutil.Error](err); ok {
+		return utilErr.Public().Error()
+	}
+	return err.Error()
+}
+
+func withPublicErrors(responses backend.Responses) {
+	for refID, res := range responses {
+		if res.Error != nil {
+			res.Error = errors.New(publicErrorMessage(res.Error))
+			responses[refID] = res
+		}
+	}
 }
 
 type ErrorWithRefID struct {
