@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/org/orgtest"
+	"github.com/grafana/grafana/pkg/services/serviceaccounts"
 	"github.com/grafana/grafana/pkg/services/team/teamtest"
 	"github.com/grafana/grafana/pkg/services/user"
 	"github.com/grafana/grafana/pkg/services/user/usertest"
@@ -633,6 +634,76 @@ func TestService_GetByID_SelfReadElevatesToServiceIdentity(t *testing.T) {
 	})
 }
 
+func TestService_ServiceAccountLoginsAreReserved(t *testing.T) {
+	reservedLogins := []string{
+		"sa-1-extsvc-sample-datasource",
+		"  SA-1-EXTSVC-SAMPLE-DATASOURCE  ",
+		"sa-2-my-service-account",
+		"sa-autogen-1-key",
+	}
+
+	t.Run("Create rejects service account logins for regular users", func(t *testing.T) {
+		for _, login := range reservedLogins {
+			legacy := &usertest.FakeUserService{CreateFn: func(context.Context, *user.CreateUserCommand) (*user.User, error) {
+				t.Fatalf("legacy Create must not be called for %q", login)
+				return nil, nil
+			}}
+			s := newWrapperServiceForTest(&usertest.FakeUserService{}, legacy)
+			_, err := s.Create(context.Background(), &user.CreateUserCommand{Login: login, Email: "user@example.com"})
+			require.ErrorIs(t, err, user.ErrReservedLogin, login)
+		}
+	})
+
+	t.Run("Create rejects a service account login taken from the email", func(t *testing.T) {
+		s := newWrapperServiceForTest(&usertest.FakeUserService{}, &usertest.FakeUserService{})
+		_, err := s.Create(context.Background(), &user.CreateUserCommand{Email: "sa-1-team@example.com"})
+		require.ErrorIs(t, err, user.ErrReservedLogin)
+	})
+
+	t.Run("Create accepts other logins", func(t *testing.T) {
+		for _, login := range []string{"sales", "sa-admin", "sa-1", "sa-autogen-key", "user-sa-1-x"} {
+			s := newWrapperServiceForTest(&usertest.FakeUserService{}, &usertest.FakeUserService{ExpectedUser: &user.User{Login: login}})
+			_, err := s.Create(context.Background(), &user.CreateUserCommand{Login: login, Email: "user@example.com"})
+			require.NoError(t, err, login)
+		}
+	})
+
+	t.Run("Update rejects moving a regular user onto a service account login", func(t *testing.T) {
+		for _, login := range reservedLogins {
+			legacy := &usertest.FakeUserService{
+				ExpectedUser: &user.User{ID: 2, Login: "viewer"},
+				UpdateFn: func(context.Context, *user.UpdateUserCommand) error {
+					t.Fatalf("legacy Update must not be called for %q", login)
+					return nil
+				},
+			}
+			s := newWrapperServiceForTest(&usertest.FakeUserService{}, legacy)
+			err := s.Update(context.Background(), &user.UpdateUserCommand{UserID: 2, Login: login})
+			require.ErrorIs(t, err, user.ErrReservedLogin, login)
+		}
+	})
+
+	t.Run("Update keeps a login the user already holds", func(t *testing.T) {
+		updated := false
+		legacy := &usertest.FakeUserService{
+			ExpectedUser: &user.User{ID: 2, Login: "sa-1-legacy"},
+			UpdateFn: func(context.Context, *user.UpdateUserCommand) error {
+				updated = true
+				return nil
+			},
+		}
+		s := newWrapperServiceForTest(&usertest.FakeUserService{}, legacy)
+		require.NoError(t, s.Update(context.Background(), &user.UpdateUserCommand{UserID: 2, Login: "SA-1-legacy", Name: "New name"}))
+		require.True(t, updated)
+	})
+
+	t.Run("Update allows service accounts to keep generated logins", func(t *testing.T) {
+		legacy := &usertest.FakeUserService{ExpectedUser: &user.User{ID: 3, Login: "sa-1-old", IsServiceAccount: true}}
+		s := newWrapperServiceForTest(&usertest.FakeUserService{}, legacy)
+		require.NoError(t, s.Update(context.Background(), &user.UpdateUserCommand{UserID: 3, Login: "sa-1-new"}))
+	})
+}
+
 func newWrapperServiceForTest(k8sService, legacyService user.Service) *Service {
 	return &Service{
 		legacyService:     legacyService,
@@ -740,6 +811,30 @@ func TestIntegrationCreateUser(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, inserted, "InsertOrgUser must be called when SkipOrgSetup=false")
 		assert.Equal(t, org.RoleViewer, inserted.Role, "Role must come from cfg.AutoAssignOrgRole when DefaultOrgRole is empty")
+	})
+
+	t.Run("creating a service account whose login is held by a user reports the login as taken", func(t *testing.T) {
+		userService := LegacyService{
+			store:        userStore,
+			orgService:   &orgtest.FakeOrgService{},
+			cacheService: localcache.ProvideService(),
+			teamService:  &teamtest.FakeService{},
+			tracer:       tracing.InitializeTracerForTest(),
+			cfg:          setting.NewCfg(),
+			sql:          legacysql.NewDatabaseProvider(ss),
+		}
+		login := "sa-1-extsvc-sample-datasource"
+		_, err := userService.Create(context.Background(), &user.CreateUserCommand{Login: login, Email: "sample@example.com"})
+		require.NoError(t, err)
+
+		_, err = userService.CreateServiceAccount(context.Background(), &user.CreateUserCommand{Login: login, OrgID: 1})
+		require.ErrorIs(t, err, serviceaccounts.ErrServiceAccountLoginTaken)
+
+		saLogin := "sa-1-extsvc-other-datasource"
+		_, err = userService.CreateServiceAccount(context.Background(), &user.CreateUserCommand{Login: saLogin, OrgID: 1})
+		require.NoError(t, err)
+		_, err = userService.CreateServiceAccount(context.Background(), &user.CreateUserCommand{Login: saLogin, OrgID: 1})
+		require.ErrorIs(t, err, serviceaccounts.ErrServiceAccountAlreadyExists)
 	})
 
 	t.Run("create user should roll back created user if OrgUser cannot be created", func(t *testing.T) {

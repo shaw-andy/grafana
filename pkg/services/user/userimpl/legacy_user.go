@@ -462,6 +462,9 @@ func (s *LegacyService) CreateServiceAccount(ctx context.Context, cmd *user.Crea
 		if !errors.Is(err, user.ErrUserAlreadyExists) {
 			return nil, err
 		}
+		if holder, errGet := s.store.GetByLogin(ctx, &user.GetUserByLoginQuery{LoginOrEmail: cmd.Login}); errGet == nil && !holder.IsServiceAccount {
+			return nil, serviceaccounts.ErrServiceAccountLoginTaken.Errorf("service account login %s is already used by a user", cmd.Login)
+		}
 		return nil, serviceaccounts.ErrServiceAccountAlreadyExists.Errorf("service account with login %s already exists", cmd.Login)
 	}
 

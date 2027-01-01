@@ -547,14 +547,14 @@ func (s *ServiceAccountsStoreImpl) CreateServiceAccountFromApikey(ctx context.Co
 	return s.sqlStore.InTransaction(ctx, func(tctx context.Context) error {
 		newSA, errCreateSA := s.userService.CreateServiceAccount(tctx, &cmd)
 		if errCreateSA != nil {
-			if errors.Is(errCreateSA, serviceaccounts.ErrServiceAccountAlreadyExists) {
+			if isLoginInUse(errCreateSA) {
 				// The service account we tried to create already exists with that login name. We will attempt to create
 				// a unique service account by adding suffixes to the initial login name (e.g. -001, -002, ... , -010).
 				for i := 1; errCreateSA != nil && i <= attempts; i++ {
 					serviceAccountName := fmt.Sprintf("%s-%03d", key.Name, i)
 					cmd.Login = serviceaccounts.GenerateLogin(prefix, key.OrgID, serviceAccountName)
 					newSA, errCreateSA = s.userService.CreateServiceAccount(tctx, &cmd)
-					if errCreateSA != nil && !errors.Is(errCreateSA, serviceaccounts.ErrServiceAccountAlreadyExists) {
+					if errCreateSA != nil && !isLoginInUse(errCreateSA) {
 						break
 					}
 				}
@@ -567,6 +567,10 @@ func (s *ServiceAccountsStoreImpl) CreateServiceAccountFromApikey(ctx context.Co
 
 		return s.assignApiKeyToServiceAccount(tctx, key.ID, newSA.ID)
 	})
+}
+
+func isLoginInUse(err error) bool {
+	return errors.Is(err, serviceaccounts.ErrServiceAccountAlreadyExists) || errors.Is(err, serviceaccounts.ErrServiceAccountLoginTaken)
 }
 
 func serviceAccountDeletions(dialect migrator.Dialect) []string {
