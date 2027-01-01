@@ -41,6 +41,7 @@ func TestMode1_Create(t *testing.T) {
 				input: exampleObj,
 				setupLegacyFn: func(s *fakeStorage, input runtime.Object) {
 					s.onCreate(exampleObj, nil)
+					s.onGet(exampleObj, nil)
 				},
 				setupStorageFn: func(s *fakeStorage) {
 					s.onCreate(exampleObjNoRV, nil)
