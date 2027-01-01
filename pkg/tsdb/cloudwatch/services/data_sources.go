@@ -8,10 +8,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	cloudwatchlogstypes "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
+	"github.com/grafana/grafana-aws-sdk/pkg/awsds"
 
 	"github.com/grafana/grafana/pkg/tsdb/cloudwatch/models"
 	"github.com/grafana/grafana/pkg/tsdb/cloudwatch/models/resources"
 )
+
+const defaultDataSourcesPageLimit = 500
 
 type DataSourcesService struct {
 	logsAPI               models.CloudWatchLogsAPIProvider
@@ -36,7 +39,8 @@ func (s *DataSourcesService) GetDataSources(ctx context.Context, req resources.D
 	seen := make(map[string]struct{})
 	pattern := strings.ToLower(strings.TrimSpace(aws.ToString(req.Pattern)))
 
-	for paginator.HasMorePages() {
+	pageLimit := dataSourcesPageLimit(ctx)
+	for pages := 0; paginator.HasMorePages() && pages < pageLimit; pages++ {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
 			return nil, err
@@ -76,6 +80,16 @@ func (s *DataSourcesService) GetDataSources(ctx context.Context, req resources.D
 	})
 
 	return results, nil
+}
+
+// dataSourcesPageLimit uses the same page budget as CloudWatch metric listing. A
+// non-positive setting still falls back to the default so the listing stays bounded.
+func dataSourcesPageLimit(ctx context.Context) int {
+	settings, _ := awsds.ReadAuthSettingsFromContext(ctx)
+	if settings == nil || settings.ListMetricsPageLimit <= 0 {
+		return defaultDataSourcesPageLimit
+	}
+	return settings.ListMetricsPageLimit
 }
 
 func parseDataSourceGroupingIdentifiers(identifiers []cloudwatchlogstypes.GroupingIdentifier) (string, string) {
