@@ -176,7 +176,7 @@ func (c *ConcurrentJobDriver) EventHandler() cache.ResourceEventHandlerDetailedF
 			// apiserver informer and periodic re-lists deliver full objects). NATS
 			// live events carry only namespace/name and always enqueue; the
 			// worker's claim then cheaply skips anything already taken.
-			if job.Labels[LabelJobClaim] != "" {
+			if isActiveClaim(job.Labels[LabelJobClaim], time.Now()) {
 				c.logger.Debug("skip create event for already-claimed job",
 					"namespace", job.GetNamespace(), "job", job.GetName())
 				return
@@ -201,7 +201,7 @@ func (c *ConcurrentJobDriver) EventHandler() cache.ResourceEventHandlerDetailedF
 			}
 			// Claimed jobs are running-job churn; also not logged (one per running
 			// job per resync).
-			if job.Labels[LabelJobClaim] != "" {
+			if isActiveClaim(job.Labels[LabelJobClaim], time.Now()) {
 				return
 			}
 			// Only resync/re-list redeliveries enqueue. They are recognizable

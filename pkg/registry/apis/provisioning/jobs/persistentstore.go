@@ -29,14 +29,15 @@ const (
 	// LabelJobClaim includes the timestamp when the job was claimed.
 	// The label must be formatted as milliseconds from Epoch. This grants a natural ordering, allowing for less-than operators in label selectors.
 	// The natural ordering would be broken if the number rolls over into 1 more digit. This won't happen before Nov, 2286.
-	LabelJobClaim = "provisioning.grafana.app/claim"
+	// Only the provisioning service may set it; job admission strips it from other callers.
+	LabelJobClaim = appjobs.LabelJobClaim
 	// LabelJobClaimOwner is a token unique to a single claim, identifying which worker owns it.
 	// Job names are deterministic (repository + action), so a reaped job and its re-created
 	// namesake share a name. Without an owner token, a worker cannot tell its own claim apart
 	// from a fresh claim placed by another worker on the same name, and would renew/complete a
 	// job it no longer owns -- leading to two workers running the same job. The token lets
 	// RenewLease and Complete verify the claim in the store is still the one we placed.
-	LabelJobClaimOwner = "provisioning.grafana.app/claim-owner"
+	LabelJobClaimOwner = appjobs.LabelJobClaimOwner
 	// LabelRepository contains the repository name as a label. This allows for label selectors to find the archived version of a job.
 	LabelRepository = "provisioning.grafana.app/repository"
 	// LabelJobOriginalUID contains the Job's original uid as a label. This allows for label selectors to find the archived version of a job.
@@ -59,6 +60,26 @@ var ErrAlreadyClaimed = errors.New("job is already claimed by another worker")
 // (e.g. a rolled-back claim) also bumps the resource version, so retry with
 // fresh state before giving up.
 const claimConflictRetries = 3
+
+// maxClaimClockSkew bounds how far in the future a claim timestamp may be and
+// still count as held. It tolerates clock drift between workers.
+const maxClaimClockSkew = 5 * time.Minute
+
+// isActiveClaim reports whether a claim label value is one a worker can hold:
+// a millisecond timestamp that is not ahead of now by more than
+// maxClaimClockSkew. Any other value cannot have been written by a worker and
+// would never match the lease cleaner's numeric selector, so it is treated as
+// unclaimed and the job can be taken over.
+func isActiveClaim(value string, now time.Time) bool {
+	if value == "" {
+		return false
+	}
+	claimedAt, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || claimedAt <= 0 {
+		return false
+	}
+	return claimedAt <= now.Add(maxClaimClockSkew).UnixMilli()
+}
 
 // Queue is a job queue abstraction.
 //
@@ -145,7 +166,7 @@ func (s *persistentStore) Claim(ctx context.Context, namespace, name string, dri
 			}
 			return nil, nil, apifmt.Errorf("failed to get job '%s' in '%s' for claiming: %w", name, namespace, err)
 		}
-		if current.Labels[LabelJobClaim] != "" {
+		if isActiveClaim(current.Labels[LabelJobClaim], s.clock()) {
 			// Another worker already holds the claim — the common contention outcome.
 			s.queueMetrics.RecordClaimRoundContended(driverID)
 			return nil, nil, ErrAlreadyClaimed
@@ -617,28 +638,24 @@ func (s *persistentStore) CleanupQueue(ctx context.Context, namespace, repositor
 		return 0, apifmt.Errorf("failed to get provisioning identity for '%s': %w", namespace, err)
 	}
 
-	// Only unclaimed jobs are candidates: a claimed job (LabelJobClaim present)
-	// is executing and must be left alone. This selector is repository-agnostic;
-	// the repository match is done on spec.Repository below so unlabeled jobs are
-	// still covered.
-	claimReq, err := labels.NewRequirement(LabelJobClaim, selection.DoesNotExist, nil)
-	if err != nil {
-		span.RecordError(err)
-		return 0, apifmt.Errorf("could not create claim requirement: %w", err)
-	}
-
-	list, err := s.client.Jobs(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: labels.NewSelector().Add(*claimReq).String(),
-	})
+	// The repository match is done on spec.Repository below so unlabeled jobs
+	// are still covered. Claims are filtered here rather than with a label
+	// selector so that a claim value no worker could have written does not keep
+	// the job in the queue.
+	list, err := s.client.Jobs(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		span.RecordError(err)
 		return 0, apifmt.Errorf("failed to list jobs in '%s': %w", namespace, err)
 	}
 
+	now := s.clock()
 	var deleted int
 	for i := range list.Items {
 		job := &list.Items[i]
 		if job.Spec.Repository != repository || IsOrphanCleanupAction(job.Spec.Action) {
+			continue
+		}
+		if isActiveClaim(job.Labels[LabelJobClaim], now) {
 			continue
 		}
 

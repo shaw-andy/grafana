@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,6 +115,32 @@ func TestConcurrentJobDriver_EventHandler_Enqueue(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns1", Name: "new-job"},
 	}, false)
 	assert.Equal(t, 1, driver.queue.Len(), "the queue must deduplicate keys")
+}
+
+// TestConcurrentJobDriver_EventHandler_EnqueuesInvalidClaim verifies that a
+// claim value no worker could have written does not hide the job from workers.
+func TestConcurrentJobDriver_EventHandler_EnqueuesInvalidClaim(t *testing.T) {
+	farFuture := strconv.FormatInt(time.Now().Add(24*time.Hour).UnixMilli(), 10)
+	for _, claim := range []string{"a", farFuture} {
+		t.Run(claim, func(t *testing.T) {
+			job := &provisioning.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace:       "ns1",
+					Name:            "repo-sync",
+					ResourceVersion: "1",
+					Labels:          map[string]string{LabelJobClaim: claim},
+				},
+			}
+
+			driver := newTestConcurrentDriver(t, 1, &MockStore{}, &MockRepoGetter{}, &MockHistoryWriter{}, nil)
+			driver.EventHandler().AddFunc(job, false)
+			assert.Equal(t, 1, driver.queue.Len(), "create events must enqueue the job")
+
+			driver = newTestConcurrentDriver(t, 1, &MockStore{}, &MockRepoGetter{}, &MockHistoryWriter{}, nil)
+			driver.EventHandler().UpdateFunc(job, job)
+			assert.Equal(t, 1, driver.queue.Len(), "resyncs must enqueue the job")
+		})
+	}
 }
 
 // TestConcurrentJobDriver_EventHandler_UpdateEnqueue verifies the resync

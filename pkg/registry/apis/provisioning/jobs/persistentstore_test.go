@@ -3,9 +3,11 @@ package jobs
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
+	authlib "github.com/grafana/authlib/types"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -13,8 +15,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/admission"
 	k8stesting "k8s.io/client-go/testing"
 
+	appadmission "github.com/grafana/grafana/apps/provisioning/pkg/apis/admission"
 	provisioning "github.com/grafana/grafana/apps/provisioning/pkg/apis/provisioning/v0alpha1"
 	fakeclientset "github.com/grafana/grafana/apps/provisioning/pkg/generated/clientset/versioned/fake"
 	provisioningv0alpha1 "github.com/grafana/grafana/apps/provisioning/pkg/generated/clientset/versioned/typed/provisioning/v0alpha1"
@@ -757,4 +761,121 @@ func TestWebhookAttributionFromContext_ReturnsACopy(t *testing.T) {
 		appjobs.AnnoAuthorID:     "123",
 		appjobs.AnnoAuthorOrigin: "github",
 	}, webhookAttributionFromContext(ctx))
+}
+
+// TestClaim_TakesOverClaimNoWorkerCouldHold verifies that a claim value a worker
+// could not have written does not keep the job from being claimed.
+func TestClaim_TakesOverClaimNoWorkerCouldHold(t *testing.T) {
+	farFuture := strconv.FormatInt(time.Now().Add(24*time.Hour).UnixMilli(), 10)
+	for _, claim := range []string{"a", "-1", "0", farFuture, "99999999999999999999"} {
+		t.Run(claim, func(t *testing.T) {
+			fakeClient := newTestClientset()
+			store := newTestStore(fakeClient)
+
+			ctx, _, err := identity.WithProvisioningIdentity(context.Background(), "stacks-123")
+			require.NoError(t, err)
+
+			_, err = fakeClient.Jobs("stacks-123").Create(ctx, &provisioning.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-repo-sync",
+					Namespace: "stacks-123",
+					Labels: map[string]string{
+						LabelJobClaim:      claim,
+						LabelJobClaimOwner: "client",
+					},
+				},
+				Spec: provisioning.JobSpec{Repository: "test-repo", Action: provisioning.JobActionPull},
+			}, metav1.CreateOptions{})
+			require.NoError(t, err)
+
+			claimed, rollback, err := store.Claim(ctx, "stacks-123", "test-repo-sync", "0")
+			require.NoError(t, err)
+			require.NotNil(t, rollback)
+			assert.True(t, isActiveClaim(claimed.Labels[LabelJobClaim], time.Now()))
+			assert.NotEqual(t, "client", claimed.Labels[LabelJobClaimOwner])
+		})
+	}
+}
+
+// TestJobAdmission_ClientClaimDoesNotReserveJobName verifies that a user who may
+// write jobs cannot park a claim on a repository's deterministic job name: the
+// claim labels are dropped at admission and the worker picks the job up.
+func TestJobAdmission_ClientClaimDoesNotReserveJobName(t *testing.T) {
+	future := strconv.FormatInt(time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli(), 10)
+	pull := provisioning.JobSpec{Repository: "test-repo", Action: provisioning.JobActionPull, Pull: &provisioning.SyncJobOptions{}}
+	del := provisioning.JobSpec{Repository: "test-repo", Action: provisioning.JobActionDelete, Delete: &provisioning.DeleteJobOptions{Paths: []string{"dash.json"}}}
+
+	tests := []struct {
+		name  string
+		op    admission.Operation
+		claim string
+		spec  provisioning.JobSpec
+	}{
+		{name: "create pull with non-numeric claim", op: admission.Create, claim: "a", spec: pull},
+		{name: "create pull with future claim", op: admission.Create, claim: future, spec: pull},
+		{name: "create delete with non-numeric claim", op: admission.Create, claim: "a", spec: del},
+		{name: "update pull with non-numeric claim", op: admission.Update, claim: "a", spec: pull},
+		{name: "update pull with future claim", op: admission.Update, claim: future, spec: pull},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const ns = "stacks-123"
+			ctx := identity.WithRequester(context.Background(), &identity.StaticRequester{
+				Type:      authlib.TypeUser,
+				UserUID:   "editor",
+				OrgID:     1,
+				OrgRole:   identity.RoleEditor,
+				Namespace: ns,
+			})
+			fakeClient := newTestClientset()
+			store := newTestStore(fakeClient)
+
+			handler := appadmission.NewHandler()
+			handler.RegisterMutator(provisioning.JobResourceInfo.GetName(), appjobs.NewAdmissionMutator(func(context.Context) bool { return true }))
+			handler.RegisterValidator(provisioning.JobResourceInfo.GetName(), appjobs.NewAdmissionValidator(nil, nil))
+
+			job := &provisioning.Job{ObjectMeta: metav1.ObjectMeta{Namespace: ns}, Spec: tt.spec}
+			generateJobName(job)
+
+			var old *provisioning.Job
+			if tt.op == admission.Update {
+				created, err := fakeClient.Jobs(ns).Create(ctx, job, metav1.CreateOptions{})
+				require.NoError(t, err)
+				old = created
+				job = created.DeepCopy()
+			}
+			job.Labels = map[string]string{LabelJobClaim: tt.claim, LabelJobClaimOwner: "editor"}
+
+			var oldObj runtime.Object
+			if old != nil {
+				oldObj = old
+			}
+			attrs := admission.NewAttributesRecord(job, oldObj,
+				provisioning.JobResourceInfo.GroupVersionKind(), ns, job.Name,
+				provisioning.JobResourceInfo.GroupVersionResource(), "", tt.op, nil, false, nil)
+			require.NoError(t, handler.Mutate(ctx, attrs, nil))
+			require.NoError(t, handler.Validate(ctx, attrs, nil))
+			assert.NotContains(t, job.Labels, LabelJobClaim)
+			assert.NotContains(t, job.Labels, LabelJobClaimOwner)
+
+			if tt.op == admission.Update {
+				_, err := fakeClient.Jobs(ns).Update(ctx, job, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			} else {
+				_, err := fakeClient.Jobs(ns).Create(ctx, job, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+
+			stored, err := fakeClient.Jobs(ns).Get(ctx, job.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			stored.ResourceVersion = "1"
+			driver := newTestConcurrentDriver(t, 1, store, &MockRepoGetter{}, &MockHistoryWriter{}, nil)
+			driver.EventHandler().AddFunc(stored, false)
+			require.Equal(t, 1, driver.queue.Len(), "the worker must pick up the job")
+
+			_, _, err = store.Claim(ctx, ns, job.Name, "0")
+			require.NoError(t, err)
+		})
+	}
 }
