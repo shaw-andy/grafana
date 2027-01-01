@@ -7,6 +7,7 @@ import { GRAFANA_RULES_SOURCE_NAME } from '../utils/datasource';
 
 import { PrometheusAPIFilters, alertRuleApi } from './alertRuleApi';
 import { GRAFANA_RULER_CONFIG } from './featureDiscoveryApi';
+import { MAX_GRAFANA_ALERTS_PER_RULE } from './prometheus';
 
 const fetchMock = jest.fn();
 
@@ -24,6 +25,16 @@ const createTestStore = () =>
     },
     middleware: (getDefaultMiddleware) => getDefaultMiddleware().concat(alertRuleApi.middleware),
   });
+
+async function executePrometheusRulesByNamespaceQuery(
+  args: Partial<Parameters<typeof alertRuleApi.endpoints.prometheusRulesByNamespace.initiate>[0]> = {}
+) {
+  const store = createTestStore();
+  await store.dispatch(alertRuleApi.endpoints.prometheusRulesByNamespace.initiate(args));
+
+  const [request] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1] ?? [];
+  return request;
+}
 
 async function executePrometheusRuleNamespacesQuery(
   args: Partial<Parameters<typeof alertRuleApi.endpoints.prometheusRuleNamespaces.initiate>[0]> = {}
@@ -70,6 +81,49 @@ describe('alertRuleApi', () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(request.params?.[PrometheusAPIFilters.LimitAlerts]).toBe('25');
+    });
+  });
+
+  describe('prometheusRulesByNamespace', () => {
+    beforeEach(() => {
+      fetchMock.mockReset();
+      fetchMock.mockImplementation(() => of(createFetchResponse({ data: { groups: [] } })));
+    });
+
+    afterEach(() => {
+      fetchMock.mockReset();
+    });
+
+    it.each([
+      [undefined, String(MAX_GRAFANA_ALERTS_PER_RULE)],
+      [0, '0'],
+      [15, '15'],
+    ])('sends limit_alerts=%s as %s', async (limitAlerts, expected) => {
+      const request = await executePrometheusRulesByNamespaceQuery({ limitAlerts });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(request.params?.[PrometheusAPIFilters.LimitAlerts]).toBe(expected);
+    });
+
+    it('follows groupNextToken until every group is fetched', async () => {
+      fetchMock
+        .mockImplementationOnce(() =>
+          of(
+            createFetchResponse({
+              data: { groups: [{ name: 'group-1', file: 'folder', rules: [] }], groupNextToken: 'next' },
+            })
+          )
+        )
+        .mockImplementationOnce(() =>
+          of(createFetchResponse({ data: { groups: [{ name: 'group-2', file: 'folder', rules: [] }] } }))
+        );
+
+      const store = createTestStore();
+      const result = await store.dispatch(alertRuleApi.endpoints.prometheusRulesByNamespace.initiate({}));
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1][0].params.group_next_token).toBe('next');
+      expect(result.data?.[0].groups.map((group) => group.name)).toEqual(['group-1', 'group-2']);
     });
   });
 

@@ -19,10 +19,12 @@ import { arrayKeyValuesToObject } from '../utils/labels';
 import { isCloudRuleIdentifier, isPrometheusRuleIdentifier, rulerRuleType } from '../utils/rules';
 
 import { type RulerGroupUpdatedResponse } from './alertRuleModel';
-import { type WithNotificationOptions, alertingApi } from './alertingApi';
+import { type BaseQueryFnArgs, type WithNotificationOptions, alertingApi } from './alertingApi';
 import { GRAFANA_RULER_CONFIG } from './featureDiscoveryApi';
 import {
   type FetchPromRulesFilter,
+  fetchAllRuleGroupPages,
+  getGrafanaLimitAlertsParam,
   getRulesFilterSearchParams,
   groupRulesByFileName,
   paramsWithMatcherAndState,
@@ -48,6 +50,40 @@ export enum PrometheusAPIFilters {
   LimitAlerts = 'limit_alerts',
   MaxGroups = 'max_groups',
   ExcludeAlerts = 'exclude_alerts',
+}
+
+function isPromRulesResponse(response: unknown): response is PromRulesResponse {
+  return (
+    typeof response === 'object' &&
+    response !== null &&
+    'data' in response &&
+    typeof response.data === 'object' &&
+    response.data !== null &&
+    'groups' in response.data &&
+    Array.isArray(response.data.groups)
+  );
+}
+
+type RulesBaseQueryResult = { data?: unknown; error?: unknown };
+
+function fetchAllPromRuleGroups(
+  baseQuery: (args: BaseQueryFnArgs) => PromiseLike<RulesBaseQueryResult> | RulesBaseQueryResult,
+  url: string,
+  params: Record<string, string | string[] | undefined>
+) {
+  return fetchAllRuleGroupPages(async (groupNextToken) => {
+    const result = await baseQuery({
+      url,
+      params: groupNextToken ? { ...params, group_next_token: groupNextToken } : params,
+    });
+    if (result.error) {
+      throw result.error;
+    }
+    if (!isPromRulesResponse(result.data)) {
+      throw new Error('Unexpected response from the rules endpoint');
+    }
+    return result.data.data;
+  });
 }
 
 interface ExportRulesParams {
@@ -105,14 +141,12 @@ export const alertRuleApi = alertingApi.injectEndpoints({
         matcher?: Matcher[];
       }
     >({
-      query: ({ limitAlerts, identifier, filter, state, matcher }) => {
+      async queryFn({ limitAlerts, identifier, filter, state, matcher }, _api, _extraOptions, baseQuery) {
         const searchParams = new URLSearchParams();
 
-        // if we're fetching for Grafana managed rules, we should add a limit to the number of alert instances
-        // we do this because the response is large otherwise and we don't show all of them in the UI anyway.
-        if (limitAlerts) {
-          searchParams.set(PrometheusAPIFilters.LimitAlerts, String(limitAlerts));
-        }
+        // always limit the number of alert instances for Grafana managed rules,
+        // the response is large otherwise and we don't show all of them in the UI anyway.
+        searchParams.set(PrometheusAPIFilters.LimitAlerts, getGrafanaLimitAlertsParam(limitAlerts));
 
         if (identifier && (isPrometheusRuleIdentifier(identifier) || isCloudRuleIdentifier(identifier))) {
           searchParams.set(PrometheusAPIFilters.Namespace, identifier.namespace);
@@ -122,12 +156,18 @@ export const alertRuleApi = alertingApi.injectEndpoints({
         }
 
         const filterParams = getRulesFilterSearchParams(filter);
-        const params = { ...filterParams, ...Object.fromEntries(searchParams) };
+        const params = paramsWithMatcherAndState(
+          { ...filterParams, ...Object.fromEntries(searchParams) },
+          state,
+          matcher
+        );
 
-        return { url: PROM_RULES_URL, params: paramsWithMatcherAndState(params, state, matcher) };
-      },
-      transformResponse: (response: PromRulesResponse): RuleNamespace[] => {
-        return groupRulesByFileName(response.data.groups, GRAFANA_RULES_SOURCE_NAME);
+        try {
+          const groups = await fetchAllPromRuleGroups(baseQuery, PROM_RULES_URL, params);
+          return { data: groupRulesByFileName(groups, GRAFANA_RULES_SOURCE_NAME) };
+        } catch (error) {
+          return { error };
+        }
       },
     }),
 
@@ -145,17 +185,22 @@ export const alertRuleApi = alertingApi.injectEndpoints({
         excludeAlerts?: boolean;
       }
     >({
-      query: ({
-        ruleSourceName,
-        namespace,
-        groupName,
-        ruleName,
-        dashboardUid,
-        panelId,
-        limitAlerts,
-        maxGroups,
-        excludeAlerts,
-      }) => {
+      async queryFn(
+        {
+          ruleSourceName,
+          namespace,
+          groupName,
+          ruleName,
+          dashboardUid,
+          panelId,
+          limitAlerts,
+          maxGroups,
+          excludeAlerts,
+        },
+        _api,
+        _extraOptions,
+        baseQuery
+      ) {
         const queryParams: Record<string, string | undefined> = {
           dashboard_uid: dashboardUid, // Supported only by Grafana managed rules
           panel_id: panelId?.toString(), // Supported only by Grafana managed rules
@@ -192,13 +237,13 @@ export const alertRuleApi = alertingApi.injectEndpoints({
           queryParams[PrometheusAPIFilters.ExcludeAlerts] = 'true';
         }
 
-        return {
-          url: `api/prometheus/${getDatasourceAPIUid(ruleSourceName)}/api/v1/rules`,
-          params: queryParams,
-        };
-      },
-      transformResponse: (response: PromRulesResponse, _, args): RuleNamespace[] => {
-        return groupRulesByFileName(response.data.groups, args.ruleSourceName);
+        try {
+          const url = `api/prometheus/${getDatasourceAPIUid(ruleSourceName)}/api/v1/rules`;
+          const groups = await fetchAllPromRuleGroups(baseQuery, url, queryParams);
+          return { data: groupRulesByFileName(groups, ruleSourceName) };
+        } catch (error) {
+          return { error };
+        }
       },
       providesTags: ['CombinedAlertRule'],
     }),
