@@ -11,6 +11,7 @@ import {
 import { SHARED_DASHBOARD_QUERY } from 'app/plugins/datasource/dashboard/constants';
 import { MIXED_DATASOURCE_NAME } from 'app/plugins/datasource/mixed/MixedDataSource';
 
+import { getOwningPanelId, isDashboardDatasourceCycle } from '../utils/dashboardDatasourceCycles';
 import { findVizPanelByKey } from '../utils/findVizPanel';
 import { getQueryRunnerFor } from '../utils/getQueryRunnerFor';
 import { getDashboardSceneFor, getLibraryPanelBehavior } from '../utils/utils';
@@ -86,11 +87,13 @@ export class DashboardDatasourceBehaviour extends SceneObjectBase<DashboardDatas
     const libraryPanelSubs: Unsubscribable[] = [];
     const transformerSubs: Unsubscribable[] = [];
     let shouldRunQueries = false;
+    const consumerPanelId = getOwningPanelId(queryRunner);
+    const isCycle = (panelId: number) => isDashboardDatasourceCycle(dashboard, consumerPanelId, panelId);
 
     // Loop through ALL dashboard queries to track each panel
     for (const dashboardQuery of dashboardQueries) {
       const panelId = dashboardQuery.panelId;
-      if (panelId === undefined) {
+      if (panelId === undefined || isCycle(panelId)) {
         continue;
       }
 
@@ -144,7 +147,7 @@ export class DashboardDatasourceBehaviour extends SceneObjectBase<DashboardDatas
         const hasNewRequest = newRequestId !== oldRequestId;
         const isStreaming = newState.data?.state === LoadingState.Streaming;
         const forwardedNewData = isTerminal(oldState.data?.state) && isTerminal(newState.data?.state);
-        if (newState.data === oldState.data) {
+        if (newState.data === oldState.data || isCycle(panelId)) {
           return;
         }
         if (hasNewRequest || isStreaming) {

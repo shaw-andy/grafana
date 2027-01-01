@@ -11,6 +11,7 @@ import {
   DataTopic,
 } from '@grafana/data';
 import { getDashboardSrv } from 'app/features/dashboard/services/DashboardSrv';
+import { type DashboardModel } from 'app/features/dashboard/state/DashboardModel';
 import { PanelModel } from 'app/features/dashboard/state/PanelModel';
 import { type QueryRunnerOptions } from 'app/features/query/state/PanelQueryRunner';
 
@@ -41,6 +42,11 @@ export function runSharedRequest(options: QueryRunnerOptions, query: DashboardQu
 
     if (!listenToPanelId) {
       subscriber.next(getQueryError('Missing panel reference ID'));
+      return undefined;
+    }
+
+    if (isCircularPanelReference(dashboard, options.panelId, listenToPanelId)) {
+      subscriber.next(getQueryError('Circular panel reference'));
       return undefined;
     }
 
@@ -98,6 +104,33 @@ export function runSharedRequest(options: QueryRunnerOptions, query: DashboardQu
       subscription.unsubscribe();
     };
   });
+}
+
+function isCircularPanelReference(
+  dashboard: DashboardModel | null | undefined,
+  panelId: number | undefined,
+  listenToPanelId: number
+): boolean {
+  const visited = new Set<number>();
+  if (panelId !== undefined) {
+    visited.add(panelId);
+  }
+
+  let nextPanelId: number | undefined = listenToPanelId;
+  while (nextPanelId !== undefined) {
+    if (visited.has(nextPanelId)) {
+      return true;
+    }
+    visited.add(nextPanelId);
+
+    const panel = dashboard?.getPanelById(nextPanelId, true);
+    if (!panel || !isSharedDashboardQuery(panel.datasource)) {
+      return false;
+    }
+    nextPanelId = getPanelIdFromQuery(panel.targets);
+  }
+
+  return false;
 }
 
 function getPanelIdFromQuery(queries: DataQuery[]): number | undefined {
