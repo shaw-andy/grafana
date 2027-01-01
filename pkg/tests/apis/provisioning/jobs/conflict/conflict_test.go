@@ -46,7 +46,7 @@ func TestIntegrationProvisioning_JobConflict(t *testing.T) {
 		client1Update.SetLabels(make(map[string]string))
 	}
 	labels := client1Update.GetLabels()
-	labels["provisioning.grafana.app/claim"] = "client1-claim"
+	labels["conflict-test"] = "client1"
 	client1Update.SetLabels(labels)
 	updatedJob, err := helper.Jobs.Resource.Update(t.Context(), client1Update, metav1.UpdateOptions{})
 	require.NoError(t, err)
@@ -57,7 +57,7 @@ func TestIntegrationProvisioning_JobConflict(t *testing.T) {
 		client2Update.SetLabels(make(map[string]string))
 	}
 	labels2 := client2Update.GetLabels()
-	labels2["provisioning.grafana.app/claim"] = "client2-claim"
+	labels2["conflict-test"] = "client2"
 	client2Update.SetLabels(labels2)
 	_, err = helper.Jobs.Resource.Update(t.Context(), client2Update, metav1.UpdateOptions{})
 	require.Error(t, err)

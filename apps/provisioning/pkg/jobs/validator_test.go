@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
@@ -1621,6 +1622,66 @@ func TestValidateAuthor(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestValidateClaimLabels(t *testing.T) {
+	userCtx := identity.WithRequester(t.Context(), &identity.StaticRequester{Type: authlib.TypeUser, UserUID: "abc123"})
+	serviceCtx, _, err := identity.WithProvisioningIdentity(t.Context(), "default")
+	require.NoError(t, err)
+
+	workerClaim := map[string]string{LabelJobClaim: "1700000000000", LabelJobClaimOwner: "worker"}
+
+	tests := []struct {
+		name      string
+		ctx       context.Context
+		operation admission.Operation
+		labels    map[string]string
+		oldLabels map[string]string
+		wantErr   bool
+	}{
+		{name: "user create without claim", ctx: userCtx, operation: admission.Create},
+		{name: "user create with claim", ctx: userCtx, operation: admission.Create, labels: map[string]string{LabelJobClaim: "a"}, wantErr: true},
+		{name: "user create with claim owner", ctx: userCtx, operation: admission.Create, labels: map[string]string{LabelJobClaimOwner: "client"}, wantErr: true},
+		{name: "user update keeping the worker claim", ctx: userCtx, operation: admission.Update, labels: workerClaim, oldLabels: workerClaim},
+		{name: "user update adding a claim", ctx: userCtx, operation: admission.Update, labels: workerClaim, wantErr: true},
+		{name: "user update removing the worker claim", ctx: userCtx, operation: admission.Update, oldLabels: workerClaim, wantErr: true},
+		{name: "service create with claim", ctx: serviceCtx, operation: admission.Create, labels: workerClaim},
+		{name: "service update adding a claim", ctx: serviceCtx, operation: admission.Update, labels: workerClaim},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newJob := func(labels map[string]string) *provisioning.Job {
+				return &provisioning.Job{
+					ObjectMeta: metav1.ObjectMeta{Name: "repo-sync", Namespace: "default", Labels: labels},
+					Spec: provisioning.JobSpec{
+						Repository: "repo",
+						Action:     provisioning.JobActionPull,
+						Pull:       &provisioning.SyncJobOptions{},
+					},
+				}
+			}
+			var old runtime.Object
+			if tt.operation == admission.Update {
+				old = newJob(tt.oldLabels)
+			}
+			attrs := admission.NewAttributesRecord(
+				newJob(tt.labels), old,
+				provisioning.JobResourceInfo.GroupVersionKind(),
+				"default", "repo-sync",
+				provisioning.JobResourceInfo.GroupVersionResource(),
+				"", tt.operation, nil, false, nil,
+			)
+
+			err := NewAdmissionValidator(nil, nil).Validate(tt.ctx, attrs, nil)
+			if tt.wantErr {
+				require.Error(t, err)
+				require.True(t, apierrors.IsForbidden(err), "expected forbidden, got %v", err)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

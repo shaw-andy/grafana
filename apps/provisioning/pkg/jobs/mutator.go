@@ -12,6 +12,19 @@ import (
 	"github.com/grafana/grafana/pkg/apimachinery/identity"
 )
 
+const (
+	// LabelJobClaim marks a job as claimed by a worker. Its value is the claim
+	// time in milliseconds since the epoch.
+	LabelJobClaim = "provisioning.grafana.app/claim"
+	// LabelJobClaimOwner is a token unique to a single claim, identifying which
+	// worker owns it.
+	LabelJobClaimOwner = "provisioning.grafana.app/claim-owner"
+)
+
+// claimLabels are owned by the job workers. Workers treat a claimed job as
+// running and skip it, so only the provisioning service may set them.
+var claimLabels = []string{LabelJobClaim, LabelJobClaimOwner}
+
 // UserAttributionEnabledFunc reports whether user attribution is enabled for the
 // request in ctx. It is injected so this package need not depend on the feature
 // flag implementation, which lives in the main Grafana module.
@@ -35,15 +48,36 @@ func NewAdmissionMutator(userAttributionEnabled UserAttributionEnabledFunc) *Adm
 	return &AdmissionMutator{userAttributionEnabled: userAttributionEnabled}
 }
 
-// Mutate stamps the author annotations on Job creation from the requesting user.
+// Mutate stamps the author annotations on Job creation from the requesting user,
+// and keeps callers other than the provisioning service from changing the
+// worker claim labels.
 func (m *AdmissionMutator) Mutate(ctx context.Context, a admission.Attributes, o admission.ObjectInterfaces) error {
-	if a.GetOperation() != admission.Create {
+	op := a.GetOperation()
+	if op != admission.Create && op != admission.Update {
 		return nil
 	}
 
 	job, ok := a.GetObject().(*provisioning.Job)
 	if !ok {
 		return fmt.Errorf("expected job, got %T", a.GetObject())
+	}
+
+	requester, err := identity.GetRequester(ctx)
+	isUser := err == nil && requester.IsIdentityType(types.TypeUser)
+
+	info, hasInfo := types.AuthInfoFrom(ctx)
+	isProvisioningService := hasInfo && identity.IsProvisioningServiceIdentity(info)
+
+	if isUser || !isProvisioningService {
+		var old *provisioning.Job
+		if op == admission.Update {
+			old, _ = a.GetOldObject().(*provisioning.Job)
+		}
+		resetClaimLabels(job, old)
+	}
+
+	if op != admission.Create {
+		return nil
 	}
 
 	if job.Annotations == nil {
@@ -54,9 +88,6 @@ func (m *AdmissionMutator) Mutate(ctx context.Context, a admission.Attributes, o
 
 	enabled := m.userAttributionEnabled != nil && m.userAttributionEnabled(ctx)
 
-	requester, err := identity.GetRequester(ctx)
-	isUser := err == nil && requester.IsIdentityType(types.TypeUser)
-
 	if enabled && isUser {
 		job.Annotations[AnnoAuthor] = requester.GetName()
 		job.Annotations[AnnoAuthorEmail] = requester.GetEmail()
@@ -64,9 +95,6 @@ func (m *AdmissionMutator) Mutate(ctx context.Context, a admission.Attributes, o
 		job.Annotations[AnnoAuthorOrigin] = "Grafana"
 		return nil
 	}
-
-	info, hasInfo := types.AuthInfoFrom(ctx)
-	isProvisioningService := hasInfo && identity.IsProvisioningServiceIdentity(info)
 
 	if enabled && isProvisioningService {
 		if job.Annotations[AnnoAuthorOrigin] == "" {
@@ -80,4 +108,23 @@ func (m *AdmissionMutator) Mutate(ctx context.Context, a admission.Attributes, o
 	delete(job.Annotations, AnnoAuthorOrigin)
 
 	return nil
+}
+
+// resetClaimLabels sets the claim labels on job back to those of old, or
+// removes them when there is no previous version.
+func resetClaimLabels(job, old *provisioning.Job) {
+	var previous map[string]string
+	if old != nil {
+		previous = old.Labels
+	}
+	for _, key := range claimLabels {
+		if value, ok := previous[key]; ok {
+			if job.Labels == nil {
+				job.Labels = map[string]string{}
+			}
+			job.Labels[key] = value
+		} else {
+			delete(job.Labels, key)
+		}
+	}
 }

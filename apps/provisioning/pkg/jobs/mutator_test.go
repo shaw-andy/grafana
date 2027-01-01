@@ -2,12 +2,14 @@ package jobs
 
 import (
 	"context"
+	"maps"
 	"testing"
 
 	authlib "github.com/grafana/authlib/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/admission"
 
@@ -203,4 +205,116 @@ func TestAdmissionMutator_Mutate_RejectsNonJob(t *testing.T) {
 	)
 	mutator := NewAdmissionMutator(func(context.Context) bool { return true })
 	require.Error(t, mutator.Mutate(context.Background(), attrs, nil))
+}
+
+func TestAdmissionMutator_ClaimLabels(t *testing.T) {
+	userCtx := identity.WithRequester(context.Background(), &identity.StaticRequester{
+		Type:    authlib.TypeUser,
+		Name:    "Test User",
+		UserUID: "abc123",
+	})
+	serviceCtx, _, err := identity.WithProvisioningIdentity(context.Background(), "default")
+	require.NoError(t, err)
+	audienceUserCtx := identity.WithRequester(context.Background(), fakeProvisioningAuthInfo{
+		StaticRequester: &identity.StaticRequester{Type: authlib.TypeUser, UserUID: "abc123"},
+		audience:        []string{"provisioning.grafana.app"},
+	})
+
+	workerClaim := map[string]string{LabelJobClaim: "1700000000000", LabelJobClaimOwner: "worker"}
+	clientClaim := map[string]string{LabelJobClaim: "a", LabelJobClaimOwner: "client"}
+
+	tests := []struct {
+		name      string
+		ctx       context.Context
+		operation admission.Operation
+		labels    map[string]string
+		oldLabels map[string]string
+		expected  map[string]string
+	}{
+		{
+			name:      "user create drops claim labels",
+			ctx:       userCtx,
+			operation: admission.Create,
+			labels:    map[string]string{LabelJobClaim: "a", LabelJobClaimOwner: "client", "other": "kept"},
+			expected:  map[string]string{"other": "kept"},
+		},
+		{
+			name:      "user with provisioning audience cannot set claim labels",
+			ctx:       audienceUserCtx,
+			operation: admission.Create,
+			labels:    clientClaim,
+			expected:  map[string]string{},
+		},
+		{
+			name:      "request without identity cannot set claim labels",
+			ctx:       context.Background(),
+			operation: admission.Create,
+			labels:    clientClaim,
+			expected:  map[string]string{},
+		},
+		{
+			name:      "user update cannot add a claim",
+			ctx:       userCtx,
+			operation: admission.Update,
+			labels:    clientClaim,
+			oldLabels: map[string]string{},
+			expected:  map[string]string{},
+		},
+		{
+			name:      "user update keeps the worker claim",
+			ctx:       userCtx,
+			operation: admission.Update,
+			labels:    clientClaim,
+			oldLabels: workerClaim,
+			expected:  workerClaim,
+		},
+		{
+			name:      "user update cannot remove the worker claim",
+			ctx:       userCtx,
+			operation: admission.Update,
+			labels:    nil,
+			oldLabels: workerClaim,
+			expected:  workerClaim,
+		},
+		{
+			name:      "provisioning service can claim",
+			ctx:       serviceCtx,
+			operation: admission.Update,
+			labels:    workerClaim,
+			oldLabels: map[string]string{},
+			expected:  workerClaim,
+		},
+		{
+			name:      "provisioning service can release a claim",
+			ctx:       serviceCtx,
+			operation: admission.Update,
+			labels:    map[string]string{},
+			oldLabels: workerClaim,
+			expected:  map[string]string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &provisioning.Job{ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(tt.labels)}}
+			var old runtime.Object
+			if tt.operation == admission.Update {
+				old = &provisioning.Job{ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(tt.oldLabels)}}
+			}
+			attrs := admission.NewAttributesRecord(
+				job, old,
+				schema.GroupVersionKind{},
+				"default", "test-job",
+				provisioning.JobResourceInfo.GroupVersionResource(),
+				"", tt.operation, nil, false, nil,
+			)
+
+			mutator := NewAdmissionMutator(func(context.Context) bool { return true })
+			require.NoError(t, mutator.Mutate(tt.ctx, attrs, nil))
+
+			got := map[string]string{}
+			maps.Copy(got, job.Labels)
+			assert.Equal(t, tt.expected, got)
+		})
+	}
 }

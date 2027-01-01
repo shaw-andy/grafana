@@ -2,8 +2,10 @@ package jobs
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,7 +21,7 @@ import (
 
 // newFilteringClientset returns a fake clientset whose job list honours the
 // label selector. The default fake tracker filters by namespace only, so
-// without this the selector CleanupQueue relies on would be silently ignored.
+// without this any label selector would be silently ignored.
 func newFilteringClientset() *fakeclientset.Clientset {
 	//nolint:staticcheck // NewSimpleClientset is needed; NewClientset requires schema registration not available for this type.
 	fc := fakeclientset.NewSimpleClientset()
@@ -172,4 +174,29 @@ func TestCleanupQueue_PreservesOrphanCleanupJobs(t *testing.T) {
 		names = append(names, job.GetName())
 	}
 	assert.ElementsMatch(t, []string{"repo-a-release", "repo-a-delete"}, names)
+}
+
+// TestCleanupQueue_DeletesJobsWithInvalidClaim verifies that a claim value no
+// worker could have written does not keep a job in the repository's queue.
+func TestCleanupQueue_DeletesJobsWithInvalidClaim(t *testing.T) {
+	fakeClient := newFilteringClientset()
+	store := newTestStore(fakeClient.ProvisioningV0alpha1())
+
+	ctx, _, err := identity.WithProvisioningIdentity(context.Background(), "stacks-123")
+	require.NoError(t, err)
+
+	spec := provisioning.JobSpec{Repository: "repo-a", Action: provisioning.JobActionPull}
+	farFuture := strconv.FormatInt(time.Now().Add(24*time.Hour).UnixMilli(), 10)
+	createJobWith(ctx, t, fakeClient, "stacks-123", "repo-a-non-numeric", map[string]string{LabelJobClaim: "a"}, spec)
+	createJobWith(ctx, t, fakeClient, "stacks-123", "repo-a-far-future", map[string]string{LabelJobClaim: farFuture}, spec)
+	createJob(ctx, t, fakeClient, "stacks-123", "repo-a-running", "repo-a", true)
+
+	deleted, err := store.CleanupQueue(ctx, "stacks-123", "repo-a")
+	require.NoError(t, err)
+	assert.Equal(t, 2, deleted)
+
+	remaining, err := fakeClient.ProvisioningV0alpha1().Jobs("stacks-123").List(ctx, metav1.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, remaining.Items, 1)
+	assert.Equal(t, "repo-a-running", remaining.Items[0].GetName())
 }
