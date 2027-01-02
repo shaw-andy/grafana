@@ -82,10 +82,21 @@ func (l *LibraryElementService) authorizeLibraryPanelUID(evaluator ac.Evaluator)
 				return
 			}
 			folderUID := panel.GetAnnotations()[utils.AnnoKeyFolder]
-			c.Req = c.Req.WithContext(withPanelFolders(c.Req.Context(), []model.LibraryElementDTO{{
+			ctx := withPanelFolders(c.Req.Context(), []model.LibraryElementDTO{{
 				UID:       uid,
 				FolderUID: folderUID,
-			}}))
+			}})
+			c.Req = c.Req.WithContext(ctx)
+
+			// A panel the caller cannot read must look the same as one that does not exist.
+			canRead, err := l.AccessControl.Evaluate(ctx, c.SignedInUser, ac.EvalPermission(ActionLibraryPanelsRead, ScopeLibraryPanelsProvider.GetResourceScopeUID(uid)))
+			if err != nil || !canRead {
+				if err == nil {
+					err = model.ErrLibraryElementNotFound
+				}
+				c.JsonApiErr(http.StatusNotFound, model.ErrLibraryElementNotFound.Error(), err)
+				return
+			}
 		}
 		authorize(c)
 	}
@@ -220,17 +231,21 @@ func (l *LibraryElementService) getHandler(c *contextmodel.ReqContext) response.
 		nil,
 	)
 	if err != nil {
+		if isUnreadableFolderError(err) {
+			err = model.ErrLibraryElementNotFound
+		}
 		return l.toLibraryElementError(err, "Failed to get library element")
 	}
 
-	allowed, err := l.AccessControl.Evaluate(ctx, c.SignedInUser, ac.EvalPermission(ActionLibraryPanelsRead, ScopeLibraryPanelsProvider.GetResourceScopeUID(web.Params(c.Req)[":uid"])))
+	filtered, err := l.filterLibraryPanelsByPermission(c, []model.LibraryElementDTO{element})
 	if err != nil {
-		return response.Error(http.StatusInternalServerError, "unable to evaluate library panel permissions", err)
-	} else if !allowed {
-		return response.Error(http.StatusForbidden, "insufficient permissions for getting library panel", err)
+		return l.toLibraryElementError(err, "Failed to evaluate permissions")
+	}
+	if len(filtered) == 0 {
+		return l.toLibraryElementError(model.ErrLibraryElementNotFound, "Failed to get library element")
 	}
 
-	return response.JSON(http.StatusOK, model.LibraryElementResponse{Result: element})
+	return response.JSON(http.StatusOK, model.LibraryElementResponse{Result: filtered[0]})
 }
 
 // swagger:route GET /library-elements library_elements getLibraryElements
@@ -441,14 +456,15 @@ func (l *LibraryElementService) getByNameHandler(c *contextmodel.ReqContext) res
 		if !ok {
 			return nil // error response already written by the k8s handler
 		}
-		if len(elements) == 0 {
-			c.JsonApiErr(http.StatusNotFound, model.ErrLibraryElementNotFound.Error(), nil)
-			return nil
-		}
 
 		filteredElements, err := l.filterLibraryPanelsByPermission(c, elements)
 		if err != nil {
 			c.JsonApiErr(http.StatusInternalServerError, err.Error(), err)
+			return nil
+		}
+		// Panels the caller cannot read must look the same as a name that does not exist.
+		if len(filteredElements) == 0 {
+			c.JsonApiErr(http.StatusNotFound, model.ErrLibraryElementNotFound.Error(), nil)
 			return nil
 		}
 		c.JSON(http.StatusOK, model.LibraryElementArrayResponse{Result: filteredElements})
@@ -463,6 +479,10 @@ func (l *LibraryElementService) getByNameHandler(c *contextmodel.ReqContext) res
 	filteredElements, err := l.filterLibraryPanelsByPermission(c, elements)
 	if err != nil {
 		return l.toLibraryElementError(err, err.Error())
+	}
+	// Panels the caller cannot read must look the same as a name that does not exist.
+	if len(filteredElements) == 0 {
+		return l.toLibraryElementError(model.ErrLibraryElementNotFound, "Failed to get library element")
 	}
 
 	return response.JSON(http.StatusOK, model.LibraryElementArrayResponse{Result: filteredElements})
@@ -706,12 +726,14 @@ func (lk8s *libraryElementsK8sHandler) getK8sLibraryElement(c *contextmodel.ReqC
 		ActionLibraryPanelsRead,
 		ScopeLibraryPanelsProvider.GetResourceScopeUID(uid),
 	))
-	if err != nil {
-		c.JsonApiErr(http.StatusInternalServerError, "unable to evaluate library panel permissions", err)
-		return
-	}
-	if !allowed {
-		c.JsonApiErr(http.StatusForbidden, "insufficient permissions for getting library panel", nil)
+	// A panel the caller cannot read must look the same as one that does not exist.
+	// Evaluation fails when the panel's folder cannot be resolved for the caller,
+	// which is treated the same way, matching filterLibraryPanelsByPermission.
+	if err != nil || !allowed {
+		if err == nil {
+			err = model.ErrLibraryElementNotFound
+		}
+		c.JsonApiErr(http.StatusNotFound, model.ErrLibraryElementNotFound.Error(), err)
 		return
 	}
 
@@ -1107,11 +1129,10 @@ func (lk8s *libraryElementsK8sHandler) getByNameK8sLibraryElements(c *contextmod
 	if !ok {
 		return nil, false
 	}
-	// List with service identity so we can distinguish a name that does not exist
-	// from one whose matching panels are hidden by per-panel authorization. The
-	// legacy endpoint returns 404 only for the former and 200 with an empty array
-	// for the latter; filterLibraryPanelsByPermission applies the caller's access
-	// after this function returns.
+	// List with service identity and let filterLibraryPanelsByPermission apply the
+	// caller's access afterwards, so folder-inherited permissions are evaluated the
+	// same way as on the legacy endpoint. The caller answers 404 when nothing readable
+	// remains, so hidden panels are indistinguishable from a name that does not exist.
 	serviceCtx, _ := identity.WithServiceIdentity(c.Req.Context(), c.OrgID)
 	items, ok := lk8s.listAllK8sLibraryPanels(c, serviceCtx, client)
 	if !ok {

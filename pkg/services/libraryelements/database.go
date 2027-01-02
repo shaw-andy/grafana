@@ -273,8 +273,10 @@ func (l *LibraryElementService) DeleteLibraryElement(c context.Context, signedIn
 }
 
 // getLibraryElements gets a Library Element where param == value
-// tree can be nil, in which case folder info will be fetched individually
-func (l *LibraryElementService) getLibraryElements(c context.Context, store db.DB, cfg *setting.Cfg, signedInUser identity.Requester, params []Pair, features featuremgmt.FeatureToggles, cmd model.GetLibraryElementCommand, tree *folder.FolderTree) ([]model.LibraryElementDTO, error) {
+// tree can be nil, in which case folder info will be fetched individually.
+// When skipUnreadableFolders is set, elements whose folder the user cannot read are
+// left out, and ErrLibraryElementNotFound is returned if none remain.
+func (l *LibraryElementService) getLibraryElements(c context.Context, store db.DB, cfg *setting.Cfg, signedInUser identity.Requester, params []Pair, features featuremgmt.FeatureToggles, cmd model.GetLibraryElementCommand, tree *folder.FolderTree, skipUnreadableFolders bool) ([]model.LibraryElementDTO, error) {
 	if len(params) < 1 {
 		return nil, fmt.Errorf("expected at least one parameter pair")
 	}
@@ -311,8 +313,8 @@ func (l *LibraryElementService) getLibraryElements(c context.Context, store db.D
 		return []model.LibraryElementDTO{}, err
 	}
 
-	leDtos := make([]model.LibraryElementDTO, len(libraryElements))
-	for i, libraryElement := range libraryElements {
+	leDtos := make([]model.LibraryElementDTO, 0, len(libraryElements))
+	for _, libraryElement := range libraryElements {
 		var folderUID, folderTitle string
 		var cacheHit bool
 		if tree != nil {
@@ -328,6 +330,9 @@ func (l *LibraryElementService) getLibraryElements(c context.Context, store db.D
 			// nolint:staticcheck
 			f, err := l.folderService.Get(c, &folder.GetFolderQuery{OrgID: signedInUser.GetOrgID(), ID: &libraryElement.FolderID, SignedInUser: signedInUser})
 			if err != nil {
+				if skipUnreadableFolders && isUnreadableFolderError(err) {
+					continue
+				}
 				return []model.LibraryElementDTO{}, err
 			}
 			folderTitle = f.Title
@@ -345,7 +350,7 @@ func (l *LibraryElementService) getLibraryElements(c context.Context, store db.D
 		}
 
 		metrics.MFolderIDsServiceCount.WithLabelValues(metrics.LibraryElements).Inc()
-		leDtos[i] = model.LibraryElementDTO{
+		leDtos = append(leDtos, model.LibraryElementDTO{
 			ID:          libraryElement.ID,
 			OrgID:       libraryElement.OrgID,
 			FolderID:    libraryElement.FolderID, // nolint:staticcheck
@@ -374,7 +379,10 @@ func (l *LibraryElementService) getLibraryElements(c context.Context, store db.D
 					AvatarUrl: dtos.GetGravatarUrl(l.Cfg, libraryElement.UpdatedByEmail),
 				},
 			},
-		}
+		})
+	}
+	if len(leDtos) == 0 {
+		return nil, model.ErrLibraryElementNotFound
 	}
 
 	if err := l.enrichConnectedDashboards(c, signedInUser.GetOrgID(), leDtos); err != nil {
@@ -387,7 +395,7 @@ func (l *LibraryElementService) getLibraryElements(c context.Context, store db.D
 // getLibraryElementByUid gets a Library Element by uid.
 // tree can be nil, in which case folder info will be fetched individually
 func (l *LibraryElementService) getLibraryElementByUid(c context.Context, signedInUser identity.Requester, cmd model.GetLibraryElementCommand, tree *folder.FolderTree) (model.LibraryElementDTO, error) {
-	libraryElements, err := l.getLibraryElements(c, l.SQLStore, l.Cfg, signedInUser, []Pair{{key: "org_id", value: signedInUser.GetOrgID()}, {key: "uid", value: cmd.UID}}, l.features, cmd, tree)
+	libraryElements, err := l.getLibraryElements(c, l.SQLStore, l.Cfg, signedInUser, []Pair{{key: "org_id", value: signedInUser.GetOrgID()}, {key: "uid", value: cmd.UID}}, l.features, cmd, tree, false)
 	if err != nil {
 		return model.LibraryElementDTO{}, err
 	}
@@ -398,12 +406,17 @@ func (l *LibraryElementService) getLibraryElementByUid(c context.Context, signed
 	return libraryElements[0], nil
 }
 
-// getLibraryElementByName gets a Library Element by name.
+// getLibraryElementsByName gets the Library Elements with the given name, leaving out
+// those stored in folders the user cannot read.
 func (l *LibraryElementService) getLibraryElementsByName(c context.Context, signedInUser identity.Requester, name string) ([]model.LibraryElementDTO, error) {
 	return l.getLibraryElements(c, l.SQLStore, l.Cfg, signedInUser, []Pair{{"org_id", signedInUser.GetOrgID()}, {"name", name}}, l.features, model.GetLibraryElementCommand{
 		FolderName: dashboards.RootFolderName,
 		Name:       name,
-	}, nil)
+	}, nil, true)
+}
+
+func isUnreadableFolderError(err error) bool {
+	return errors.Is(err, dashboards.ErrFolderNotFound) || errors.Is(err, folder.ErrFolderNotFound) || errors.Is(err, folder.ErrAccessDenied)
 }
 
 // getAllLibraryElements gets all Library Elements.

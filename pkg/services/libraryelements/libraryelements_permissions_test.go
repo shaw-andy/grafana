@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/grafana/pkg/infra/db"
 	"github.com/grafana/grafana/pkg/infra/tracing"
 	"github.com/grafana/grafana/pkg/services/dashboards/dashboardaccess"
+	"github.com/grafana/grafana/pkg/services/featuremgmt"
 	"github.com/grafana/grafana/pkg/services/libraryelements/model"
 	"github.com/grafana/grafana/pkg/services/org"
 	"github.com/grafana/grafana/pkg/services/org/orgimpl"
@@ -303,11 +304,93 @@ func TestIntegrationLibraryElementNameRouteRequiresReadPermission(t *testing.T) 
 	})
 }
 
+// TestIntegrationLibraryElementHiddenLookupMatchesMissing checks that a Viewer cannot tell a
+// library panel stored in a folder they cannot read apart from one that does not exist.
+func TestIntegrationLibraryElementHiddenLookupMatchesMissing(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+	testHiddenLibraryElementLookup(t, testinfra.GrafanaOpts{})
+}
+
+func TestIntegrationLibraryElementKubernetesHiddenLookupMatchesMissing(t *testing.T) {
+	testutil.SkipIntegrationTestInShortMode(t)
+	testHiddenLibraryElementLookup(t, testinfra.GrafanaOpts{
+		EnableFeatureToggles: []string{featuremgmt.FlagLibraryelementsKubernetesLibraryPanels},
+	})
+}
+
+func testHiddenLibraryElementLookup(t *testing.T, opts testinfra.GrafanaOpts) {
+	dir, path := testinfra.CreateGrafDir(t, opts)
+	grafanaListedAddr, env := testinfra.StartGrafanaEnv(t, dir, path)
+	cfgProvider, err := configprovider.ProvideService(env.Cfg)
+	require.NoError(t, err)
+	quotaService := quotaimpl.ProvideService(context.Background(), legacysql.NewDatabaseProvider(env.SQLStore), cfgProvider)
+	orgService, err := orgimpl.ProvideService(legacysql.NewDatabaseProvider(env.SQLStore), env.Cfg, quotaService)
+	require.NoError(t, err)
+
+	sharedOrg, err := orgService.CreateWithMember(context.Background(), &org.CreateOrgCommand{Name: "test org"})
+	require.NoError(t, err)
+
+	viewerID := createUserInOrg(t, env.SQLStore, env.Cfg, user.CreateUserCommand{
+		DefaultOrgRole: string(org.RoleViewer),
+		Password:       "viewer",
+		Login:          "viewer",
+		OrgID:          sharedOrg.ID,
+	})
+	createUserInOrg(t, env.SQLStore, env.Cfg, user.CreateUserCommand{
+		DefaultOrgRole: string(org.RoleAdmin),
+		Password:       "admin",
+		Login:          "admin2",
+		OrgID:          sharedOrg.ID,
+	})
+
+	folderUID := createTestFolder(t, grafanaListedAddr)
+	revokeFolderPermissions(t, grafanaListedAddr, folderUID, viewerID)
+
+	hiddenUID := createNamedLibraryElement(t, grafanaListedAddr, "admin2", "admin", folderUID, "Restricted Panel", "restricted-panel", http.StatusOK)
+	createNamedLibraryElement(t, grafanaListedAddr, "admin2", "admin", "", "Shared Panel", "", http.StatusOK)
+	createNamedLibraryElement(t, grafanaListedAddr, "admin2", "admin", folderUID, "Shared Panel", "", http.StatusOK)
+
+	viewerURL := func(path string) string {
+		return fmt.Sprintf("http://viewer:viewer@%s/api/library-elements/%s", grafanaListedAddr, path)
+	}
+
+	t.Run("get by uid in an unreadable folder responds like a missing uid", func(t *testing.T) {
+		hidden := makeHTTPRequest(t, http.MethodGet, viewerURL(hiddenUID), nil, http.StatusNotFound)
+		missing := makeHTTPRequest(t, http.MethodGet, viewerURL("no-such-panel"), nil, http.StatusNotFound)
+		require.Equal(t, errorMessage(t, missing), errorMessage(t, hidden))
+	})
+
+	t.Run("get by name in an unreadable folder responds like a missing name", func(t *testing.T) {
+		hidden := makeHTTPRequest(t, http.MethodGet, viewerURL("name/"+url.PathEscape("Restricted Panel")), nil, http.StatusNotFound)
+		missing := makeHTTPRequest(t, http.MethodGet, viewerURL("name/"+url.PathEscape("No Such Panel")), nil, http.StatusNotFound)
+		require.Equal(t, errorMessage(t, missing), errorMessage(t, hidden))
+	})
+
+	t.Run("connections by uid in an unreadable folder respond like a missing uid", func(t *testing.T) {
+		hiddenStatus, hidden := getStatusAndBody(t, viewerURL(hiddenUID+"/connections/"))
+		missingStatus, missing := getStatusAndBody(t, viewerURL("no-such-panel/connections/"))
+		require.Equal(t, missingStatus, hiddenStatus)
+		require.Equal(t, errorMessage(t, missing), errorMessage(t, hidden))
+	})
+
+	t.Run("get by name returns only the readable panels sharing that name", func(t *testing.T) {
+		resp := makeHTTPRequest(t, http.MethodGet, viewerURL("name/"+url.PathEscape("Shared Panel")), nil, http.StatusOK)
+		var result model.LibraryElementArrayResponse
+		require.NoError(t, json.Unmarshal(resp, &result))
+		require.Len(t, result.Result, 1)
+		require.NotEqual(t, folderUID, result.Result[0].FolderUID)
+	})
+}
+
 /*
 	Helper functions
 */
 
 func createLibraryElement(t *testing.T, grafanaListedAddr, user, password, folderUID string, expectedStatus int) string {
+	return createNamedLibraryElement(t, grafanaListedAddr, user, password, folderUID, "Library Panel Name", "", expectedStatus)
+}
+
+func createNamedLibraryElement(t *testing.T, grafanaListedAddr, user, password, folderUID, name, uid string, expectedStatus int) string {
 	m := map[string]interface{}{
 		"datasource":  "${DS_GDEV-TESTDATA}",
 		"id":          1,
@@ -316,10 +399,11 @@ func createLibraryElement(t *testing.T, grafanaListedAddr, user, password, folde
 		"description": "A description",
 	}
 	createRequest := map[string]interface{}{
-		"name":      "Library Panel Name",
+		"name":      name,
 		"model":     m,
 		"folderUid": folderUID,
 		"kind":      int64(1),
+		"uid":       uid,
 	}
 
 	resp := makeHTTPRequest(t, "POST", fmt.Sprintf("http://%s:%s@%s/api/library-elements", user, password, grafanaListedAddr), createRequest, expectedStatus)
@@ -430,6 +514,26 @@ func makeHTTPRequest(t *testing.T, method, url string, body interface{}, expecte
 	respBody, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return respBody
+}
+
+func getStatusAndBody(t *testing.T, url string) (int, []byte) {
+	t.Helper()
+	resp, err := http.Get(url) // nolint:gosec
+	require.NoError(t, err)
+	// nolint:errcheck
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, body
+}
+
+func errorMessage(t *testing.T, body []byte) string {
+	t.Helper()
+	var payload struct {
+		Message string `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal(body, &payload))
+	return payload.Message
 }
 
 func createUserInOrg(t *testing.T, db db.DB, cfg *setting.Cfg, cmd user.CreateUserCommand) int64 {
