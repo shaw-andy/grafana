@@ -392,25 +392,27 @@ func TestIntegrationLibraryElementLegacyAPIThroughK8s(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, byName["result"], 1)
 
-	// Legacy get-by-name distinguishes an absent name from an existing panel that
-	// permission filtering hides: the former is 404, while the latter is a 200
-	// response with an empty result array. Preserve that contract through /apis.
+	// A panel hidden by permission filtering must be indistinguishable from an
+	// absent one: both get-by-name and get-by-uid answer 404.
 	restrictedFolder, err := createFolder(t, ctx.Helper, ctx.AdminUser, "Restricted by-name folder")
 	require.NoError(t, err)
 	restrictedUID, err := createLibraryElement(t, ctx, ctx.AdminUser, "RestrictedPanel", restrictedFolder.UID)
 	require.NoError(t, err)
 	setResourceUserPermission(t, ctx, ctx.AdminUser, false, restrictedFolder.UID, []ResourcePermissionSetting{})
 
-	hiddenByName, err := getDashboardViaHTTP(t, &ctx, "/api/library-elements/name/RestrictedPanel", ctx.ViewerUser)
-	require.NoError(t, err)
-	require.Empty(t, hiddenByName["result"])
-
-	missingByNameResp := apis.DoRequest(ctx.Helper, apis.RequestParams{
-		User:   ctx.ViewerUser,
-		Method: http.MethodGet,
-		Path:   "/api/library-elements/name/DoesNotExist",
-	}, &struct{}{})
-	require.Equal(t, http.StatusNotFound, missingByNameResp.Response.StatusCode)
+	for _, path := range []string{
+		"/api/library-elements/name/RestrictedPanel",
+		"/api/library-elements/name/DoesNotExist",
+		"/api/library-elements/" + restrictedUID,
+		"/api/library-elements/does-not-exist",
+	} {
+		resp := apis.DoRequest(ctx.Helper, apis.RequestParams{
+			User:   ctx.ViewerUser,
+			Method: http.MethodGet,
+			Path:   path,
+		}, &struct{}{})
+		require.Equal(t, http.StatusNotFound, resp.Response.StatusCode, path)
+	}
 	require.NoError(t, deleteLibraryElement(t, ctx, ctx.AdminUser, restrictedUID))
 
 	// patch with a stale version must fail the optimistic concurrency check
