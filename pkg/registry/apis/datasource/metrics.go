@@ -48,10 +48,52 @@ func registerSubresourceMetrics(reg prometheus.Registerer) {
 	})
 }
 
-// recordAuthzDecision increments the authz counter. subresource is the raw
-// k8s subresource from the request (empty string for CRUD operations).
+const otherLabelValue = "other"
+
+// The subresource and verb come straight from the request path and method and
+// are authorized before routing, so any value can reach the counter. Only known
+// values are kept as labels; everything else shares one bucket so callers
+// cannot create an unbounded number of series.
+var (
+	knownAuthzSubresources = map[string]struct{}{
+		"":          {},
+		"query":     {},
+		"resources": {},
+		"health":    {},
+		"access":    {},
+		"proxy":     {},
+	}
+
+	knownAuthzVerbs = map[string]struct{}{
+		"get":              {},
+		"list":             {},
+		"watch":            {},
+		"create":           {},
+		"update":           {},
+		"patch":            {},
+		"delete":           {},
+		"deletecollection": {},
+	}
+)
+
+func boundedLabel(value string, known map[string]struct{}) string {
+	if _, ok := known[value]; ok {
+		return value
+	}
+	return otherLabelValue
+}
+
+// recordAuthzDecision increments the authz counter. subresource is the k8s
+// subresource from the request (empty string for CRUD operations).
 func recordAuthzDecision(group, subresource, verb, svcIdentity, decision, reason string) {
-	dsAuthzDecisions.WithLabelValues(group, subresource, verb, svcIdentity, decision, reason).Inc()
+	dsAuthzDecisions.WithLabelValues(
+		group,
+		boundedLabel(subresource, knownAuthzSubresources),
+		boundedLabel(verb, knownAuthzVerbs),
+		svcIdentity,
+		decision,
+		reason,
+	).Inc()
 }
 
 // connectMetric tracks a single request across the Connect (setup) and

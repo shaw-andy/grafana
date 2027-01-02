@@ -3,8 +3,10 @@ package datasource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 
@@ -225,6 +227,64 @@ func TestGetAuthorizer_NoUser(t *testing.T) {
 
 	require.Error(t, err)
 	require.Equal(t, authorizer.DecisionDeny, decision)
+}
+
+// TestGetAuthorizer_DecisionMetricLabelsAreBounded covers the authz decision
+// counter: the subresource and verb come from the request URL and method, so
+// values outside the installed subresources and k8s verbs must share a single
+// series instead of adding one per distinct value, including on denied calls.
+func TestGetAuthorizer_DecisionMetricLabelsAreBounded(t *testing.T) {
+	client := &recordingAccessClient{resp: authlib.CheckResponse{Allowed: false}}
+	b := newAuthorizerTestBuilder(client)
+	group := b.GetGroupVersion().Group
+	authz := b.GetAuthorizer()
+
+	authorize := func(verb, sub string) {
+		t.Helper()
+		decision, _, err := authz.Authorize(authorizerTestContext(), authorizer.AttributesRecord{
+			ResourceRequest: true,
+			Verb:            verb,
+			Subresource:     sub,
+			Namespace:       "default",
+			Name:            "some-uid",
+		})
+		require.NoError(t, err)
+		require.Equal(t, authorizer.DecisionDeny, decision)
+		require.Equal(t, "query", client.lastReq.Subresource)
+	}
+
+	authorize("get", "unknown-a")
+	authorize("custommethod-a", "query")
+	authorize("custommethod-a", "unknown-a")
+	before := testutil.CollectAndCount(dsAuthzDecisions)
+
+	for i := range 10 {
+		authorize("get", fmt.Sprintf("unknown-%d", i))
+		authorize(fmt.Sprintf("custommethod-%d", i), "query")
+		authorize(fmt.Sprintf("custommethod-%d", i), fmt.Sprintf("unknown-%d", i))
+	}
+
+	require.Equal(t, before, testutil.CollectAndCount(dsAuthzDecisions),
+		"request-controlled subresources and verbs must not add authz decision series")
+	require.Positive(t, testutil.ToFloat64(dsAuthzDecisions.WithLabelValues(
+		group, otherLabelValue, "get", "empty", "deny", "missing_permissions")))
+	require.Positive(t, testutil.ToFloat64(dsAuthzDecisions.WithLabelValues(
+		group, "query", otherLabelValue, "empty", "deny", "missing_permissions")))
+}
+
+func TestBoundedLabel(t *testing.T) {
+	for _, sub := range append([]string{""}, installedSubresources...) {
+		require.Equal(t, sub, boundedLabel(sub, knownAuthzSubresources))
+	}
+	for _, sub := range []string{"permissions", "Query", "query/extra", "%2e%2e"} {
+		require.Equal(t, otherLabelValue, boundedLabel(sub, knownAuthzSubresources))
+	}
+	for _, verb := range []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"} {
+		require.Equal(t, verb, boundedLabel(verb, knownAuthzVerbs))
+	}
+	for _, verb := range []string{"propfind", "GET", ""} {
+		require.Equal(t, otherLabelValue, boundedLabel(verb, knownAuthzVerbs))
+	}
 }
 
 func TestGetAuthorizer_CheckError(t *testing.T) {
