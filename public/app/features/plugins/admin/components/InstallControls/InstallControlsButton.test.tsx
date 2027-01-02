@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { TestProvider } from 'test/helpers/TestProvider';
 
 import { PluginSignatureStatus } from '@grafana/data';
@@ -6,6 +6,7 @@ import { config } from '@grafana/runtime';
 import { configureStore } from 'app/store/configureStore';
 
 import { getPluginsStateMock } from '../../mocks/mockHelpers';
+import { installRequestCapture, ORG_SWITCH_POST_PLUGIN_ID, sessionRoutes } from '../../mocks/requestCapture';
 import { type CatalogPlugin, PluginStatus } from '../../types';
 
 import { InstallControlsButton } from './InstallControlsButton';
@@ -345,5 +346,28 @@ describe('InstallControlsButton', () => {
       );
       expect(screen.queryByText('Update')).not.toBeInTheDocument();
     });
+  });
+
+  it('does not retarget install onto organization switching', async () => {
+    const capture = installRequestCapture();
+    // Panel meta refresh after a successful install reads boot data this test does not load.
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(
+        <TestProvider>
+          <InstallControlsButton
+            plugin={{ ...plugin, id: ORG_SWITCH_POST_PLUGIN_ID }}
+            pluginStatus={PluginStatus.INSTALL}
+          />
+        </TestProvider>
+      );
+      await act(async () => {
+        screen.getByRole('button', { name: /install/i }).click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(sessionRoutes(capture.captured)).toEqual([]);
+    } finally {
+      capture.restore();
+    }
   });
 });

@@ -20,9 +20,14 @@ export const PluginDashboards = memo(function PluginDashboards({ plugin, datasou
   useEffect(() => {
     setLoading(true);
     getBackendSrv()
-      .get(`/api/plugins/${plugin.id}/dashboards`)
+      .get(`/api/plugins/${encodeURIComponent(plugin.id)}/dashboards`, undefined, undefined, { validatePath: true })
       .then((dashboards) => {
         setDashboards(dashboards);
+      })
+      .catch(() => {
+        setDashboards([]);
+      })
+      .finally(() => {
         setLoading(false);
       });
   }, [plugin.id]);
