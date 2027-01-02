@@ -69,7 +69,12 @@ export async function getPluginInsights(id: string, version: string | undefined)
     throw new Error('Version is required');
   }
   try {
-    const insights = await getBackendSrv().get(`${GCOM_API_ROOT}/plugins/${id}/versions/${version}/insights`);
+    const insights = await getBackendSrv().get(
+      `${GCOM_API_ROOT}/plugins/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/insights`,
+      undefined,
+      undefined,
+      { validatePath: true }
+    );
     return insights;
   } catch (error) {
     if (isFetchError(error)) {
@@ -110,7 +115,9 @@ export async function getPluginErrors(): Promise<PluginError[]> {
 
 async function getRemotePlugin(id: string): Promise<RemotePlugin | undefined> {
   try {
-    return await getBackendSrv().get(`${GCOM_API_ROOT}/plugins/${id}`, {});
+    return await getBackendSrv().get(`${GCOM_API_ROOT}/plugins/${encodeURIComponent(id)}`, {}, undefined, {
+      validatePath: true,
+    });
   } catch (error) {
     if (isFetchError(error)) {
       // It can happen that GCOM is not available, in that case we show a limited set of information to the user.
@@ -122,7 +129,12 @@ async function getRemotePlugin(id: string): Promise<RemotePlugin | undefined> {
 
 async function getPluginVersion(id: string, version: string): Promise<Version | null> {
   try {
-    const v: PluginVersion = await getBackendSrv().get(`${GCOM_API_ROOT}/plugins/${id}/versions/${version}`);
+    const v: PluginVersion = await getBackendSrv().get(
+      `${GCOM_API_ROOT}/plugins/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`,
+      undefined,
+      undefined,
+      { validatePath: true }
+    );
 
     return {
       version: v.version,
@@ -148,7 +160,12 @@ async function getPluginVersions(id: string, isPublished: boolean): Promise<Vers
       return [];
     }
 
-    const versions: { items: PluginVersion[] } = await getBackendSrv().get(`${GCOM_API_ROOT}/plugins/${id}/versions`);
+    const versions: { items: PluginVersion[] } = await getBackendSrv().get(
+      `${GCOM_API_ROOT}/plugins/${encodeURIComponent(id)}/versions`,
+      undefined,
+      undefined,
+      { validatePath: true }
+    );
 
     return (versions.items || []).map((v) => ({
       version: v.version,
@@ -170,7 +187,12 @@ async function getPluginVersions(id: string, isPublished: boolean): Promise<Vers
 
 async function getLocalPluginReadme(id: string): Promise<string> {
   try {
-    const markdown: string = await getBackendSrv().get(`${API_ROOT}/${id}/markdown/README`);
+    const markdown: string = await getBackendSrv().get(
+      `${API_ROOT}/${encodeURIComponent(id)}/markdown/README`,
+      undefined,
+      undefined,
+      { validatePath: true }
+    );
     const markdownAsHtml = markdown ? renderMarkdown(markdown) : '';
 
     return markdownAsHtml;
@@ -184,7 +206,12 @@ async function getLocalPluginReadme(id: string): Promise<string> {
 
 async function getLocalPluginChangelog(id: string): Promise<string> {
   try {
-    const markdown: string = await getBackendSrv().get(`${API_ROOT}/${id}/markdown/CHANGELOG`);
+    const markdown: string = await getBackendSrv().get(
+      `${API_ROOT}/${encodeURIComponent(id)}/markdown/CHANGELOG`,
+      undefined,
+      undefined,
+      { validatePath: true }
+    );
     const markdownAsHtml = markdown ? renderMarkdown(markdown) : '';
     return markdownAsHtml;
   } catch (error) {
@@ -236,11 +263,12 @@ export async function installPlugin(id: string, version?: string) {
 
   // Legacy install path — kept until K8s settings API covers all plugin types.
   return await getBackendSrv().post(
-    `${API_ROOT}/${id}/install`,
+    `${API_ROOT}/${encodeURIComponent(id)}/install`,
     { version },
     {
       // Error is displayed in the page
       showErrorAlert: false,
+      validatePath: true,
     }
   );
 }
@@ -259,12 +287,16 @@ export async function uninstallPlugin(id: string) {
   }
 
   // Legacy uninstall path — kept until K8s settings API covers all plugin types.
-  return await getBackendSrv().post(`${API_ROOT}/${id}/uninstall`);
+  return await getBackendSrv().post(`${API_ROOT}/${encodeURIComponent(id)}/uninstall`, undefined, {
+    validatePath: true,
+  });
 }
 
 export async function getPluginEntitlement(id: string): Promise<boolean> {
   try {
-    await getBackendSrv().get(`${GCOM_API_ROOT}/plugins/${id}/entitlement`);
+    await getBackendSrv().get(`${GCOM_API_ROOT}/plugins/${encodeURIComponent(id)}/entitlement`, undefined, undefined, {
+      validatePath: true,
+    });
     return true;
   } catch (error) {
     if (isFetchError(error)) {

@@ -1,3 +1,5 @@
+import { validatePath } from '@grafana/data';
+
 import { config } from '../../config';
 import { getFeatureFlagClient } from '../../internal/openFeature';
 import { FlagKeys } from '../../internal/openFeature/openfeature.gen';
@@ -77,7 +79,9 @@ export async function uninstallPluginMeta(pluginId: string): Promise<void> {
   }
 
   const result = await fetch(
-    `apis/plugins.grafana.app/${getApiVersion()}/namespaces/${config.namespace}/plugins/${pluginId}`,
+    validatePath(
+      `apis/plugins.grafana.app/${getApiVersion()}/namespaces/${config.namespace}/plugins/${encodeURIComponent(pluginId)}`
+    ),
     {
       method: 'DELETE',
     }

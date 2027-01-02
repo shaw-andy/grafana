@@ -2,7 +2,15 @@ import { getBackendSrv, type MonitoringLogger, setBackendSrv } from '@grafana/ru
 import { installPluginMeta, uninstallPluginMeta, FlagKeys } from '@grafana/runtime/internal';
 import { mockLogger, setTestFlags } from '@grafana/test-utils/unstable';
 
-import { installPlugin, uninstallPlugin } from './api';
+import { getPluginDetails, installPlugin, uninstallPlugin } from './api';
+import {
+  GNET_LOGOUT_PLUGIN_ID,
+  installRequestCapture,
+  LOGOUT_PLUGIN_ID,
+  ORG_SWITCH_GET_PLUGIN_ID,
+  ORG_SWITCH_POST_PLUGIN_ID,
+  sessionRoutes,
+} from './mocks/requestCapture';
 
 jest.mock('@grafana/runtime/internal', () => {
   const actual = jest.requireActual('@grafana/runtime/internal');
@@ -80,7 +88,7 @@ describe('api', () => {
         expect(getBackendSrv().post).toHaveBeenCalledWith(
           '/api/plugins/myorg-test-panel/install',
           { version: '1.5.0' },
-          { showErrorAlert: false }
+          { showErrorAlert: false, validatePath: true }
         );
       });
 
@@ -95,7 +103,7 @@ describe('api', () => {
         expect(getBackendSrv().post).toHaveBeenCalledWith(
           '/api/plugins/myorg-test-panel/install',
           { version: '1.5.0' },
-          { showErrorAlert: false }
+          { showErrorAlert: false, validatePath: true }
         );
         expect(logger.logError).toHaveBeenCalledTimes(1);
         expect(logger.logError).toHaveBeenCalledWith(
@@ -122,7 +130,9 @@ describe('api', () => {
           { method: 'DELETE' }
         );
         expect(getBackendSrv().post).toHaveBeenCalledTimes(1);
-        expect(getBackendSrv().post).toHaveBeenCalledWith('/api/plugins/myorg-test-panel/uninstall');
+        expect(getBackendSrv().post).toHaveBeenCalledWith('/api/plugins/myorg-test-panel/uninstall', undefined, {
+          validatePath: true,
+        });
       });
 
       it('should call legacy api when uninstallPluginMeta fails but log failure', async () => {
@@ -167,7 +177,7 @@ describe('api', () => {
         expect(getBackendSrv().post).toHaveBeenCalledWith(
           '/api/plugins/myorg-test-panel/install',
           { version: '1.5.0' },
-          { showErrorAlert: false }
+          { showErrorAlert: false, validatePath: true }
         );
       });
     });
@@ -180,8 +190,47 @@ describe('api', () => {
         expect(uninstallPluginMetaMock).toHaveBeenCalledWith('myorg-test-panel');
         expect(global.fetch).not.toHaveBeenCalled(); // no call to fetch is made because of feature flag check in uninstallPluginMeta
         expect(getBackendSrv().post).toHaveBeenCalledTimes(1);
-        expect(getBackendSrv().post).toHaveBeenCalledWith('/api/plugins/myorg-test-panel/uninstall');
+        expect(getBackendSrv().post).toHaveBeenCalledWith('/api/plugins/myorg-test-panel/uninstall', undefined, {
+          validatePath: true,
+        });
       });
     });
+  });
+});
+
+describe('plugin admin requests keep the session on the plugin route', () => {
+  it('posts an ordinary plugin id to that plugin install route with the session', async () => {
+    const capture = installRequestCapture();
+    try {
+      await installPlugin('myorg-panel', '1.0.0');
+      expect(capture.captured).toEqual([
+        { method: 'POST', credentials: 'same-origin', pathname: '/api/plugins/myorg-panel/install' },
+      ]);
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it('does not retarget plugin install or uninstall onto organization switching', async () => {
+    const capture = installRequestCapture();
+    try {
+      await installPlugin(ORG_SWITCH_POST_PLUGIN_ID).catch(() => undefined);
+      await uninstallPlugin(ORG_SWITCH_POST_PLUGIN_ID).catch(() => undefined);
+      expect(sessionRoutes(capture.captured)).toEqual([]);
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it('does not retarget plugin detail reads onto logout or organization switching', async () => {
+    const capture = installRequestCapture();
+    try {
+      await getPluginDetails(LOGOUT_PLUGIN_ID).catch(() => undefined);
+      await getPluginDetails(ORG_SWITCH_GET_PLUGIN_ID).catch(() => undefined);
+      await getPluginDetails(GNET_LOGOUT_PLUGIN_ID).catch(() => undefined);
+      expect(sessionRoutes(capture.captured)).toEqual([]);
+    } finally {
+      capture.restore();
+    }
   });
 });
