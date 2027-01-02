@@ -540,6 +540,33 @@ func TestIntegrationDataSourceProxy_routeRule(t *testing.T) {
 		assert.Equal(t, "JSESSION_ID=test", req.Header.Get("Cookie"))
 	})
 
+	t.Run("When the proxy path cannot be unescaped cookies are still cleared", func(t *testing.T) {
+		json, err := simplejson.NewJson([]byte(`{"keepCookies": ["grafana_session", "JSESSION_ID"]}`))
+		require.NoError(t, err)
+
+		ds := &datasources.DataSource{
+			Type:     datasources.DS_GRAPHITE,
+			URL:      "http://graphite:8086",
+			JsonData: json,
+		}
+
+		ctx := newReqContext(t)
+		var routes []*plugins.Route
+		proxy, err := setupDSProxyTest(t, ctx, ds, routes, "%ZZ", func(p *DataSourceProxy) {
+			p.settings = &DataSourceProxySettings{LoginCookieName: "grafana_session"}
+		})
+		require.NoError(t, err)
+
+		requestURL, err := url.Parse("http://grafana.com/sub")
+		require.NoError(t, err)
+		req := http.Request{URL: requestURL, Header: make(http.Header)}
+		req.Header.Set("Cookie", "grafana_session=placeholder; JSESSION_ID=test")
+
+		proxy.director(&req)
+
+		assert.Equal(t, "JSESSION_ID=test", req.Header.Get("Cookie"))
+	})
+
 	t.Run("When proxying a custom datasource", func(t *testing.T) {
 		ds := &datasources.DataSource{
 			Type: "custom-datasource",
@@ -1057,6 +1084,28 @@ func TestDataSourceProxy_requestHandling(t *testing.T) {
 		require.NotNil(t, req)
 		require.Equal(t, "/path/%2Ftest%2Ftest%2F?query=%2Ftest%2Ftest%2F", req.RequestURI)
 	})
+
+	t.Run("Data source proxy path that cannot be unescaped is rejected without contacting the data source", func(t *testing.T) {
+		reached := false
+		ctx, ds := setUp(t, setUpCfg{
+			writeCb: func(w http.ResponseWriter, r *http.Request) {
+				reached = true
+				w.WriteHeader(200)
+			},
+		})
+		ctx.Req.AddCookie(&http.Cookie{Name: "grafana_session", Value: "placeholder"})
+
+		var routes []*plugins.Route
+		proxy, err := setupDSProxyTest(t, ctx, ds, routes, "%ZZ", func(p *DataSourceProxy) {
+			p.settings = &DataSourceProxySettings{LoginCookieName: "grafana_session"}
+		})
+		require.NoError(t, err)
+
+		proxy.HandleRequest()
+
+		assert.False(t, reached)
+		assert.Equal(t, http.StatusBadRequest, proxy.ctx.Resp.(web.ResponseWriter).Status())
+	})
 }
 
 func TestNewDataSourceProxy_InvalidURL(t *testing.T) {
@@ -1073,6 +1122,22 @@ func TestNewDataSourceProxy_InvalidURL(t *testing.T) {
 	_, err := setupDSProxyTest(t, &ctx, &ds, routes, "api/mehtod")
 	require.Error(t, err)
 	assert.True(t, strings.HasPrefix(err.Error(), `validation of data source URL "://host/root" failed`))
+}
+
+func TestNewDataSourceProxy_URLPathNotUnescapable(t *testing.T) {
+	ctx := contextmodel.ReqContext{
+		Context:      &web.Context{},
+		SignedInUser: &user.SignedInUser{OrgRole: org.RoleEditor},
+	}
+	ds := datasources.DataSource{
+		Type: datasources.DS_GRAPHITE,
+		URL:  "http://host/%25ZZ",
+	}
+
+	var routes []*plugins.Route
+	_, err := setupDSProxyTest(t, &ctx, &ds, routes, "api/method")
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), `validation of data source URL "http://host/%25ZZ" failed`))
 }
 
 func TestDataSourceProxy_LokiRouteAccessControl(t *testing.T) {

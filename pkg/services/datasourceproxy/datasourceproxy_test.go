@@ -84,6 +84,10 @@ func TestDatasourceProxy_proxyDatasourceRequest(t *testing.T) {
 			name:  "Invalid datasource URL will return a 400 HTTP status code",
 			dsURL: "://host/path",
 		},
+		{
+			name:  "Datasource URL whose path cannot be unescaped will return a 400 HTTP status code",
+			dsURL: "http://host/%25ZZ",
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
