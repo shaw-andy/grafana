@@ -77,16 +77,18 @@ func New(cfg *setting.Cfg, validator validations.DataSourceRequestURLValidator, 
 	return newProviderFunc(sdkhttpclient.ProviderOptions{
 		Middlewares: middlewares,
 		ConfigureTransport: func(opts sdkhttpclient.Options, transport *http.Transport) {
-			datasourceName, exists := opts.Labels["datasource_name"]
+			// Keyed by type rather than the free-form data source name, since every
+			// dialer name adds process-wide series that are never removed.
+			datasourceType, exists := opts.Labels["datasource_type"]
 			if !exists {
 				return
 			}
-			datasourceLabelName, err := metricutil.SanitizeLabelName(datasourceName)
+			dialerName, err := metricutil.SanitizeLabelName(datasourceType)
 			if err != nil {
 				return
 			}
 
-			newConntrackRoundTripper(datasourceLabelName, transport)
+			newConntrackRoundTripper(dialerName, transport)
 		},
 	})
 }

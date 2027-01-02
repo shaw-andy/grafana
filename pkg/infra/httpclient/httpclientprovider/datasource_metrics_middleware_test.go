@@ -49,7 +49,7 @@ func TestDataSourceMetricsMiddleware(t *testing.T) {
 		require.False(t, middlewareCalled)
 	})
 
-	t.Run("Without data source name label options set should return next http.RoundTripper", func(t *testing.T) {
+	t.Run("Without data source type label options set should return next http.RoundTripper", func(t *testing.T) {
 		origExecuteMiddlewareFunc := executeMiddlewareFunc
 		executeMiddlewareCalled := false
 		middlewareCalled := false
@@ -67,7 +67,7 @@ func TestDataSourceMetricsMiddleware(t *testing.T) {
 		ctx := &testContext{}
 		finalRoundTripper := ctx.createRoundTripper("finalrt")
 		mw := DataSourceMetricsMiddleware()
-		rt := mw.CreateMiddleware(httpclient.Options{Labels: map[string]string{"test": "test"}}, finalRoundTripper)
+		rt := mw.CreateMiddleware(httpclient.Options{Labels: map[string]string{"datasource_name": "My Data Source 123"}}, finalRoundTripper)
 		require.NotNil(t, rt)
 		middlewareName, ok := mw.(httpclient.MiddlewareName)
 		require.True(t, ok)
@@ -87,7 +87,7 @@ func TestDataSourceMetricsMiddleware(t *testing.T) {
 		require.False(t, middlewareCalled)
 	})
 
-	t.Run("With datasource name label options set should execute middleware", func(t *testing.T) {
+	t.Run("With datasource type label options set should execute middleware", func(t *testing.T) {
 		origExecuteMiddlewareFunc := executeMiddlewareFunc
 		executeMiddlewareCalled := false
 		labels := prometheus.Labels{}
@@ -148,12 +148,38 @@ func TestDataSourceMetricsMiddleware(t *testing.T) {
 				require.Len(t, ctx.callChain, 1)
 				require.ElementsMatch(t, []string{"finalrt"}, ctx.callChain)
 				require.True(t, executeMiddlewareCalled)
-				require.Len(t, labels, 3)
-				require.Equal(t, "My_Data_Source_123", labels["datasource"])
+				require.Len(t, labels, 2)
+				require.NotContains(t, labels, "datasource")
 				require.Equal(t, "prometheus", labels["datasource_type"])
 				require.Equal(t, tt.expectedSecureSocksDSProxyEnabled, labels["secure_socks_ds_proxy_enabled"])
 				require.True(t, middlewareCalled)
 			})
+		}
+	})
+
+	t.Run("Renaming a data source should not change the metric labels", func(t *testing.T) {
+		origExecuteMiddlewareFunc := executeMiddlewareFunc
+		var recorded []prometheus.Labels
+		executeMiddlewareFunc = func(next http.RoundTripper, datasourceLabel prometheus.Labels) http.RoundTripper {
+			recorded = append(recorded, datasourceLabel)
+			return next
+		}
+		t.Cleanup(func() {
+			executeMiddlewareFunc = origExecuteMiddlewareFunc
+		})
+
+		ctx := &testContext{}
+		mw := DataSourceMetricsMiddleware()
+		for _, name := range []string{"Prometheus A", "Prometheus B", "Prometheus C"} {
+			rt := mw.CreateMiddleware(httpclient.Options{
+				Labels: map[string]string{"datasource_name": name, "datasource_uid": "abc", "datasource_type": "prometheus"},
+			}, ctx.createRoundTripper("finalrt"))
+			require.NotNil(t, rt)
+		}
+
+		require.Len(t, recorded, 3)
+		for _, labels := range recorded {
+			require.Equal(t, recorded[0], labels)
 		}
 	})
 }
