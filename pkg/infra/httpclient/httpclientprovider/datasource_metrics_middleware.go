@@ -19,7 +19,7 @@ var (
 			Name:      "datasource_request_total",
 			Help:      "A counter for outgoing requests for a data source",
 		},
-		[]string{"datasource", "datasource_type", "code", "method", "secure_socks_ds_proxy_enabled"},
+		[]string{"datasource_type", "code", "method", "secure_socks_ds_proxy_enabled"},
 	)
 
 	datasourceRequestHistogram = promauto.NewHistogramVec(
@@ -28,7 +28,7 @@ var (
 			Name:      "datasource_request_duration_seconds",
 			Help:      "histogram of durations of outgoing data source requests sent from Grafana",
 			Buckets:   []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 25, 50, 100},
-		}, []string{"datasource", "datasource_type", "code", "method", "secure_socks_ds_proxy_enabled"},
+		}, []string{"datasource_type", "code", "method", "secure_socks_ds_proxy_enabled"},
 	)
 
 	datasourceResponseHistogram = promauto.NewHistogramVec(
@@ -40,7 +40,7 @@ var (
 			NativeHistogramBucketFactor:     1.1,
 			NativeHistogramMaxBucketNumber:  100,
 			NativeHistogramMinResetDuration: time.Hour,
-		}, []string{"datasource", "datasource_type", "secure_socks_ds_proxy_enabled"},
+		}, []string{"datasource_type", "secure_socks_ds_proxy_enabled"},
 	)
 
 	datasourceResponseGauge = promauto.NewGaugeVec(
@@ -48,7 +48,7 @@ var (
 			Namespace: "grafana",
 			Name:      "datasource_response_size",
 			Help:      "gauge of external data source response sizes returned to Grafana in bytes",
-		}, []string{"datasource", "datasource_type", "secure_socks_ds_proxy_enabled"},
+		}, []string{"datasource_type", "secure_socks_ds_proxy_enabled"},
 	)
 
 	datasourceRequestsInFlight = promauto.NewGaugeVec(
@@ -57,7 +57,7 @@ var (
 			Name:      "datasource_request_in_flight",
 			Help:      "A gauge of outgoing data source requests currently being sent by Grafana",
 		},
-		[]string{"datasource", "datasource_type", "secure_socks_ds_proxy_enabled"},
+		[]string{"datasource_type", "secure_socks_ds_proxy_enabled"},
 	)
 )
 
@@ -71,18 +71,9 @@ func DataSourceMetricsMiddleware() sdkhttpclient.Middleware {
 			return next
 		}
 
-		datasourceName, exists := opts.Labels["datasource_name"]
-		if !exists {
-			return next
-		}
-
-		datasourceLabelName, err := metricutil.SanitizeLabelName(datasourceName)
-		// if the datasource named cannot be turned into a prometheus
-		// label we will skip instrumenting these metrics.
-		if err != nil {
-			return next
-		}
-
+		// The data source name is deliberately not used as a label: it is free-form,
+		// can be changed at any time, and every distinct value would add series to
+		// these process-wide metrics that are never removed.
 		datasourceType, exists := opts.Labels["datasource_type"]
 		if !exists {
 			return next
@@ -95,7 +86,6 @@ func DataSourceMetricsMiddleware() sdkhttpclient.Middleware {
 		}
 
 		labels := prometheus.Labels{
-			"datasource":                    datasourceLabelName,
 			"datasource_type":               datasourceLabelType,
 			"secure_socks_ds_proxy_enabled": strconv.FormatBool(opts.ProxyOptions != nil && opts.ProxyOptions.Enabled),
 		}
