@@ -302,6 +302,20 @@ describe('when plugins.useMTPlugins flag is enabled', () => {
 
       await expect(uninstallPluginMeta('myorg-test-panel')).rejects.toThrow('Network Error');
     });
+
+    it('should not send the request outside the plugins collection', async () => {
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+
+      await expect(uninstallPluginMeta('..')).rejects.toThrow('Invalid request path');
+      await expect(uninstallPluginMeta('../../../metas?')).rejects.toThrow('Invalid request path');
+      await uninstallPluginMeta('myorg/test?panel');
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(global.fetch).toHaveBeenCalledWith(
+        'apis/plugins.grafana.app/v0alpha1/namespaces/default/plugins/myorg%2Ftest%3Fpanel',
+        { method: 'DELETE' }
+      );
+    });
   });
 
   describe('getPluginMetaFromCache', () => {
