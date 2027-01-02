@@ -218,6 +218,54 @@ func TestUpdateDataSource_InvalidURL(t *testing.T) {
 	assert.Equal(t, 400, sc.resp.Code)
 }
 
+func TestDataSource_URLPathNotUnescapable(t *testing.T) {
+	const dsURL = "http://localhost:8080/%25ZZ"
+
+	hs := &HTTPServer{
+		DataSourcesService: &dataSourcesServiceMock{},
+		Cfg:                setting.NewCfg(),
+	}
+	hs.promRegister, hs.dsConfigHandlerRequestsDuration, hs.dsEndpointRedirects = setupDsConfigHandlerMetrics()
+
+	t.Run("add is rejected", func(t *testing.T) {
+		sc := setupScenarioContext(t, "/api/datasources")
+		sc.m.Post(sc.url, routing.Wrap(func(c *contextmodel.ReqContext) response.Response {
+			c.Req.Body = mockRequestBody(datasources.AddDataSourceCommand{
+				Name:   "Test",
+				URL:    dsURL,
+				Access: "proxy",
+				Type:   datasources.DS_GRAPHITE,
+			})
+			c.SignedInUser = authedUserWithPermissions(1, 1, []ac.Permission{})
+			return hs.AddDataSource(c)
+		}))
+
+		sc.fakeReqWithParams("POST", sc.url, map[string]string{}).exec()
+
+		assert.Equal(t, 400, sc.resp.Code)
+	})
+
+	t.Run("update is rejected", func(t *testing.T) {
+		sc := setupScenarioContext(t, "/api/datasources/uid/abcdefgh")
+		sc.m.Put(sc.url, routing.Wrap(func(c *contextmodel.ReqContext) response.Response {
+			c.Req = web.SetURLParams(c.Req, map[string]string{":uid": "abcdefgh"})
+			c.Req.Body = mockRequestBody(datasources.UpdateDataSourceCommand{
+				UID:    "abcdefgh",
+				Name:   "Test",
+				URL:    dsURL,
+				Access: "proxy",
+				Type:   datasources.DS_GRAPHITE,
+			})
+			c.SignedInUser = authedUserWithPermissions(1, 1, []ac.Permission{})
+			return hs.UpdateDataSourceByUID(c)
+		}))
+
+		sc.fakeReqWithParams("PUT", sc.url, map[string]string{}).exec()
+
+		assert.Equal(t, 400, sc.resp.Code)
+	})
+}
+
 // Using a custom header whose name matches the name specified for auth proxy header should fail
 func TestUpdateDataSource_InvalidJSONData(t *testing.T) {
 	hs := &HTTPServer{

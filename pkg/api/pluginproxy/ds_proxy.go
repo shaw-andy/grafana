@@ -121,6 +121,12 @@ func (proxy *DataSourceProxy) HandleRequest() {
 		return
 	}
 
+	// The director cannot abort the reverse proxy, so an undecodable outbound path must be refused here.
+	if _, err := url.PathUnescape(proxy.outboundRawPath()); err != nil {
+		writeJSONErr(proxy.ctx.Resp, proxy.ctx.Req, 400, "Invalid data source proxy path", err)
+		return
+	}
+
 	userid, _ := proxy.requester.GetInternalID()
 	proxyErrorLogger := logger.New(
 		"userId", userid,
@@ -190,6 +196,13 @@ func (proxy *DataSourceProxy) HandleRequest() {
 	reverseProxy.ServeHTTP(proxy.ctx.Resp, proxy.ctx.Req)
 }
 
+func (proxy *DataSourceProxy) outboundRawPath() string {
+	if proxy.dataSource.PluginType() == datasources.DS_INFLUXDB_08 {
+		return util.JoinURLFragments(proxy.targetUrl.Path, "db/"+proxy.ds.Spec.Database()+"/"+proxy.proxyPath)
+	}
+	return util.JoinURLFragments(proxy.targetUrl.Path, proxy.proxyPath)
+}
+
 func (proxy *DataSourceProxy) addTraceFromHeaderValue(span trace.Span, headerName string, tagName string) {
 	panelId := proxy.ctx.Req.Header.Get(headerName)
 	dashId, err := strconv.Atoi(panelId)
@@ -203,11 +216,17 @@ func (proxy *DataSourceProxy) director(req *http.Request) {
 	req.URL.Host = proxy.targetUrl.Host
 	req.Host = proxy.targetUrl.Host
 
+	ds := proxy.ds
+
+	// Returning from the director does not stop the request from being sent, so cookies
+	// must be cleared before any early return below.
+	proxyutil.ClearCookieHeader(req, ds.Spec.KeepCookies(), []string{proxy.settings.LoginCookieName})
+
 	reqQueryVals := req.URL.Query()
 
 	ctxLogger := logger.FromContext(req.Context())
-	ds := proxy.ds
 
+	req.URL.RawPath = proxy.outboundRawPath()
 	switch proxy.dataSource.PluginType() {
 	case datasources.DS_INFLUXDB_08:
 		password, err := proxy.dataSource.DecryptedPassword(req.Context())
@@ -216,7 +235,6 @@ func (proxy *DataSourceProxy) director(req *http.Request) {
 			return
 		}
 
-		req.URL.RawPath = util.JoinURLFragments(proxy.targetUrl.Path, "db/"+ds.Spec.Database()+"/"+proxy.proxyPath)
 		reqQueryVals.Add("u", ds.Spec.User())
 		reqQueryVals.Add("p", password)
 		req.URL.RawQuery = reqQueryVals.Encode()
@@ -226,7 +244,6 @@ func (proxy *DataSourceProxy) director(req *http.Request) {
 			ctxLogger.Error("Error interpolating proxy url", "error", err)
 			return
 		}
-		req.URL.RawPath = util.JoinURLFragments(proxy.targetUrl.Path, proxy.proxyPath)
 		req.URL.RawQuery = reqQueryVals.Encode()
 		if !ds.Spec.BasicAuth() {
 			req.Header.Set(
@@ -234,8 +251,6 @@ func (proxy *DataSourceProxy) director(req *http.Request) {
 				util.GetBasicAuthHeader(ds.Spec.User(), password),
 			)
 		}
-	default:
-		req.URL.RawPath = util.JoinURLFragments(proxy.targetUrl.Path, proxy.proxyPath)
 	}
 
 	unescapedPath, err := url.PathUnescape(req.URL.RawPath)
@@ -264,7 +279,6 @@ func (proxy *DataSourceProxy) director(req *http.Request) {
 
 	proxyutil.ApplyUserHeader(proxy.settings.SendUserHeader, req, proxy.requester)
 
-	proxyutil.ClearCookieHeader(req, ds.Spec.KeepCookies(), []string{proxy.settings.LoginCookieName})
 	ua := proxy.settings.DataProxyUserAgent
 	if proxy.settings.DataProxyForwardUserAgent {
 		if originalUA := req.Header.Get("User-Agent"); originalUA != "" {

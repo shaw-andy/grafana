@@ -87,6 +87,11 @@ func ValidateURL(typeName, urlStr string) (*url.URL, error) {
 		return nil, URLValidationError{Err: err, URL: urlStr}
 	}
 
+	// The data source proxy unescapes the path again, so it must still be decodable after parsing.
+	if _, err := url.PathUnescape(u.Path); err != nil {
+		return nil, URLValidationError{Err: err, URL: urlStr}
+	}
+
 	return u, nil
 }
 
